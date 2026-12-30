@@ -1,4 +1,5 @@
 import pg from "pg";
+import type { NotesStore } from "./notes.js";
 import type { TaskStatus, TaskStore, TaskView } from "./tasks.js";
 
 const STATUSES: ReadonlySet<string> = new Set<TaskStatus>([
@@ -34,10 +35,15 @@ CREATE TABLE IF NOT EXISTS crosswise_tasks (
   body jsonb NOT NULL
 );
 CREATE INDEX IF NOT EXISTS crosswise_tasks_created_at ON crosswise_tasks (created_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS crosswise_notes (
+  id smallint PRIMARY KEY CHECK (id = 1),
+  text text NOT NULL,
+  updated_at bigint NOT NULL
+);
 `;
 
 /** Keeps tasks in Postgres, one row each, with the whole task as JSON. */
-export class PgTaskStore implements TaskStore {
+export class PgTaskStore implements TaskStore, NotesStore {
   readonly #pool: pg.Pool;
 
   private constructor(pool: pg.Pool) {
@@ -114,6 +120,24 @@ export class PgTaskStore implements TaskStore {
   async delete(ids: readonly string[]): Promise<void> {
     if (ids.length === 0) return;
     await this.#pool.query("DELETE FROM crosswise_tasks WHERE id = ANY($1::text[])", [ids]);
+  }
+
+  async loadNotes(): Promise<{ text: string; updatedAt: number } | undefined> {
+    const { rows } = await this.#pool.query<{ text: string; updated_at: string }>(
+      "SELECT text, updated_at FROM crosswise_notes WHERE id = 1",
+    );
+    const row = rows[0];
+    return row ? { text: row.text, updatedAt: Number(row.updated_at) } : undefined;
+  }
+
+  async saveNotes(text: string, updatedAt: number): Promise<void> {
+    const { rowCount } = await this.#pool.query(
+      `INSERT INTO crosswise_notes (id, text, updated_at) VALUES (1, $1, $2)
+       ON CONFLICT (id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at
+         WHERE crosswise_notes.updated_at <= excluded.updated_at`,
+      [text.replace(UNSTORABLE, "\ufffd"), updatedAt],
+    );
+    if (rowCount === 0) throw new Error("The database has newer notes than these");
   }
 
   /** Closes the pool, giving up after `ms` if a connection is stuck. */

@@ -3,6 +3,7 @@ import { EventBus } from "@crosswise/core";
 import { githubTools, REPO_PATTERN } from "@crosswise/github";
 import { AnthropicProvider, OpenAIProvider } from "@crosswise/providers";
 import { createHttpServer } from "./http.js";
+import { Notes } from "./notes.js";
 import { PgTaskStore } from "./pg-store.js";
 import { createStaticSite } from "./static.js";
 import { TaskService } from "./tasks.js";
@@ -66,6 +67,13 @@ const tools = env.CROSSWISE_GITHUB_TOKEN
   ? githubTools({ token: env.CROSSWISE_GITHUB_TOKEN, repos: githubRepos })
   : [];
 
+const notes = new Notes(store ? { store } : {});
+try {
+  await notes.load();
+} catch (error) {
+  fail(`Could not load your notes: ${error instanceof Error ? error.message : error}`);
+}
+
 const bus = new EventBus({ capacity: 4096 });
 let http: ReturnType<typeof createHttpServer> | undefined;
 const tasks = new TaskService({
@@ -73,6 +81,7 @@ const tasks = new TaskService({
   providers,
   onChange: (change) => http?.broadcast(change),
   tools,
+  notes: () => notes.get().text,
   ...(store ? { store } : {}),
 });
 try {
@@ -107,6 +116,7 @@ http = createHttpServer({
   bus,
   tasks,
   allowedHostnames,
+  notes,
   ...(site ? { site } : {}),
   ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
 });

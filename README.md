@@ -35,6 +35,10 @@ node apps/server/dist/main.js        # the app and API on http://127.0.0.1:8787
 Tasks live in memory unless `CROSSWISE_DATABASE_URL` points at Postgres; the table is created on
 first start. Use one server per database. Database tests run when `CROSSWISE_TEST_DATABASE_URL` points at a scratch database.
 
+Open **Notes** in the app to tell Crosswise about yourself and how you like things done. Every
+new task reads them, they're kept in the database when there is one, and only you can change
+them: nothing a model reads or writes can.
+
 To work on the app with hot reload, run `pnpm --filter @crosswise/web dev` beside the server and
 open `http://localhost:5173`; it sends `/api` calls to the server.
 

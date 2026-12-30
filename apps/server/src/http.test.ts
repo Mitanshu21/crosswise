@@ -4,6 +4,7 @@ import { EventBus } from "@crosswise/core";
 import { ScriptedToolProvider } from "@crosswise/core/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHttpServer } from "./http.js";
+import { MAX_NOTES, Notes } from "./notes.js";
 import { TaskService } from "./tasks.js";
 
 const pass = JSON.stringify({ verdict: "pass", issues: [], confidence: 0.9 });
@@ -12,7 +13,7 @@ afterEach(() => {
   for (const s of servers.splice(0)) s.close();
 });
 
-async function start(options: { token?: string; maxBufferedBytes?: number } = {}) {
+async function start(options: { token?: string; maxBufferedBytes?: number; notes?: Notes } = {}) {
   const bus = new EventBus();
   let http: ReturnType<typeof createHttpServer> | undefined;
   const tasks = new TaskService({
@@ -73,6 +74,39 @@ async function readFrames(response: Response, count: number, type?: string) {
 }
 
 describe("HTTP API", () => {
+  it("reads and replaces the person's notes", async () => {
+    const notes = new Notes({ now: () => 7 });
+    const { base } = await start({ notes, token: "t" });
+    const auth = { authorization: "Bearer t" };
+    expect(await (await fetch(`${base}/notes`, { headers: auth })).json()).toEqual({
+      text: "",
+      updatedAt: 0,
+    });
+    const put = (body: unknown, headers: Record<string, string> = auth) =>
+      fetch(`${base}/notes`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      });
+    const saved = await put({ text: " Short answers. " });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({ text: "Short answers.", updatedAt: 7 });
+    expect(notes.get().text).toBe("Short answers.");
+    const stale = await put({ text: "from an old tab", baseUpdatedAt: 0 });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ current: { text: "Short answers.", updatedAt: 7 } });
+    expect((await put({ text: "ok", baseUpdatedAt: "7" })).status).toBe(400);
+    expect((await put({ text: 5 })).status).toBe(400);
+    expect((await put({ text: "x".repeat(MAX_NOTES + 1) })).status).toBe(413);
+    expect((await put({ text: "sneaky" }, {})).status).toBe(401);
+    expect(notes.get().text).toBe("Short answers.");
+  });
+
+  it("has no notes route when the server keeps none", async () => {
+    const { base } = await start();
+    expect((await fetch(`${base}/notes`)).status).toBe(404);
+  });
+
   it("creates a task, lists it and returns it by id", async () => {
     const { base, tasks } = await start();
     const created = await post(`${base}/tasks`, { ask: "Hi", doer: "anthropic" });

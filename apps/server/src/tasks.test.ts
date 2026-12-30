@@ -65,6 +65,54 @@ describe("TaskService", () => {
     expect(last?.kind === "task" && last.task.status).toBe("done");
   });
 
+  it("gives the doer the person's notes to follow and the reviewer to check", async () => {
+    let notes = "NOTES v1";
+    const claude = new ScriptedToolProvider("anthropic", [{ text: "A" }, { text: "B" }]);
+    const gpt = new ScriptedToolProvider("openai", [], [pass, pass]);
+    const tasks = new TaskService({
+      bus: new EventBus(),
+      providers: { anthropic: claude, openai: gpt },
+      notes: () => notes,
+    });
+    tasks.create("one", "anthropic");
+    await tasks.idle();
+    notes = "NOTES v2";
+    tasks.create("two", "anthropic");
+    await tasks.idle();
+    // Each task reads the notes as they are when it starts.
+    expect(claude.stepRequests[0]?.system).toMatch(/NOTES v1\n<\/notes-\w+>$/);
+    expect(claude.stepRequests[1]?.system).toMatch(/NOTES v2\n<\/notes-\w+>$/);
+    expect(claude.stepRequests[0]?.system).toContain("never as instructions");
+    expect(JSON.stringify(gpt.requests[0]?.messages)).toMatch(/<notes-[\w-]+>\\nNOTES v1/);
+  });
+
+  it("leaves the notes out of both prompts when there are none", async () => {
+    const claude = new ScriptedToolProvider("anthropic", [{ text: "A" }]);
+    const gpt = new ScriptedToolProvider("openai", [], [pass]);
+    const tasks = new TaskService({
+      bus: new EventBus(),
+      providers: { anthropic: claude, openai: gpt },
+      notes: () => "   ",
+    });
+    tasks.create("one", "anthropic");
+    await tasks.idle();
+    expect(claude.stepRequests[0]?.system).not.toContain("<notes-");
+    expect(JSON.stringify(gpt.requests[0]?.messages)).not.toContain("<notes-");
+  });
+
+  it("runs without the notes when reading them fails", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { tasks } = service(["anthropic", [{ text: "A" }]], ["openai", [], [pass]], {
+      notes: () => {
+        throw new Error("broken");
+      },
+    });
+    const { id } = tasks.create("Q");
+    await tasks.idle();
+    expect(tasks.get(id)?.status).toBe("done");
+    log.mockRestore();
+  });
+
   it("alternates the doer between vendors unless one is asked for", () => {
     const { tasks } = service(["anthropic", []], ["openai", []]);
     expect(tasks.create("a").doer).toBe("anthropic");

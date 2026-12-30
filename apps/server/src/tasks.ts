@@ -13,6 +13,7 @@ import {
   type Vendor,
   type Verdict,
 } from "@crosswise/core";
+import { notesPrompt } from "./notes.js";
 
 export type TaskStatus = "working" | "needs_you" | "done" | "disputed" | "failed" | "cancelled";
 
@@ -62,6 +63,8 @@ export interface TaskServiceOptions {
   providers: Record<Vendor, ToolCallingProvider>;
   tools?: readonly Tool[];
   system?: string;
+  /** The person's notes, read when each task starts: the doer follows them, the reviewer checks them. */
+  notes?: () => string;
   /** Tokens one task may spend across all calls. */
   budgetTokens?: number;
   now?: () => number;
@@ -106,9 +109,10 @@ export class TaskService {
   readonly #tasks = new Map<string, TaskState>();
   readonly #approvals = new Map<string, PendingApproval>();
   readonly #options: Required<
-    Omit<TaskServiceOptions, "tools" | "onChange" | "store" | "saveRetryMs">
+    Omit<TaskServiceOptions, "tools" | "onChange" | "store" | "saveRetryMs" | "notes">
   > & {
     saveRetryMs: readonly number[];
+    notes: () => string;
     tools: readonly Tool[];
     onChange: (change: TaskChange) => void;
     store: TaskStore | undefined;
@@ -131,6 +135,7 @@ export class TaskService {
       maxTasks: 1000,
       store: undefined,
       saveRetryMs: [500, 2_000, 5_000, 15_000],
+      notes: () => "",
       ...options,
     };
   }
@@ -337,7 +342,14 @@ export class TaskService {
   }
 
   async #run(state: TaskState): Promise<void> {
-    const { bus, providers, tools, system, budgetTokens } = this.#options;
+    const { bus, providers, tools, budgetTokens } = this.#options;
+    let notes = "";
+    try {
+      notes = this.#options.notes().trim();
+    } catch (error) {
+      console.error("[crosswise] could not read the notes:", error);
+    }
+    const system = this.#options.system + notesPrompt(notes);
     const { view, controller } = state;
     const doer = providers[view.doer];
     const reviewer = providers[view.reviewer];
@@ -355,7 +367,7 @@ export class TaskService {
         bus,
         budget,
         signal,
-        approve: (request) => this.#approve(state, request, budget, reviewer),
+        approve: (request) => this.#approve(state, request, budget, reviewer, notes),
       });
       addUsage(view.usage, run.usage);
       const outcome = await crossCheck({
@@ -366,6 +378,7 @@ export class TaskService {
           ask: view.ask,
           result: run.text,
           evidence: run.evidence.map(formatEvidence),
+          ...(notes ? { notes } : {}),
         },
         agentIds,
         bus,
@@ -402,6 +415,7 @@ export class TaskService {
     { approvalId, call, tool, evidence, signal }: ApprovalRequest,
     budget: TokenBudget,
     reviewer: ToolCallingProvider,
+    notes: string,
   ): Promise<boolean> {
     const { view } = state;
     let verdict: Verdict | null = null;
@@ -416,6 +430,7 @@ export class TaskService {
           result: `Proposed action: ${tool.name}\nInput: ${JSON.stringify(call.input)}`,
           // What led to the action, so the reviewer can spot one steered by text it read.
           evidence: evidence.map(formatEvidence),
+          ...(notes ? { notes } : {}),
         },
         agentIds: { reviewer: `${view.id}:reviewer` },
         bus: this.#options.bus,

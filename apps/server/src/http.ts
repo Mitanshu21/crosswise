@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { EventBus, Vendor } from "@crosswise/core";
+import { MAX_NOTES, type Notes, NotesConflictError } from "./notes.js";
 import type { StaticSite } from "./static.js";
 import type { TaskChange, TaskService } from "./tasks.js";
 
@@ -19,6 +20,8 @@ export interface HttpOptions {
   allowedHostnames?: readonly string[];
   /** The built web app, served for every path outside /api. */
   site?: StaticSite;
+  /** The person's notes, read and written at /api/notes. */
+  notes?: Notes;
 }
 
 const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"];
@@ -111,6 +114,30 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
       if (method === "POST" && id && action === "cancel" && parts.length === 3) {
         if (!tasks.cancel(id)) throw new HttpError(409, "Task is not running");
         return json(res, 202, { ok: true });
+      }
+    }
+
+    if (resource === "notes" && !id && options.notes) {
+      if (method === "GET") return json(res, 200, options.notes.get());
+      if (method === "PUT") {
+        const body = await readJson(req);
+        if (typeof body.text !== "string") throw new HttpError(400, "text must be a string");
+        const base = body.baseUpdatedAt;
+        if (base !== undefined && (typeof base !== "number" || !Number.isFinite(base))) {
+          throw new HttpError(400, "baseUpdatedAt must be a number");
+        }
+        if (body.text.length > MAX_NOTES * 2) {
+          throw new HttpError(413, `Notes can be at most ${MAX_NOTES} characters`);
+        }
+        try {
+          return json(res, 200, await options.notes.set(body.text, base as number | undefined));
+        } catch (error) {
+          if (error instanceof NotesConflictError) {
+            return json(res, 409, { error: error.message, current: error.current });
+          }
+          if (error instanceof RangeError) throw new HttpError(413, error.message);
+          throw error;
+        }
       }
     }
 

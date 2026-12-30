@@ -32,7 +32,7 @@ describe.skipIf(!url)("PgTaskStore", () => {
   let store: PgTaskStore;
 
   beforeAll(async () => {
-    await admin.query("DROP TABLE IF EXISTS crosswise_tasks");
+    await admin.query("DROP TABLE IF EXISTS crosswise_tasks, crosswise_notes");
     // Two servers starting at once must both come up.
     const [a, b] = await Promise.all([PgTaskStore.open(url ?? ""), PgTaskStore.open(url ?? "")]);
     await b.close();
@@ -151,6 +151,16 @@ describe.skipIf(!url)("PgTaskStore", () => {
         .sort(),
     );
     expect(kept).toEqual(["ask e", "new one", "new two"]);
+  });
+
+  it("keeps the person's notes, newest wins", async () => {
+    await admin.query("DELETE FROM crosswise_notes");
+    expect(await store.loadNotes()).toBeUndefined();
+    await store.saveNotes("No meetings before 10.\u0000", 5);
+    await expect(store.saveNotes("older", 4)).rejects.toThrow("newer notes");
+    expect(await store.loadNotes()).toEqual({ text: "No meetings before 10.\ufffd", updatedAt: 5 });
+    await store.saveNotes("newer", 6);
+    expect((await store.loadNotes())?.text).toBe("newer");
   });
 
   it("refuses to open when it can't reach the database", async () => {

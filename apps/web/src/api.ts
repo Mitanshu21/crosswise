@@ -15,11 +15,32 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (auth) headers.set("authorization", `Bearer ${auth}`);
   const response = await fetch(`/api${path}`, { ...init, headers });
   const body = (await response.json().catch(() => ({}))) as { error?: string };
-  if (!response.ok) throw new Error(body.error ?? `Request failed (${response.status})`);
+  if (!response.ok) {
+    throw new ApiError(response.status, body.error ?? `Request failed (${response.status})`, body);
+  }
   return body as T;
 }
 
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly body: unknown,
+  ) {
+    super(message);
+  }
+}
+
+export interface NotesView {
+  text: string;
+  updatedAt: number;
+}
+
 export const api = {
+  getNotes: () => request<NotesView>("/notes"),
+  /** Refused with a 409 ApiError when the notes changed after `baseUpdatedAt`. */
+  saveNotes: (text: string, baseUpdatedAt: number) =>
+    request<NotesView>("/notes", { method: "PUT", body: JSON.stringify({ text, baseUpdatedAt }) }),
   createTask: (ask: string, doer?: Vendor) =>
     request<TaskView>("/tasks", { method: "POST", body: JSON.stringify({ ask, doer }) }),
   cancelTask: (id: string) =>

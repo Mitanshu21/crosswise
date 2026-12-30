@@ -62,6 +62,20 @@ describe("crossCheck", () => {
     expect(content.toLowerCase()).not.toMatch(/openai|gpt|anthropic|claude/);
   });
 
+  it("holds the result to the person's notes, as data, in review and revision", async () => {
+    const { doer, reviewer } = setup(["Short."], [revise, pass]);
+    await crossCheck({ doer, reviewer, input: { ...input, notes: "Keep answers short." } });
+    const review = reviewer.requests[0];
+    expect(review?.system).toContain("keeps to them");
+    expect(review?.messages[0]?.content).toMatch(
+      /<notes-([\w-]+)>\nKeep answers short\.\n<\/notes-\1>/,
+    );
+    expect(doer.requests[0]?.messages[0]?.content).toContain("Keep answers short.");
+    const plain = setup([], [pass]);
+    await crossCheck({ doer: plain.doer, reviewer: plain.reviewer, input });
+    expect(plain.reviewer.requests[0]?.messages[0]?.content).not.toContain("<notes-");
+  });
+
   it("gives the doer one revision with the issues, then passes", async () => {
     const { doer, reviewer } = setup(["PR #4 is open."], [revise, pass]);
     const outcome = await crossCheck({ doer, reviewer, input });

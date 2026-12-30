@@ -3,6 +3,7 @@ import { saveToken } from "./api";
 import { Composer } from "./components/Composer";
 import { LiveAgents } from "./components/LiveAgents";
 import { LiveView } from "./components/LiveView";
+import { NotesPanel } from "./components/NotesPanel";
 import { TaskDetail } from "./components/TaskDetail";
 import { TaskList } from "./components/TaskList";
 import { Button } from "./components/ui";
@@ -17,7 +18,8 @@ export function App() {
   const waiting = useStore((s) => s.approvals.length);
   const dispatch = useDispatch();
   const [selected, setSelected] = useState<string>();
-  const [view, setView] = useState<"task" | "live">("task");
+  const [view, setView] = useState<"task" | "live" | "notes">("task");
+  const [notesOpened, setNotesOpened] = useState(false);
   const task = tasks.find((t) => t.id === selected) ?? tasks[0];
 
   useEffect(() => {
@@ -33,15 +35,24 @@ export function App() {
     setSelected(id);
     setView("task");
   };
-  const liveToggle = (
+  const viewButton = (target: "live" | "notes", label: string) => (
     <button
       type="button"
-      aria-pressed={view === "live"}
-      onClick={() => setView(view === "live" ? "task" : "live")}
+      aria-pressed={view === target}
+      onClick={() => {
+        if (target === "notes") setNotesOpened(true);
+        setView(view === target ? "task" : target);
+      }}
       className="rounded-lg px-2.5 py-1.5 text-sm font-medium text-zinc-600 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-500 aria-pressed:bg-zinc-900 aria-pressed:text-white dark:text-zinc-300 dark:hover:bg-zinc-800 dark:aria-pressed:bg-white dark:aria-pressed:text-zinc-900"
     >
-      Live view
+      {label}
     </button>
+  );
+  const views = (
+    <>
+      {viewButton("live", "Live view")}
+      {viewButton("notes", "Notes")}
+    </>
   );
 
   const live = (
@@ -61,23 +72,23 @@ export function App() {
           <span className="text-base font-semibold tracking-tight">Crosswise</span>
           <span className="ml-auto">{live}</span>
         </div>
-        <div className="px-1">{liveToggle}</div>
+        <div className="flex gap-1 px-1">{views}</div>
         <LiveAgents />
         <nav aria-label="Tasks">
           <TaskList selected={view === "task" ? task?.id : undefined} onSelect={openTask} />
         </nav>
       </aside>
       <main className="flex min-h-0 flex-col">
-        <header className="flex items-center gap-3 border-b border-zinc-200 px-4 py-3 md:hidden dark:border-zinc-800">
+        <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-zinc-200 px-4 py-3 md:hidden dark:border-zinc-800">
           <span className="font-semibold tracking-tight">Crosswise</span>
           {live}
-          {liveToggle}
+          {views}
           {tasks.length > 0 && (
             <select
               aria-label="Task"
               value={task?.id}
               onChange={(e) => openTask(e.target.value)}
-              className="ml-auto max-w-[60%] truncate rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+              className="w-full truncate rounded-lg sm:ml-auto sm:w-auto sm:max-w-[50%] border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
             >
               {tasks.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -99,7 +110,7 @@ export function App() {
             <TokenPrompt />
           ) : view === "live" ? (
             <LiveView onOpenTask={openTask} />
-          ) : task ? (
+          ) : view === "notes" ? null : task ? (
             <TaskDetail key={task.id} task={task} />
           ) : (
             <div className="mx-auto mt-24 max-w-md text-center">
@@ -112,10 +123,18 @@ export function App() {
               </p>
             </div>
           )}
+          {/* Stays mounted once opened, so leaving the view keeps unsaved edits. */}
+          {notesOpened && !forbidden && !authRequired && (
+            <div hidden={view !== "notes"}>
+              <NotesPanel />
+            </div>
+          )}
         </div>
-        <div className="mx-auto w-full max-w-3xl px-4 pb-4 md:px-10 md:pb-6">
-          <Composer onCreated={onCreated} />
-        </div>
+        {view !== "notes" && (
+          <div className="mx-auto w-full max-w-3xl px-4 pb-4 md:px-10 md:pb-6">
+            <Composer onCreated={onCreated} />
+          </div>
+        )}
       </main>
     </div>
   );
