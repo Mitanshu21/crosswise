@@ -1,7 +1,13 @@
 import { fileURLToPath } from "node:url";
 import { EventBus } from "@crosswise/core";
 import { githubTools, REPO_PATTERN } from "@crosswise/github";
-import { AnthropicProvider, DEFAULT_OPENAI_MODEL, OpenAIProvider } from "@crosswise/providers";
+import {
+  AnthropicProvider,
+  ClaudeCodeProvider,
+  CodexProvider,
+  DEFAULT_OPENAI_MODEL,
+  OpenAIProvider,
+} from "@crosswise/providers";
 import {
   checkTimeZone,
   parseClockTime,
@@ -32,13 +38,20 @@ if (!Number.isInteger(port) || port < 1 || port > 65535)
   fail("CROSSWISE_PORT must be a port number.");
 const openaiModel = env.CROSSWISE_OPENAI_MODEL?.trim() || DEFAULT_OPENAI_MODEL;
 
+const claudeCode = env.CROSSWISE_CLAUDE_CODE === "1";
+const codex = env.CROSSWISE_CODEX === "1";
+if ((claudeCode || codex) && env.CROSSWISE_GITHUB_TOKEN) {
+  fail(
+    "CROSSWISE_CLAUDE_CODE and CROSSWISE_CODEX can't use the GitHub tools: unset them or CROSSWISE_GITHUB_TOKEN.",
+  );
+}
+
 let providers: ConstructorParameters<typeof TaskService>[0]["providers"];
 try {
+  const claude = env.CROSSWISE_ANTHROPIC_MODEL ? { model: env.CROSSWISE_ANTHROPIC_MODEL } : {};
   providers = {
-    anthropic: new AnthropicProvider(
-      env.CROSSWISE_ANTHROPIC_MODEL ? { model: env.CROSSWISE_ANTHROPIC_MODEL } : {},
-    ),
-    openai: new OpenAIProvider({ model: openaiModel }),
+    anthropic: claudeCode ? new ClaudeCodeProvider(claude) : new AnthropicProvider(claude),
+    openai: new (codex ? CodexProvider : OpenAIProvider)({ model: openaiModel }),
   };
 } catch (error) {
   fail(`Could not set up the model providers: ${error instanceof Error ? error.message : error}`);

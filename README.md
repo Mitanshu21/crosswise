@@ -31,6 +31,17 @@ export OPENAI_API_KEY=...
 node apps/server/dist/main.js        # the app and API on http://127.0.0.1:8787
 ```
 
+On your own machine, either side can use the CLI you're signed in to instead of an API key:
+
+```sh
+CROSSWISE_CLAUDE_CODE=1 CROSSWISE_CODEX=1 node apps/server/dist/main.js
+```
+
+This needs `claude` (Claude Code) and `codex` (after `codex login`) on the `PATH`. Calls count
+against your plans' limits, start a process each and can't use the GitHub tools. It is for
+personal local use only: Anthropic doesn't allow apps to offer claude.ai login to other people,
+so anyone else needs API keys.
+
 Tasks live in memory unless `CROSSWISE_DATABASE_URL` points at Postgres; the table is created on
 first start. Use one server per database. Database tests run when `CROSSWISE_TEST_DATABASE_URL` points at a scratch database.
 
@@ -54,6 +65,8 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | ----------------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `CROSSWISE_OPENAI_MODEL`            | `gpt-6.3-astra`      | GPT model for both doing and reviewing                                                                                                                                |
 | `CROSSWISE_ANTHROPIC_MODEL`         | `claude-opus-5-6`    | Claude model                                                                                                                                                          |
+| `CROSSWISE_CLAUDE_CODE`             | none                 | `1` runs Claude through your signed-in Claude Code CLI, for personal local use only                                                                                   |
+| `CROSSWISE_CODEX`                   | none                 | `1` runs GPT through your signed-in Codex CLI, for personal local use only                                                                                            |
 | `CROSSWISE_HOST` / `CROSSWISE_PORT` | `127.0.0.1` / `8787` | Where the API listens                                                                                                                                                 |
 | `CROSSWISE_TOKEN`                   | none                 | Bearer token for every `/api` call; required off localhost                                                                                                            |
 | `CROSSWISE_ALLOWED_HOSTS`           | none                 | Extra host names the API answers to, comma-separated (for a LAN name or reverse proxy)                                                                                |
