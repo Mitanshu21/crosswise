@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BudgetExceededError, TokenBudget } from "./budget.js";
-import { crossCheck, parseVerdict, VerdictParseError } from "./crosscheck.js";
+import { crossCheck, parseVerdict, reviewOnce, VerdictParseError } from "./crosscheck.js";
 import { EventBus } from "./events.js";
 import { ScriptedProvider } from "./testing.js";
 
@@ -229,5 +229,24 @@ describe("crossCheck", () => {
       crossCheck({ doer, reviewer, input, signal: controller.signal }),
     ).rejects.toThrow();
     expect(reviewer.requests).toHaveLength(0);
+  });
+});
+
+describe("reviewOnce", () => {
+  it("returns one verdict with no revision and refuses a same-vendor reviewer", async () => {
+    const reviewer = new ScriptedProvider("anthropic", [revise]);
+    const bus = new EventBus();
+    const { verdict, usage } = await reviewOnce({ doerVendor: "openai", reviewer, input, bus });
+    expect(verdict.verdict).toBe("revise");
+    expect(usage).toEqual({ inputTokens: 10, outputTokens: 5 });
+    expect(reviewer.requests).toHaveLength(1);
+    expect(bus.since(0).at(-1)?.event).toMatchObject({ state: "done" });
+    await expect(
+      reviewOnce({
+        doerVendor: "anthropic",
+        reviewer: new ScriptedProvider("anthropic", []),
+        input,
+      }),
+    ).rejects.toThrow(/different vendor/);
   });
 });

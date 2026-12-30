@@ -37,8 +37,13 @@ export class ScriptedToolProvider extends ScriptedProvider implements ToolCallin
   readonly stepRequests: StepRequest[] = [];
   readonly #turns: Array<{ text?: string; toolCalls?: ToolCall[] }>;
 
-  constructor(vendor: Vendor, turns: ReadonlyArray<{ text?: string; toolCalls?: ToolCall[] }>) {
-    super(vendor, []);
+  constructor(
+    vendor: Vendor,
+    turns: ReadonlyArray<{ text?: string; toolCalls?: ToolCall[] }>,
+    /** Replies for complete(), used when this provider reviews. */
+    replies: readonly string[] = [],
+  ) {
+    super(vendor, replies);
     this.#turns = [...turns];
   }
 

@@ -100,18 +100,27 @@ function dataBlock(nonce: string, sections: Record<string, string>): string {
   return [`Data tags in this message end with -${nonce}.`, ...body].join("\n\n");
 }
 
-/**
- * One model's result is reviewed by the other vendor's model in a fresh context. On "revise" or
- * "fail" the doer gets one revision; if the reviewer still objects, the outcome is "disputed".
- * Throws BudgetExceededError, VerdictParseError, or the provider's own error.
- */
-export async function crossCheck(options: CrossCheckOptions): Promise<CrossCheckOutcome> {
-  const { doer, reviewer, input, bus, budget, signal, agentIds = {} } = options;
+interface SessionOptions {
+  doerVendor: ModelProvider["vendor"];
+  reviewer: ModelProvider;
+  input: CrossCheckInput;
+  bus?: EventBus | undefined;
+  budget?: TokenBudget | undefined;
+  signal?: AbortSignal | undefined;
+  maxTokens?: number | undefined;
+  agentIds?: { doer?: string; reviewer?: string } | undefined;
+  now?: (() => number) | undefined;
+  nonce?: (() => string) | undefined;
+}
+
+/** Shared plumbing for a review: events, budget, abort and the verdict call with one retry. */
+function createSession(options: SessionOptions) {
+  const { doerVendor, reviewer, input, bus, budget, signal, agentIds = {} } = options;
   const { maxTokens = 8000, now = Date.now, nonce = () => crypto.randomUUID() } = options;
   if (!Number.isInteger(maxTokens) || maxTokens < 1) {
     throw new RangeError("maxTokens must be a positive integer");
   }
-  if (doer.vendor === reviewer.vendor) {
+  if (doerVendor === reviewer.vendor) {
     throw new Error("The reviewer must come from a different vendor than the doer");
   }
   const usage: Usage = { inputTokens: 0, outputTokens: 0 };
@@ -158,8 +167,8 @@ export async function crossCheck(options: CrossCheckOptions): Promise<CrossCheck
     return completion;
   };
 
-  const review = async (result: string, round: 1 | 2): Promise<Verdict> => {
-    if (round === 1) emit(reviewer, "reviewer", { type: "agent.started", role: "reviewer" });
+  const review = async (result: string, first: boolean): Promise<Verdict> => {
+    if (first) emit(reviewer, "reviewer", { type: "agent.started", role: "reviewer" });
     emit(reviewer, "reviewer", {
       type: "agent.state",
       state: "thinking",
@@ -197,7 +206,40 @@ export async function crossCheck(options: CrossCheckOptions): Promise<CrossCheck
   const reviewerDone = () =>
     emit(reviewer, "reviewer", { type: "agent.state", state: "done", label: "Review finished" });
 
-  const first = await review(input.result, 1);
+  return { usage, emit, call, review, reviewerDone, nonce };
+}
+
+export interface ReviewOnceOptions extends Omit<CrossCheckOptions, "doer"> {
+  /** Vendor of the model whose work is reviewed; the reviewer must be another vendor. */
+  doerVendor: ModelProvider["vendor"];
+}
+
+/**
+ * A single review with no revision, for work that cannot be redone, such as a proposed action
+ * shown beside its approval prompt.
+ */
+export async function reviewOnce(
+  options: ReviewOnceOptions,
+): Promise<{ verdict: Verdict; usage: Usage }> {
+  const session = createSession(options);
+  const verdict = await session.review(options.input.result, true);
+  session.reviewerDone();
+  return { verdict, usage: session.usage };
+}
+
+/**
+ * One model's result is reviewed by the other vendor's model in a fresh context. On "revise" or
+ * "fail" the doer gets one revision; if the reviewer still objects, the outcome is "disputed".
+ * Throws BudgetExceededError, VerdictParseError, or the provider's own error.
+ */
+export async function crossCheck(options: CrossCheckOptions): Promise<CrossCheckOutcome> {
+  const { doer, reviewer, input, agentIds = {} } = options;
+  const { usage, emit, call, review, reviewerDone, nonce } = createSession({
+    ...options,
+    doerVendor: doer.vendor,
+  });
+
+  const first = await review(input.result, true);
   if (first.verdict === "pass") {
     reviewerDone();
     return { status: "passed", result: input.result, rounds: 1, verdicts: [first], usage };
@@ -222,7 +264,7 @@ export async function crossCheck(options: CrossCheckOptions): Promise<CrossCheck
   ]);
   emit(doer, "doer", { type: "agent.state", state: "done", label: "Revision ready" });
 
-  const second = await review(revised, 2);
+  const second = await review(revised, false);
   reviewerDone();
   if (second.verdict === "pass") {
     return { status: "passed", result: revised, rounds: 2, verdicts: [first, second], usage };

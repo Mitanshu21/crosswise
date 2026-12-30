@@ -1,0 +1,63 @@
+import { EventBus } from "@crosswise/core";
+import { AnthropicProvider, OpenAIProvider } from "@crosswise/providers";
+import { createHttpServer } from "./http.js";
+import { TaskService } from "./tasks.js";
+
+const env = process.env;
+
+function fail(message: string): never {
+  console.error(message);
+  process.exit(1);
+}
+
+const host = env.CROSSWISE_HOST ?? "127.0.0.1";
+const port = Number(env.CROSSWISE_PORT ?? 8787);
+const loopback = host === "127.0.0.1" || host === "::1" || host === "localhost";
+if (!loopback && !env.CROSSWISE_TOKEN) {
+  fail("Set CROSSWISE_TOKEN before listening on a non-loopback address.");
+}
+if (!Number.isInteger(port) || port < 1 || port > 65535)
+  fail("CROSSWISE_PORT must be a port number.");
+const openaiModel = env.CROSSWISE_OPENAI_MODEL;
+if (!openaiModel) fail("Set CROSSWISE_OPENAI_MODEL to the GPT model your OpenAI account can use.");
+
+let providers: ConstructorParameters<typeof TaskService>[0]["providers"];
+try {
+  providers = {
+    anthropic: new AnthropicProvider(
+      env.CROSSWISE_ANTHROPIC_MODEL ? { model: env.CROSSWISE_ANTHROPIC_MODEL } : {},
+    ),
+    openai: new OpenAIProvider({ model: openaiModel }),
+  };
+} catch (error) {
+  fail(`Could not set up the model providers: ${error instanceof Error ? error.message : error}`);
+}
+
+const bus = new EventBus({ capacity: 4096 });
+let http: ReturnType<typeof createHttpServer> | undefined;
+const tasks = new TaskService({ bus, providers, onChange: (change) => http?.broadcast(change) });
+/** Host names in the form `URL.hostname` gives: lowercase, IPv6 in brackets. */
+const toHostname = (name: string) =>
+  new URL(`http://${name.includes(":") && !name.startsWith("[") ? `[${name}]` : name}`).hostname;
+let allowedHostnames: string[];
+try {
+  allowedHostnames = [
+    "127.0.0.1",
+    "localhost",
+    "[::1]",
+    ...(loopback ? [] : [host]),
+    ...(env.CROSSWISE_ALLOWED_HOSTS ?? "").split(","),
+  ]
+    .map((name) => name.trim())
+    .filter(Boolean)
+    .map(toHostname);
+} catch {
+  fail("CROSSWISE_HOST and CROSSWISE_ALLOWED_HOSTS must be host names or IP addresses.");
+}
+http = createHttpServer({
+  bus,
+  tasks,
+  allowedHostnames,
+  ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
+});
+http.server.listen(port, host, () => console.log(`Crosswise API on http://${host}:${port}`));

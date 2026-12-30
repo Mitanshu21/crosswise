@@ -1,0 +1,212 @@
+import { timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { EventBus, Vendor } from "@crosswise/core";
+import type { TaskChange, TaskService } from "./tasks.js";
+
+export interface HttpOptions {
+  bus: EventBus;
+  tasks: TaskService;
+  /** When set, every /api request must carry it as a bearer token (or ?token= for the stream). */
+  token?: string;
+  /** Close a stream whose unsent data passes this many bytes; the client reconnects and replays. */
+  maxBufferedBytes?: number;
+  heartbeatMs?: number;
+  /**
+   * Host names the API answers to, also checked against a browser's Origin, so a web page on
+   * another site (or one rebound to 127.0.0.1) cannot call it. Defaults to loopback names.
+   */
+  allowedHostnames?: readonly string[];
+}
+
+const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"];
+
+const MAX_BODY_BYTES = 64 * 1024;
+const VENDORS: ReadonlySet<string> = new Set(["anthropic", "openai"]);
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface CrosswiseHttp {
+  server: Server;
+  /** Send a task or approvals change to every open stream. */
+  broadcast(change: TaskChange): void;
+}
+
+export function createHttpServer(options: HttpOptions): CrosswiseHttp {
+  const { bus, tasks, token, maxBufferedBytes = 1 << 20, heartbeatMs = 15_000 } = options;
+  const hostnames = new Set(options.allowedHostnames ?? LOOPBACK);
+  const streams = new Set<ServerResponse>();
+
+  const write = (res: ServerResponse, chunk: string) => {
+    if (res.writableLength > maxBufferedBytes) {
+      res.destroy();
+      return;
+    }
+    res.write(chunk);
+  };
+
+  const broadcast = (change: TaskChange) => {
+    const chunk = `event: ${change.kind}\ndata: ${JSON.stringify(change)}\n\n`;
+    for (const res of streams) write(res, chunk);
+  };
+
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      if (!url.pathname.startsWith("/api/")) throw new HttpError(404, "Not found");
+      if (!trustedSource(req, hostnames)) throw new HttpError(403, "Forbidden host or origin");
+      const isStream = req.method === "GET" && url.pathname === "/api/events";
+      if (token && !authorized(req, isStream ? url : undefined, token)) {
+        throw new HttpError(401, "Unauthorized");
+      }
+      await route(req, res, url);
+    } catch (error) {
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      const status = error instanceof HttpError ? error.status : 500;
+      const message = error instanceof HttpError ? error.message : "Internal error";
+      if (status === 500) console.error("[crosswise] request failed:", error);
+      json(res, status, { error: message });
+    }
+  });
+
+  async function route(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+    const method = req.method ?? "GET";
+    const parts = url.pathname.split("/").filter(Boolean).slice(1);
+    const [resource, id, action] = parts;
+
+    if (method === "GET" && resource === "health" && !id) return json(res, 200, { ok: true });
+    if (method === "GET" && resource === "events" && !id) return openStream(req, res, url);
+
+    if (resource === "tasks") {
+      if (method === "GET" && !id) return json(res, 200, tasks.list());
+      if (method === "POST" && !id) {
+        const body = await readJson(req);
+        const ask = typeof body.ask === "string" ? body.ask : "";
+        if (!ask.trim()) throw new HttpError(400, "ask must be a non-empty string");
+        if (body.doer !== undefined && !VENDORS.has(String(body.doer))) {
+          throw new HttpError(400, "doer must be anthropic or openai");
+        }
+        return json(res, 201, tasks.create(ask, body.doer as Vendor | undefined));
+      }
+      if (method === "GET" && id && !action) {
+        const task = tasks.get(id);
+        if (!task) throw new HttpError(404, "No such task");
+        return json(res, 200, task);
+      }
+      if (method === "POST" && id && action === "cancel" && parts.length === 3) {
+        if (!tasks.cancel(id)) throw new HttpError(409, "Task is not running");
+        return json(res, 202, { ok: true });
+      }
+    }
+
+    if (resource === "approvals") {
+      if (method === "GET" && !id) return json(res, 200, tasks.approvals());
+      if (method === "POST" && id && !action) {
+        const body = await readJson(req);
+        if (typeof body.approved !== "boolean")
+          throw new HttpError(400, "approved must be a boolean");
+        if (!tasks.answer(id, body.approved)) throw new HttpError(404, "No such approval waiting");
+        return json(res, 200, { ok: true });
+      }
+    }
+    throw new HttpError(404, "Not found");
+  }
+
+  function openStream(req: IncomingMessage, res: ServerResponse, url: URL): void {
+    const header = req.headers["last-event-id"];
+    const after = Number(
+      Array.isArray(header) ? header[0] : (header ?? url.searchParams.get("after") ?? 0),
+    );
+    res.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    });
+    res.flushHeaders();
+    streams.add(res);
+    // Current state first: task and approval changes are not replayed, only agent events are.
+    const state = { tasks: tasks.list(), approvals: tasks.approvals() };
+    write(res, `event: snapshot\ndata: ${JSON.stringify(state)}\n\n`);
+    const send = ({ id, event }: { id: number; event: unknown }) =>
+      write(res, `id: ${id}\nevent: agent\ndata: ${JSON.stringify(event)}\n\n`);
+    const unsubscribe = bus.subscribe(send);
+    const replay = bus.since(after);
+    const first = replay[0]?.id;
+    if (Number.isInteger(after) && after > 0 && first !== undefined && first > after + 1) {
+      write(res, `event: gap\ndata: ${JSON.stringify({ after, next: first })}\n\n`);
+    }
+    for (const envelope of replay) send(envelope);
+    const heartbeat = setInterval(() => write(res, ": ping\n\n"), heartbeatMs);
+    heartbeat.unref();
+    res.on("close", () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+      streams.delete(res);
+    });
+  }
+
+  return { server, broadcast };
+}
+
+/** The Host header, and the Origin header when a browser sends one, must name an allowed host. */
+function trustedSource(req: IncomingMessage, hostnames: ReadonlySet<string>): boolean {
+  const hostname = (value: string) => {
+    try {
+      return new URL(value).hostname;
+    } catch {
+      return "";
+    }
+  };
+  if (!hostnames.has(hostname(`http://${req.headers.host ?? ""}`))) return false;
+  const origin = req.headers.origin;
+  return origin === undefined || hostnames.has(hostname(origin));
+}
+
+/** A bearer header, or `?token=` only on the event stream, since EventSource cannot set headers. */
+function authorized(req: IncomingMessage, url: URL | undefined, token: string): boolean {
+  const header = req.headers.authorization;
+  const given = header?.startsWith("Bearer ") ? header.slice(7) : url?.searchParams.get("token");
+  if (!given) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(token);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const type = req.headers["content-type"] ?? "";
+  if (!type.startsWith("application/json")) throw new HttpError(415, "Send JSON");
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) throw new HttpError(413, "Body too large");
+    chunks.push(chunk);
+  }
+  try {
+    const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error();
+    return value as Record<string, unknown>;
+  } catch {
+    throw new HttpError(400, "Body must be a JSON object");
+  }
+}
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(payload),
+    "cache-control": "no-store",
+  });
+  res.end(payload);
+}

@@ -1,0 +1,196 @@
+import { request } from "node:http";
+import type { AddressInfo } from "node:net";
+import { EventBus } from "@crosswise/core";
+import { ScriptedToolProvider } from "@crosswise/core/testing";
+import { afterEach, describe, expect, it } from "vitest";
+import { createHttpServer } from "./http.js";
+import { TaskService } from "./tasks.js";
+
+const pass = JSON.stringify({ verdict: "pass", issues: [], confidence: 0.9 });
+const servers: Array<{ close: () => void }> = [];
+afterEach(() => {
+  for (const s of servers.splice(0)) s.close();
+});
+
+async function start(options: { token?: string; maxBufferedBytes?: number } = {}) {
+  const bus = new EventBus();
+  let http: ReturnType<typeof createHttpServer> | undefined;
+  const tasks = new TaskService({
+    bus,
+    providers: {
+      anthropic: new ScriptedToolProvider("anthropic", [{ text: "Answer" }]),
+      openai: new ScriptedToolProvider("openai", [], [pass]),
+    },
+    onChange: (change) => http?.broadcast(change),
+  });
+  http = createHttpServer({ bus, tasks, ...options });
+  await new Promise<void>((resolve) => http?.server.listen(0, "127.0.0.1", resolve));
+  servers.push({
+    close: () => {
+      http?.server.closeAllConnections();
+      http?.server.close();
+    },
+  });
+  const { port } = http.server.address() as AddressInfo;
+  return { base: `http://127.0.0.1:${port}/api`, tasks, bus };
+}
+
+const post = (url: string, body: unknown, headers: Record<string, string> = {}) =>
+  fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+
+/** Reads SSE frames from a stream until `count` frames of the wanted event type arrive. */
+async function readFrames(response: Response, count: number, type?: string) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("no body");
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const frames: Array<{ id: string | undefined; event: string | undefined; data: unknown }> = [];
+  while (frames.length < count) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let end = buffer.indexOf("\n\n");
+    while (end !== -1) {
+      const raw = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      end = buffer.indexOf("\n\n");
+      if (raw.startsWith(":")) continue;
+      const fields = Object.fromEntries(
+        raw
+          .split("\n")
+          .map((line) => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 2)]),
+      );
+      if (type && fields.event !== type) continue;
+      frames.push({ id: fields.id, event: fields.event, data: JSON.parse(fields.data ?? "null") });
+    }
+  }
+  await reader.cancel();
+  return frames;
+}
+
+describe("HTTP API", () => {
+  it("creates a task, lists it and returns it by id", async () => {
+    const { base, tasks } = await start();
+    const created = await post(`${base}/tasks`, { ask: "Hi", doer: "anthropic" });
+    expect(created.status).toBe(201);
+    const task = (await created.json()) as { id: string };
+    await tasks.idle();
+    const one = await (await fetch(`${base}/tasks/${task.id}`)).json();
+    expect(one).toMatchObject({ id: task.id, status: "done", result: "Answer" });
+    const all = (await (await fetch(`${base}/tasks`)).json()) as unknown[];
+    expect(all).toHaveLength(1);
+    expect((await fetch(`${base}/tasks/nope`)).status).toBe(404);
+  });
+
+  it("validates input", async () => {
+    const { base } = await start();
+    expect((await post(`${base}/tasks`, { ask: " " })).status).toBe(400);
+    expect((await post(`${base}/tasks`, { ask: "x", doer: "gemini" })).status).toBe(400);
+    expect((await post(`${base}/tasks`, [1])).status).toBe(400);
+    const notJson = await fetch(`${base}/tasks`, { method: "POST", body: "ask=x" });
+    expect(notJson.status).toBe(415);
+    const big = await post(`${base}/tasks`, { ask: "x".repeat(70_000) });
+    expect(big.status).toBe(413);
+    expect((await post(`${base}/approvals/x`, { approved: "yes" })).status).toBe(400);
+    expect((await post(`${base}/approvals/x`, { approved: true })).status).toBe(404);
+    expect((await fetch(`${base}/nothing`)).status).toBe(404);
+  });
+
+  it("requires the token when one is set, by header, or by query on the stream only", async () => {
+    const { base } = await start({ token: "s3cret" });
+    const auth = (value: string) => ({ headers: { authorization: value } });
+    expect((await fetch(`${base}/health`)).status).toBe(401);
+    expect((await fetch(`${base}/health`, auth("Bearer wrong"))).status).toBe(401);
+    expect((await fetch(`${base}/health`, auth("Bearer s3cret"))).status).toBe(200);
+    expect((await fetch(`${base}/health?token=s3cret`)).status).toBe(401);
+    const stream = await fetch(`${base}/events?token=s3cret`);
+    expect(stream.status).toBe(200);
+    await stream.body?.cancel();
+  });
+
+  it("refuses other hosts and cross-site origins", async () => {
+    const { base, tasks } = await start();
+    const probe = (headers: Record<string, string>) =>
+      new Promise<number>((resolve, reject) => {
+        const url = new URL(`${base}/approvals`);
+        const req = request(
+          { host: url.hostname, port: url.port, path: url.pathname, headers },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+    expect(await probe({ host: "evil.example" })).toBe(403);
+    expect(await probe({ origin: "https://evil.example" })).toBe(403);
+    expect(await probe({ origin: "null" })).toBe(403);
+    expect(await probe({ origin: "http://localhost:5173" })).toBe(200);
+    expect(await probe({})).toBe(200);
+    const cancel = await fetch(`${base}/tasks/x/cancel`, {
+      method: "POST",
+      headers: { origin: "https://evil.example" },
+    });
+    expect(cancel.status).toBe(403);
+    expect(tasks.list()).toEqual([]);
+  });
+
+  it("starts each stream with a snapshot of tasks and approvals", async () => {
+    const { base, tasks } = await start();
+    await post(`${base}/tasks`, { ask: "Hi" });
+    await tasks.idle();
+    const [snapshot] = await readFrames(await fetch(`${base}/events`), 1, "snapshot");
+    expect(snapshot?.data).toMatchObject({ tasks: [{ ask: "Hi", status: "done" }], approvals: [] });
+  });
+
+  it("drops a client that stops reading", async () => {
+    const { base, bus } = await start({ maxBufferedBytes: 1 });
+    const stream = await fetch(`${base}/events`);
+    for (let i = 0; i < 2000; i++) {
+      bus.publish({
+        type: "agent.state",
+        taskId: "t",
+        agentId: "a",
+        vendor: "openai",
+        model: "m",
+        at: i,
+        state: "thinking",
+        label: "x".repeat(500),
+      });
+    }
+    const reader = stream.body?.getReader();
+    let closed = false;
+    try {
+      for (let i = 0; i < 10_000 && !closed; i++) {
+        const { done } = (await reader?.read()) ?? { done: true };
+        closed = done;
+      }
+    } catch {
+      closed = true;
+    }
+    expect(closed).toBe(true);
+  });
+
+  it("streams agent events with ids and task changes, and replays after an id", async () => {
+    const { base, tasks, bus } = await start();
+    const stream = await fetch(`${base}/events`);
+    expect(stream.headers.get("content-type")).toMatch(/text\/event-stream/);
+    const reading = readFrames(stream, 2, "task");
+    await post(`${base}/tasks`, { ask: "Hi" });
+    await tasks.idle();
+    const frames = await reading;
+    expect(frames[0]?.data).toMatchObject({ kind: "task", task: { status: "working" } });
+
+    const all = bus.since(0);
+    const replay = await fetch(`${base}/events`, {
+      headers: { "last-event-id": String(all.length - 1) },
+    });
+    const [last] = await readFrames(replay, 1, "agent");
+    expect(last?.id).toBe(String(all.length));
+  });
+});
