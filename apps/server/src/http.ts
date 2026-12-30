@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { EventBus, Vendor } from "@crosswise/core";
+import type { StaticSite } from "./static.js";
 import type { TaskChange, TaskService } from "./tasks.js";
 
 export interface HttpOptions {
@@ -16,6 +17,8 @@ export interface HttpOptions {
    * another site (or one rebound to 127.0.0.1) cannot call it. Defaults to loopback names.
    */
   allowedHostnames?: readonly string[];
+  /** The built web app, served for every path outside /api. */
+  site?: StaticSite;
 }
 
 const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"];
@@ -59,7 +62,10 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
-      if (!url.pathname.startsWith("/api/")) throw new HttpError(404, "Not found");
+      if (url.pathname !== "/api" && !url.pathname.startsWith("/api/")) {
+        if (options.site?.serve(req, res, url.pathname)) return;
+        throw new HttpError(404, "Not found");
+      }
       if (!trustedSource(req, hostnames)) throw new HttpError(403, "Forbidden host or origin");
       const isStream = req.method === "GET" && url.pathname === "/api/events";
       if (token && !authorized(req, isStream ? url : undefined, token)) {

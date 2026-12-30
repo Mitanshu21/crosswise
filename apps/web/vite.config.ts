@@ -9,7 +9,8 @@ export default defineConfig({
   },
   build: {
     target: "es2023",
-    sourcemap: true,
+    // Written for debugging a build, but not linked from the code or served by the server.
+    sourcemap: "hidden",
     // The 3D view's chunk (three.js) is about 950 kB and loads only when the live view opens.
     // scripts/size.mjs holds every chunk to a gzip budget instead.
     chunkSizeWarningLimit: 1000,

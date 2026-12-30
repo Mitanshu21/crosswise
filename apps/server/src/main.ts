@@ -1,6 +1,8 @@
+import { fileURLToPath } from "node:url";
 import { EventBus } from "@crosswise/core";
 import { AnthropicProvider, OpenAIProvider } from "@crosswise/providers";
 import { createHttpServer } from "./http.js";
+import { createStaticSite } from "./static.js";
 import { TaskService } from "./tasks.js";
 
 const env = process.env;
@@ -54,10 +56,25 @@ try {
 } catch {
   fail("CROSSWISE_HOST and CROSSWISE_ALLOWED_HOSTS must be host names or IP addresses.");
 }
+const webDir = env.CROSSWISE_WEB_DIR ?? fileURLToPath(new URL("../../web/dist", import.meta.url));
+const site = createStaticSite(webDir);
+if (!site && env.CROSSWISE_WEB_DIR)
+  fail(`CROSSWISE_WEB_DIR has no built app (index.html) at ${webDir}.`);
 http = createHttpServer({
   bus,
   tasks,
   allowedHostnames,
+  ...(site ? { site } : {}),
   ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
 });
-http.server.listen(port, host, () => console.log(`Crosswise API on http://${host}:${port}`));
+http.server.on("error", (error) =>
+  fail(`Could not listen on ${host}:${port}: ${error instanceof Error ? error.message : error}`),
+);
+http.server.listen(port, host, () => {
+  const where = `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
+  console.log(
+    site
+      ? `Crosswise on ${where}`
+      : `Crosswise API on ${where} (no web app: run pnpm build to serve it here)`,
+  );
+});
