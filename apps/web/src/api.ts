@@ -1,0 +1,100 @@
+import type { Store } from "./store";
+import type { AgentEvent, ApprovalView, TaskChange, TaskView, Vendor } from "./types";
+
+const TOKEN_KEY = "crosswise.token";
+
+const token = () => localStorage.getItem(TOKEN_KEY) ?? "";
+
+/** Kept in localStorage; sent as a header, and in the URL for the stream only (EventSource can't send headers). */
+export const saveToken = (value: string) => localStorage.setItem(TOKEN_KEY, value.trim());
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body) headers.set("content-type", "application/json");
+  const auth = token();
+  if (auth) headers.set("authorization", `Bearer ${auth}`);
+  const response = await fetch(`/api${path}`, { ...init, headers });
+  const body = (await response.json().catch(() => ({}))) as { error?: string };
+  if (!response.ok) throw new Error(body.error ?? `Request failed (${response.status})`);
+  return body as T;
+}
+
+export const api = {
+  createTask: (ask: string, doer?: Vendor) =>
+    request<TaskView>("/tasks", { method: "POST", body: JSON.stringify({ ask, doer }) }),
+  cancelTask: (id: string) =>
+    request<{ ok: true }>(`/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+  answer: (id: string, approved: boolean) =>
+    request<{ ok: true }>(`/approvals/${encodeURIComponent(id)}`, {
+      method: "POST",
+      body: JSON.stringify({ approved }),
+    }),
+};
+
+const parse = <T>(event: Event) => JSON.parse((event as MessageEvent<string>).data) as T;
+
+/**
+ * Opens the live stream. EventSource retries a dropped connection by itself (resuming with
+ * Last-Event-ID) but gives up for good on an error status, so then this reconnects with backoff,
+ * and asks for the token when the server answers 401.
+ */
+export function connect(store: Store): () => void {
+  let source: EventSource | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let delay = 1000;
+  let stopped = false;
+
+  const retry = async () => {
+    const auth = token();
+    const status = await fetch(
+      "/api/health",
+      auth ? { headers: { authorization: `Bearer ${auth}` } } : {},
+    )
+      .then((r) => r.status)
+      .catch(() => 0);
+    if (stopped) return;
+    if (status === 401) return store.dispatch({ type: "auth-required" });
+    // A refused host or origin won't fix itself by retrying.
+    if (status === 403) return store.dispatch({ type: "forbidden" });
+    timer = setTimeout(open, delay);
+    delay = Math.min(delay * 2, 30_000);
+  };
+
+  function open() {
+    const auth = token();
+    const es = new EventSource(`/api/events${auth ? `?token=${encodeURIComponent(auth)}` : ""}`);
+    source = es;
+    es.onopen = () => {
+      delay = 1000;
+      store.dispatch({ type: "connection", connected: true });
+    };
+    es.onerror = () => {
+      store.dispatch({ type: "connection", connected: false });
+      if (es.readyState === EventSource.CLOSED) void retry();
+    };
+    es.addEventListener("gap", () => store.dispatch({ type: "gap" }));
+    es.addEventListener("snapshot", (e) => {
+      const { tasks, approvals } = parse<{ tasks: TaskView[]; approvals: ApprovalView[] }>(e);
+      store.dispatch({ type: "snapshot", tasks, approvals });
+    });
+    es.addEventListener("task", (e) => {
+      const change = parse<TaskChange>(e);
+      if (change.kind === "task") store.dispatch({ type: "task", task: change.task });
+    });
+    es.addEventListener("approvals", (e) => {
+      const change = parse<TaskChange>(e);
+      if (change.kind === "approvals")
+        store.dispatch({ type: "approvals", approvals: change.approvals });
+    });
+    es.addEventListener("agent", (e) =>
+      store.dispatch({ type: "agent", event: parse<AgentEvent>(e) }),
+    );
+  }
+
+  open();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+    source?.close();
+  };
+}

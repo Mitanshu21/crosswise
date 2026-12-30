@@ -1,0 +1,166 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "./App";
+import { StoreContext } from "./hooks";
+import { createStore } from "./store";
+import type { ApprovalView, TaskView } from "./types";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const task = (patch: Partial<TaskView> = {}, omit: Array<keyof TaskView> = []): TaskView => {
+  const value: TaskView = {
+    id: "t1",
+    ask: "Summarize my open PRs",
+    status: "done",
+    doer: "anthropic",
+    reviewer: "openai",
+    result: "You have 2 open PRs.",
+    verdicts: [{ verdict: "pass", issues: [], confidence: 0.9 }],
+    usage: { inputTokens: 100, outputTokens: 20 },
+    createdAt: 0,
+    updatedAt: 0,
+    ...patch,
+  };
+  for (const key of omit) delete value[key];
+  return value;
+};
+
+function renderWith(tasks: TaskView[], approvals: ApprovalView[] = []) {
+  const store = createStore();
+  store.dispatch({ type: "snapshot", tasks, approvals });
+  render(
+    <StoreContext.Provider value={store}>
+      <App />
+    </StoreContext.Provider>,
+  );
+  return store;
+}
+
+describe("App", () => {
+  it("shows the empty state with no tasks", () => {
+    renderWith([]);
+    expect(screen.getByText("Two models, one answer you can trust")).toBeTruthy();
+  });
+
+  it("shows a checked answer and who did and checked it", () => {
+    renderWith([task()]);
+    expect(screen.getByText("You have 2 open PRs.")).toBeTruthy();
+    expect(screen.getByText(/Claude did it/)).toBeTruthy();
+    expect(screen.getByText(/GPT checked it/)).toBeTruthy();
+    expect(screen.getByText(/90% confident/)).toBeTruthy();
+  });
+
+  it("shows both versions when the models disagree", () => {
+    renderWith([
+      task({
+        status: "disputed",
+        original: "First take",
+        result: "Second take",
+        verdicts: [
+          {
+            verdict: "revise",
+            issues: [{ claim: "PR #4", problem: "It is open", evidence: "" }],
+            confidence: 0.5,
+          },
+          {
+            verdict: "revise",
+            issues: [{ claim: "PR #4", problem: "Still wrong", evidence: "" }],
+            confidence: 0.5,
+          },
+        ],
+      }),
+    ]);
+    expect(screen.getByText("First take")).toBeTruthy();
+    expect(screen.getByText("Second take")).toBeTruthy();
+    expect(screen.getByText("Still wrong")).toBeTruthy();
+  });
+
+  it("sends the person's answer to an approval", async () => {
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    renderWith(
+      [task({ status: "needs_you", verdicts: [] }, ["result"])],
+      [
+        {
+          id: "ap1",
+          taskId: "t1",
+          tool: "send_comment",
+          input: { body: "LGTM" },
+          verdict: { verdict: "pass", issues: [], confidence: 0.8 },
+          createdAt: 0,
+        },
+      ],
+    );
+    expect(screen.getByText(/looks right/)).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/approvals/ap1",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ approved: true }) }),
+    );
+  });
+
+  it("does not send while an input method is still composing", () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    renderWith([]);
+    const box = screen.getByLabelText("What should Crosswise do?");
+    fireEvent.change(box, { target: { value: "नमस्ते" } });
+    fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("shows a new task at once and asks for a token on 401", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify(task({ id: "new", ask: "Fresh ask", status: "working" })), {
+            status: 201,
+          }),
+      ),
+    );
+    const store = renderWith([task()]);
+    fireEvent.change(screen.getByLabelText("What should Crosswise do?"), {
+      target: { value: "Fresh ask" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    });
+    expect(screen.getByRole("heading", { level: 1, name: "Fresh ask" })).toBeTruthy();
+    act(() => store.dispatch({ type: "auth-required" }));
+    expect(screen.getByText("Enter your access token")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Access token"), { target: { value: "wrong" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(screen.getByRole("button", { name: "Checking…" })).toBeTruthy();
+    expect(localStorage.getItem("crosswise.token")).toBe("wrong");
+    act(() => store.dispatch({ type: "auth-required" }));
+    expect(screen.getByText(/That token didn't work/)).toBeTruthy();
+    act(() => store.dispatch({ type: "forbidden" }));
+    expect(screen.getByText(/refused this address/)).toBeTruthy();
+  });
+
+  it("starts a task from the composer with Enter", async () => {
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify(task({ id: "new" })), { status: 201 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    renderWith([]);
+    const box = screen.getByLabelText("What should Crosswise do?");
+    fireEvent.change(box, { target: { value: "Check my calendar" } });
+    await act(async () => {
+      fireEvent.keyDown(box, { key: "Enter" });
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/tasks",
+      expect.objectContaining({ body: JSON.stringify({ ask: "Check my calendar" }) }),
+    );
+  });
+});

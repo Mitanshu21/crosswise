@@ -1,0 +1,70 @@
+import type { ReactNode } from "react";
+import type { TaskStatus, Vendor } from "../types";
+
+export const vendorName: Record<Vendor, string> = { anthropic: "Claude", openai: "GPT" };
+
+export function VendorDot({ vendor }: { vendor: Vendor }) {
+  return (
+    <span
+      aria-hidden
+      className={`inline-block size-2 shrink-0 rounded-full ${vendor === "anthropic" ? "bg-claude" : "bg-gpt"}`}
+    />
+  );
+}
+
+const statusStyle: Record<TaskStatus, { label: string; className: string }> = {
+  working: { label: "Working", className: "bg-sky-500/10 text-sky-700 dark:text-sky-300" },
+  needs_you: {
+    label: "Needs you",
+    className: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+  },
+  done: { label: "Checked", className: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" },
+  disputed: { label: "Disputed", className: "bg-rose-500/10 text-rose-700 dark:text-rose-300" },
+  failed: { label: "Failed", className: "bg-rose-500/10 text-rose-700 dark:text-rose-300" },
+  cancelled: { label: "Cancelled", className: "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400" },
+};
+
+export function StatusBadge({ status }: { status: TaskStatus }) {
+  const { label, className } = statusStyle[status];
+  return (
+    <span className={`rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${className}`}>
+      {label}
+    </span>
+  );
+}
+
+export function Button({
+  children,
+  variant = "secondary",
+  ...props
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: "primary" | "secondary" | "danger";
+  children: ReactNode;
+}) {
+  const styles = {
+    primary:
+      "bg-zinc-900 text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white",
+    secondary:
+      "border border-zinc-300 bg-white hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800",
+    danger:
+      "border border-rose-300 text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950",
+  }[variant];
+  return (
+    <button
+      type="button"
+      {...props}
+      className={`inline-flex h-9 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors disabled:pointer-events-none disabled:opacity-50 ${styles} ${props.className ?? ""}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+export const relativeTime = (at: number, now = Date.now()) => {
+  const seconds = Math.round((now - at) / 1000);
+  if (seconds < 60) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  return hours < 24 ? `${hours} h ago` : new Date(at).toLocaleDateString();
+};

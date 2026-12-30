@@ -11,5 +11,11 @@
   "dependencies": {
     "@crosswise/core": "workspace:*",
     "@crosswise/providers": "workspace:*"
+  },
+  "exports": {
+    "./tasks": {
+      "types": "./dist/tasks.d.ts",
+      "default": "./dist/tasks.js"
+    }
   }
 }

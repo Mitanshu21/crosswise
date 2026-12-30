@@ -30,6 +30,7 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 export OPENAI_API_KEY=...
 export CROSSWISE_OPENAI_MODEL=...   # a GPT model your OpenAI account can use
 node apps/server/dist/main.js        # http://127.0.0.1:8787
+pnpm --filter @crosswise/web dev     # the app on http://localhost:5173, proxied to the API
 ```
 
 | Variable                            | Default              | What it does                                                                           |
@@ -42,8 +43,9 @@ node apps/server/dist/main.js        # http://127.0.0.1:8787
 
 ## Layout
 
-| Path                 | What it holds                                                                 |
-| -------------------- | ----------------------------------------------------------------------------- |
-| `packages/core`      | Event bus, provider interface, agent loop with approvals, cross-check engine. |
-| `packages/providers` | Claude and GPT adapters on the official SDKs. Keys come from the environment. |
-| `apps/server`        | HTTP API: tasks, approvals and a live event stream (SSE). No framework.       |
+| Path                 | What it holds                                                                      |
+| -------------------- | ---------------------------------------------------------------------------------- |
+| `packages/core`      | Event bus, provider interface, agent loop with approvals, cross-check engine.      |
+| `packages/providers` | Claude and GPT adapters on the official SDKs. Keys come from the environment.      |
+| `apps/server`        | HTTP API: tasks, approvals and a live event stream (SSE). No framework.            |
+| `apps/web`           | Vite + React app: tasks, answers, both views on a dispute, approvals, live agents. |

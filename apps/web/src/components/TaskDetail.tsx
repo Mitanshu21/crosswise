@@ -1,0 +1,137 @@
+import { useState } from "react";
+import { api } from "../api";
+import { useStore } from "../hooks";
+import type { TaskView, Verdict } from "../types";
+import { ApprovalCard } from "./ApprovalCard";
+import { Button, StatusBadge, VendorDot, vendorName } from "./ui";
+
+export function TaskDetail({ task }: { task: TaskView }) {
+  const approvals = useStore((s) => s.approvals).filter((a) => a.taskId === task.id);
+  const [cancelError, setCancelError] = useState<string>();
+  const [stopping, setStopping] = useState(false);
+  const running = task.status === "working" || task.status === "needs_you";
+  const lastVerdict = task.verdicts.at(-1);
+
+  return (
+    <article className="mx-auto max-w-3xl space-y-6">
+      <header className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
+          <StatusBadge status={task.status} />
+          <span className="flex items-center gap-1.5">
+            <VendorDot vendor={task.doer} /> {vendorName[task.doer]} did it
+          </span>
+          <span aria-hidden>·</span>
+          <span className="flex items-center gap-1.5">
+            <VendorDot vendor={task.reviewer} /> {vendorName[task.reviewer]} checked it
+          </span>
+          {running && (
+            <Button
+              variant="danger"
+              className="ml-auto h-8"
+              disabled={stopping}
+              onClick={() => {
+                setStopping(true);
+                api.cancelTask(task.id).catch((e: Error) => {
+                  setCancelError(e.message);
+                  setStopping(false);
+                });
+              }}
+            >
+              {stopping ? "Stopping…" : "Stop"}
+            </Button>
+          )}
+        </div>
+        <h1 className="text-xl font-semibold tracking-tight [overflow-wrap:anywhere]">
+          {task.ask}
+        </h1>
+        {cancelError && (
+          <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">
+            {cancelError}
+          </p>
+        )}
+      </header>
+
+      {approvals.map((approval) => (
+        <ApprovalCard key={approval.id} approval={approval} />
+      ))}
+
+      {running && approvals.length === 0 && (
+        <p className="flex items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
+          <span className="size-2 animate-pulse rounded-full bg-sky-500" /> Working on it…
+        </p>
+      )}
+
+      {task.status === "done" && task.result && (
+        <section className="space-y-2">
+          <Answer text={task.result} />
+          {lastVerdict && <VerdictNote verdict={lastVerdict} rounds={task.verdicts.length} />}
+        </section>
+      )}
+
+      {task.status === "disputed" && task.result && (
+        <section className="space-y-3">
+          <p className="text-sm">
+            {vendorName[task.reviewer]} still disagrees after one revision. Both versions are below;
+            you decide.
+          </p>
+          <div className="grid gap-4 md:grid-cols-2">
+            <div>
+              <h3 className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 dark:text-zinc-400 uppercase">
+                First version
+              </h3>
+              <Answer text={task.original ?? ""} />
+            </div>
+            <div>
+              <h3 className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 dark:text-zinc-400 uppercase">
+                Revised
+              </h3>
+              <Answer text={task.result} />
+            </div>
+          </div>
+          {lastVerdict && <Issues verdict={lastVerdict} />}
+        </section>
+      )}
+
+      {(task.status === "failed" || task.status === "cancelled") && (
+        <p className="rounded-xl bg-zinc-100 p-4 text-sm text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
+          {task.status === "cancelled" ? "Stopped." : "This task failed."} {task.error}
+        </p>
+      )}
+
+      <footer className="text-xs text-zinc-500 dark:text-zinc-400">
+        {(task.usage.inputTokens + task.usage.outputTokens).toLocaleString()} tokens used
+      </footer>
+    </article>
+  );
+}
+
+function Answer({ text }: { text: string }) {
+  return (
+    <div className="rounded-2xl border border-zinc-200 bg-white p-4 text-[15px] leading-7 whitespace-pre-wrap [overflow-wrap:anywhere] dark:border-zinc-800 dark:bg-zinc-900">
+      {text}
+    </div>
+  );
+}
+
+function VerdictNote({ verdict, rounds }: { verdict: Verdict; rounds: number }) {
+  return (
+    <p className="text-sm text-emerald-700 dark:text-emerald-400">
+      Checked by the other model{rounds > 1 ? " after one revision" : ""} ·{" "}
+      {Math.round(verdict.confidence * 100)}% confident
+    </p>
+  );
+}
+
+function Issues({ verdict }: { verdict: Verdict }) {
+  return (
+    <ul className="space-y-2 rounded-xl bg-rose-50 p-4 text-sm dark:bg-rose-950/30">
+      {verdict.issues.map((issue, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: issues are a fixed list that never reorders
+        <li key={i}>
+          <span className="font-medium">{issue.claim}: </span>
+          {issue.problem}
+        </li>
+      ))}
+    </ul>
+  );
+}

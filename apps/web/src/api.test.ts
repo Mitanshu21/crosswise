@@ -1,0 +1,123 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { connect } from "./api";
+import { createStore } from "./store";
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  static readonly CLOSED = 2;
+  readyState = 0;
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  readonly listeners = new Map<string, (e: MessageEvent) => void>();
+  closed = false;
+  constructor(readonly url: string) {
+    FakeEventSource.instances.push(this);
+  }
+  addEventListener(type: string, fn: (e: MessageEvent) => void) {
+    this.listeners.set(type, fn);
+  }
+  emit(type: string, data: unknown) {
+    this.listeners.get(type)?.(new MessageEvent(type, { data: JSON.stringify(data) }));
+  }
+  close() {
+    this.closed = true;
+  }
+}
+
+beforeEach(() => {
+  FakeEventSource.instances = [];
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.useFakeTimers();
+  localStorage.clear();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("connect", () => {
+  it("feeds stream events into the store", () => {
+    const store = createStore();
+    const stop = connect(store);
+    const es = FakeEventSource.instances[0];
+    es?.onopen?.();
+    es?.emit("snapshot", { tasks: [], approvals: [] });
+    es?.emit("approvals", { kind: "approvals", approvals: [] });
+    expect(store.getState().connected).toBe(true);
+    expect(es?.url).toBe("/api/events");
+    stop();
+  });
+
+  it("reconnects with backoff after the browser gives up", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("", { status: 502 })),
+    );
+    const store = createStore();
+    const stop = connect(store);
+    const first = FakeEventSource.instances[0];
+    if (!first) throw new Error("no stream");
+    first.readyState = FakeEventSource.CLOSED;
+    first.onerror?.();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(FakeEventSource.instances).toHaveLength(2);
+    expect(store.getState().connected).toBe(false);
+    stop();
+  });
+
+  it("asks for the token when the server answers 401, and sends a saved token", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("", { status: 401 })),
+    );
+    const store = createStore();
+    const stop = connect(store);
+    const first = FakeEventSource.instances[0];
+    if (!first) throw new Error("no stream");
+    first.readyState = FakeEventSource.CLOSED;
+    first.onerror?.();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(store.getState().authRequired).toBe(true);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    stop();
+
+    localStorage.setItem("crosswise.token", "abc");
+    const stopSecond = connect(createStore());
+    expect(FakeEventSource.instances[1]?.url).toBe("/api/events?token=abc");
+    stopSecond();
+  });
+
+  it("stops retrying when the server refuses this host or origin", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("", { status: 403 })),
+    );
+    const store = createStore();
+    const stop = connect(store);
+    const first = FakeEventSource.instances[0];
+    if (!first) throw new Error("no stream");
+    first.readyState = FakeEventSource.CLOSED;
+    first.onerror?.();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(store.getState().forbidden).toBe(true);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    stop();
+  });
+
+  it("stops for good when closed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("", { status: 502 })),
+    );
+    const stop = connect(createStore());
+    const first = FakeEventSource.instances[0];
+    if (!first) throw new Error("no stream");
+    first.readyState = FakeEventSource.CLOSED;
+    first.onerror?.();
+    stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(first.closed).toBe(true);
+  });
+});
