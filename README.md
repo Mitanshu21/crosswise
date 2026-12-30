@@ -28,7 +28,6 @@ Crosswise needs both vendors: Claude for one side of every check and GPT for the
 pnpm install && pnpm build
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 export OPENAI_API_KEY=...
-export CROSSWISE_OPENAI_MODEL=...   # a GPT model your OpenAI account can use
 node apps/server/dist/main.js        # the app and API on http://127.0.0.1:8787
 ```
 
@@ -53,7 +52,7 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 
 | Variable                            | Default              | What it does                                                                                                                                                          |
 | ----------------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CROSSWISE_OPENAI_MODEL`            | none, required       | GPT model for both doing and reviewing                                                                                                                                |
+| `CROSSWISE_OPENAI_MODEL`            | `gpt-6.3-astra`      | GPT model for both doing and reviewing                                                                                                                                |
 | `CROSSWISE_ANTHROPIC_MODEL`         | `claude-opus-5-6`    | Claude model                                                                                                                                                          |
 | `CROSSWISE_HOST` / `CROSSWISE_PORT` | `127.0.0.1` / `8787` | Where the API listens                                                                                                                                                 |
 | `CROSSWISE_TOKEN`                   | none                 | Bearer token for every `/api` call; required off localhost                                                                                                            |

@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { EventBus } from "@crosswise/core";
 import { githubTools, REPO_PATTERN } from "@crosswise/github";
-import { AnthropicProvider, OpenAIProvider } from "@crosswise/providers";
+import { AnthropicProvider, DEFAULT_OPENAI_MODEL, OpenAIProvider } from "@crosswise/providers";
 import {
   checkTimeZone,
   parseClockTime,
@@ -30,8 +30,7 @@ if (!loopback && !env.CROSSWISE_TOKEN) {
 }
 if (!Number.isInteger(port) || port < 1 || port > 65535)
   fail("CROSSWISE_PORT must be a port number.");
-const openaiModel = env.CROSSWISE_OPENAI_MODEL;
-if (!openaiModel) fail("Set CROSSWISE_OPENAI_MODEL to the GPT model your OpenAI account can use.");
+const openaiModel = env.CROSSWISE_OPENAI_MODEL?.trim() || DEFAULT_OPENAI_MODEL;
 
 let providers: ConstructorParameters<typeof TaskService>[0]["providers"];
 try {

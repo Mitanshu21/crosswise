@@ -27,11 +27,17 @@ interface OwnRaw {
   items: ResponseInputItem[];
 }
 
+/**
+ * OpenAI's flagship model on Dec 30, 2026, per its models page
+ * (https://developers.openai.com/api/docs/models): Responses API, function calling, reasoning.
+ */
+export const DEFAULT_OPENAI_MODEL = "gpt-6.3-astra";
+
 export interface OpenAIProviderOptions {
   /** Defaults to a client that reads OPENAI_API_KEY. */
   client?: OpenAI;
-  /** Required: pick the model your account has access to. */
-  model: string;
+  /** Defaults to DEFAULT_OPENAI_MODEL. */
+  model?: string;
 }
 
 /**
@@ -43,8 +49,8 @@ export class OpenAIProvider implements ToolCallingProvider {
   readonly model: string;
   readonly #client: OpenAI;
 
-  constructor({ client, model }: OpenAIProviderOptions) {
-    if (!model) throw new Error("OpenAIProvider needs a model name");
+  constructor({ client, model = DEFAULT_OPENAI_MODEL }: OpenAIProviderOptions = {}) {
+    if (!model.trim()) throw new Error("OpenAIProvider needs a model name");
     this.#client = client ?? new OpenAI();
     this.model = model;
   }

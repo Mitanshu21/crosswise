@@ -3,7 +3,7 @@ import OpenAI from "openai";
 import { describe, expect, it } from "vitest";
 import { AnthropicProvider } from "./anthropic.js";
 import { ProviderIncompleteError, ProviderRefusalError } from "./errors.js";
-import { OpenAIProvider } from "./openai.js";
+import { DEFAULT_OPENAI_MODEL, OpenAIProvider } from "./openai.js";
 
 interface Captured {
   url: string;
@@ -255,7 +255,10 @@ describe("OpenAIProvider", () => {
     ).rejects.toBeInstanceOf(OpenAI.APIUserAbortError);
   });
 
-  it("needs a model name", () => {
-    expect(() => new OpenAIProvider({ model: "", client: new OpenAI({ apiKey: "x" }) })).toThrow();
+  it("defaults to OpenAI's flagship model, and refuses an empty name", () => {
+    const client = new OpenAI({ apiKey: "x" });
+    expect(new OpenAIProvider({ client }).model).toBe("gpt-6.3-astra");
+    expect(DEFAULT_OPENAI_MODEL).toBe("gpt-6.3-astra");
+    expect(() => new OpenAIProvider({ model: " ", client })).toThrow();
   });
 });
