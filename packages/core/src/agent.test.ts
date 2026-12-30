@@ -1,0 +1,311 @@
+import { describe, expect, it, vi } from "vitest";
+import { DECLINED, MaxStepsError, runAgent, type Tool } from "./agent.js";
+import { BudgetExceededError, TokenBudget } from "./budget.js";
+import { EventBus } from "./events.js";
+import { ScriptedToolProvider } from "./testing.js";
+
+const readTool = (name: string, run: Tool["run"] = async () => `${name} output`): Tool => ({
+  name,
+  description: `Reads ${name}`,
+  inputSchema: { type: "object" },
+  readOnly: true,
+  run,
+});
+
+const writeTool = (run: Tool["run"] = async () => "sent"): Tool => ({
+  name: "send",
+  description: "Sends a message",
+  inputSchema: { type: "object" },
+  readOnly: false,
+  run,
+});
+
+const base = { taskId: "t1", agentId: "a1", system: "Help.", ask: "Do it" };
+const call = (name: string, id = name, input: unknown = {}) => ({ id, name, input });
+
+describe("runAgent", () => {
+  it("finishes when a turn has no tool calls", async () => {
+    const provider = new ScriptedToolProvider("anthropic", [{ text: "Done" }]);
+    const run = await runAgent({ ...base, provider, tools: [] });
+    expect(run).toMatchObject({ text: "Done", steps: 1, evidence: [] });
+    expect(provider.stepRequests[0]?.messages).toEqual([{ role: "user", content: "Do it" }]);
+  });
+
+  it("runs read tools, feeds results back and records evidence in call order", async () => {
+    const provider = new ScriptedToolProvider("openai", [
+      { toolCalls: [call("prs", "c1", { state: "open" }), call("issues", "c2")] },
+      { text: "2 PRs" },
+    ]);
+    const run = await runAgent({
+      ...base,
+      provider,
+      tools: [readTool("prs"), readTool("issues")],
+    });
+    expect(run.text).toBe("2 PRs");
+    expect(run.steps).toBe(2);
+    expect(run.evidence).toEqual([
+      { tool: "prs", input: { state: "open" }, output: "prs output", isError: false },
+      { tool: "issues", input: {}, output: "issues output", isError: false },
+    ]);
+    expect(provider.stepRequests[1]?.messages.at(-1)).toEqual({
+      role: "tool",
+      results: [
+        { callId: "c1", content: "prs output", isError: false },
+        { callId: "c2", content: "issues output", isError: false },
+      ],
+    });
+    expect(provider.stepRequests[0]?.tools.map((t) => t.name)).toEqual(["prs", "issues"]);
+  });
+
+  it("runs reads in parallel", async () => {
+    let active = 0;
+    let peak = 0;
+    const slow: Tool["run"] = async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active--;
+      return "ok";
+    };
+    const provider = new ScriptedToolProvider("openai", [
+      { toolCalls: [call("a"), call("b"), call("c")] },
+      { text: "done" },
+    ]);
+    await runAgent({
+      ...base,
+      provider,
+      tools: [readTool("a", slow), readTool("b", slow), readTool("c", slow)],
+    });
+    expect(peak).toBe(3);
+  });
+
+  it("asks before a write and runs it only after approval, after earlier calls finish", async () => {
+    const order: string[] = [];
+    const read = readTool("prs", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      order.push("read");
+      return "r";
+    });
+    const write = writeTool(async () => {
+      order.push("write");
+      return "sent";
+    });
+    const approve = vi.fn(async () => true);
+    const provider = new ScriptedToolProvider("anthropic", [
+      { toolCalls: [call("prs"), call("send", "s1", { to: "a@b.c" })] },
+      { text: "Sent" },
+    ]);
+    const bus = new EventBus();
+    await runAgent({ ...base, provider, tools: [read, write], approve, bus, newId: () => "ap1" });
+    expect(order).toEqual(["read", "write"]);
+    expect(approve).toHaveBeenCalledWith({
+      approvalId: "ap1",
+      call: call("send", "s1", { to: "a@b.c" }),
+      tool: write,
+    });
+    const types = bus.since(0).map(({ event }) => event.type);
+    expect(types).toContain("approval.requested");
+  });
+
+  it("tells the model when a write is declined, and declines when no approver is set", async () => {
+    const run = vi.fn(async () => "sent");
+    for (const approve of [async () => false, undefined]) {
+      const provider = new ScriptedToolProvider("openai", [
+        { toolCalls: [call("send")] },
+        { text: "Not sent" },
+      ]);
+      const result = await runAgent({
+        ...base,
+        provider,
+        tools: [writeTool(run)],
+        ...(approve ? { approve } : {}),
+      });
+      expect(result.evidence[0]).toMatchObject({ output: DECLINED, isError: true });
+    }
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("returns tool errors and unknown tools to the model instead of failing", async () => {
+    const provider = new ScriptedToolProvider("openai", [
+      { toolCalls: [call("broken"), call("missing")] },
+      { text: "Handled" },
+    ]);
+    const broken = readTool("broken", async () => {
+      throw new Error("API down");
+    });
+    const run = await runAgent({ ...base, provider, tools: [broken] });
+    expect(run.evidence).toEqual([
+      { tool: "broken", input: {}, output: "API down", isError: true },
+      { tool: "missing", input: {}, output: "Unknown tool: missing", isError: true },
+    ]);
+  });
+
+  it("stops after maxSteps and marks the agent as errored", async () => {
+    const bus = new EventBus();
+    const provider = new ScriptedToolProvider("openai", [
+      { toolCalls: [call("a")] },
+      { toolCalls: [call("a")] },
+    ]);
+    await expect(
+      runAgent({ ...base, provider, tools: [readTool("a")], maxSteps: 2, bus }),
+    ).rejects.toBeInstanceOf(MaxStepsError);
+    expect(bus.since(0).at(-1)?.event).toMatchObject({ state: "error", label: "MaxStepsError" });
+  });
+
+  it("charges the budget, clamps output and stops when it runs out", async () => {
+    const budget = new TokenBudget(20);
+    const provider = new ScriptedToolProvider("openai", [
+      { toolCalls: [call("a")] },
+      { toolCalls: [call("a")] },
+      { text: "never" },
+    ]);
+    await expect(
+      runAgent({ ...base, provider, tools: [readTool("a")], budget }),
+    ).rejects.toBeInstanceOf(BudgetExceededError);
+    expect(provider.stepRequests.map((r) => r.maxTokens)).toEqual([20, 5]);
+  });
+
+  it("stops on abort, also while waiting for approval", async () => {
+    const controller = new AbortController();
+    const provider = new ScriptedToolProvider("openai", [{ toolCalls: [call("send")] }]);
+    const approve = async () => {
+      controller.abort();
+      return true;
+    };
+    const run = vi.fn(async () => "sent");
+    await expect(
+      runAgent({ ...base, provider, tools: [writeTool(run)], approve, signal: controller.signal }),
+    ).rejects.toThrow();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("stops when aborted while an approval never answers", async () => {
+    const controller = new AbortController();
+    const bus = new EventBus();
+    const provider = new ScriptedToolProvider("openai", [{ toolCalls: [call("send")] }]);
+    const run = vi.fn(async () => "sent");
+    let seenSignal: AbortSignal | undefined;
+    const approve = ({ signal }: { signal?: AbortSignal }) => {
+      seenSignal = signal;
+      return new Promise<boolean>(() => {});
+    };
+    setTimeout(() => controller.abort(), 10);
+    await expect(
+      runAgent({
+        ...base,
+        provider,
+        tools: [writeTool(run)],
+        approve,
+        bus,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow();
+    expect(seenSignal).toBe(controller.signal);
+    expect(run).not.toHaveBeenCalled();
+    const events = bus.since(0).map(({ event }) => event);
+    expect(events.find((e) => e.type === "approval.resolved")).toMatchObject({ approved: false });
+    expect(events.at(-1)).toMatchObject({ state: "error" });
+  });
+
+  it("fails the run when the approver throws", async () => {
+    const bus = new EventBus();
+    const provider = new ScriptedToolProvider("openai", [{ toolCalls: [call("send")] }]);
+    const run = vi.fn(async () => "sent");
+    const approve = async () => {
+      throw new Error("approval store down");
+    };
+    await expect(
+      runAgent({ ...base, provider, tools: [writeTool(run)], approve, bus }),
+    ).rejects.toThrow("approval store down");
+    expect(run).not.toHaveBeenCalled();
+    expect(bus.since(0).at(-1)?.event).toMatchObject({ state: "error" });
+  });
+
+  it("approves only on a literal true", async () => {
+    const provider = new ScriptedToolProvider("openai", [
+      { toolCalls: [call("send")] },
+      { text: "done" },
+    ]);
+    const run = vi.fn(async () => "sent");
+    const approve = (async () => "yes") as unknown as () => Promise<boolean>;
+    const result = await runAgent({ ...base, provider, tools: [writeTool(run)], approve });
+    expect(run).not.toHaveBeenCalled();
+    expect(result.evidence[0]?.output).toBe(DECLINED);
+  });
+
+  it("starts a read listed after a write only once the write has run", async () => {
+    const order: string[] = [];
+    const provider = new ScriptedToolProvider("openai", [
+      { toolCalls: [call("send"), call("prs")] },
+      { text: "done" },
+    ]);
+    const approve = async () => {
+      order.push("approve");
+      return true;
+    };
+    await runAgent({
+      ...base,
+      provider,
+      approve,
+      tools: [
+        writeTool(async () => {
+          order.push("write");
+          return "sent";
+        }),
+        readTool("prs", async () => {
+          order.push("read");
+          return "r";
+        }),
+      ],
+    });
+    expect(order).toEqual(["approve", "write", "read"]);
+  });
+
+  it("reports how each approval was resolved", async () => {
+    const bus = new EventBus();
+    const provider = new ScriptedToolProvider("openai", [
+      { toolCalls: [call("send")] },
+      { text: "done" },
+    ]);
+    await runAgent({
+      ...base,
+      provider,
+      tools: [writeTool()],
+      approve: async () => false,
+      bus,
+      newId: () => "ap9",
+    });
+    const resolved = bus.since(0).find(({ event }) => event.type === "approval.resolved");
+    expect(resolved?.event).toMatchObject({ approvalId: "ap9", approved: false });
+  });
+
+  it("rejects duplicate tool names and bad limits", async () => {
+    const provider = new ScriptedToolProvider("openai", []);
+    await expect(
+      runAgent({ ...base, provider, tools: [readTool("a"), readTool("a")] }),
+    ).rejects.toThrow(/unique/);
+    await expect(runAgent({ ...base, provider, tools: [], maxSteps: 0 })).rejects.toThrow(
+      RangeError,
+    );
+  });
+
+  it("publishes start, thinking, tool and done states for the live view", async () => {
+    const bus = new EventBus();
+    const provider = new ScriptedToolProvider("anthropic", [
+      { toolCalls: [call("prs")] },
+      { text: "done" },
+    ]);
+    await runAgent({ ...base, provider, tools: [readTool("prs")], bus, now: () => 1 });
+    const seq = bus.since(0).map(({ event: e }) => `${e.type}${"state" in e ? `:${e.state}` : ""}`);
+    expect(seq).toEqual([
+      "agent.started",
+      "agent.state:thinking",
+      "usage",
+      "tool.called",
+      "agent.state:tool",
+      "agent.state:thinking",
+      "usage",
+      "agent.state:done",
+    ]);
+  });
+});

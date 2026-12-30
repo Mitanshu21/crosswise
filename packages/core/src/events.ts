@@ -24,7 +24,16 @@ export type AgentEvent =
   | (EventBase & { type: "tool.called"; tool: string; readOnly: boolean })
   | (EventBase & { type: "review.verdict"; verdict: VerdictKind; issueCount: number })
   | (EventBase & { type: "approval.requested"; approvalId: string })
+  | (EventBase & { type: "approval.resolved"; approvalId: string; approved: boolean })
   | (EventBase & { type: "usage"; inputTokens: number; outputTokens: number });
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+/** An event without the fields that say who sent it and when; senders add those. */
+export type AgentEventPayload = DistributiveOmit<
+  AgentEvent,
+  "taskId" | "agentId" | "vendor" | "model" | "at"
+>;
 
 /** An event with the bus's sequence id, so a client can resume after a reconnect. */
 export interface Envelope {

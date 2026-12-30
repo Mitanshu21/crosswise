@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { TokenBudget } from "./budget.js";
-import type { AgentEvent, EventBus } from "./events.js";
+import type { EventBus, AgentEventPayload as EventPayload } from "./events.js";
 import type { ChatMessage, Completion, ModelProvider, Usage } from "./provider.js";
 
 export const VerdictSchema = z
@@ -235,6 +235,3 @@ export async function crossCheck(options: CrossCheckOptions): Promise<CrossCheck
     usage,
   };
 }
-
-type EventPayload = DistributiveOmit<AgentEvent, "taskId" | "agentId" | "vendor" | "model" | "at">;
-type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
