@@ -1,0 +1,78 @@
+import type { Completion, CompletionRequest } from "@crosswise/core";
+import { CliProvider, type CliProviderOptions } from "./cli.js";
+import { ProviderIncompleteError } from "./errors.js";
+import { DEFAULT_OPENAI_MODEL } from "./openai.js";
+
+/** The events read from `codex exec --json`. */
+type CodexEvent =
+  | { type: "item.completed"; item: { type: string; text?: string } }
+  | { type: "turn.completed"; usage: { input_tokens: number; output_tokens: number } }
+  | { type: "turn.failed"; error: { message: string } }
+  | { type: "other" };
+
+/** Codex is a coding agent: everything that reads files, runs commands or adds context is off. */
+const FEATURES_OFF = [
+  "shell_tool",
+  "unified_exec",
+  "apps",
+  "plugins",
+  "multi_agent",
+  "image_generation",
+  "view_image",
+  "browser_use",
+  "computer_use",
+  "goals",
+  "hooks",
+  "memories",
+  "tool_suggest",
+].flatMap((name) => ["--disable", name]);
+
+const CONFIG = [
+  'approval_policy="never"',
+  'web_search="disabled"',
+  'model_reasoning_effort="medium"',
+  "project_doc_max_bytes=0",
+  "include_permissions_instructions=false",
+  "include_environment_context=false",
+  "include_apps_instructions=false",
+  "skills.include_instructions=false",
+].flatMap((setting) => ["-c", setting]);
+
+/** GPT through the signed-in Codex CLI. It has no output limit to pass `maxTokens` to. */
+export class CodexProvider extends CliProvider {
+  readonly vendor = "openai" as const;
+
+  constructor({ model = DEFAULT_OPENAI_MODEL, command = "codex" }: CliProviderOptions = {}) {
+    super(model, command);
+  }
+
+  async complete({ system, messages, signal }: CompletionRequest): Promise<Completion> {
+    const args = ["exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules"];
+    args.push("--skip-git-repo-check", "-s", "read-only", ...FEATURES_OFF, ...CONFIG);
+    // A JSON string is also a valid TOML one, which is what -c takes.
+    args.push("-c", `instructions=${JSON.stringify(system)}`, "-m", this.model, "-");
+    const events = await this.run({ args, messages, signal, parse: parseEvents });
+    let text = "";
+    for (const event of events) {
+      if (event.type === "turn.failed") {
+        throw new ProviderIncompleteError("openai", event.error.message);
+      }
+      // Earlier messages are progress notes; the last one is the answer.
+      if (event.type === "item.completed" && event.item.type === "agent_message") {
+        text = event.item.text ?? "";
+      }
+    }
+    if (!text) throw new ProviderIncompleteError("openai", "no text in the reply");
+    const done = events.find((event) => event.type === "turn.completed");
+    if (!done) throw new ProviderIncompleteError("openai", "no token usage reported");
+    return {
+      text,
+      usage: { inputTokens: done.usage.input_tokens, outputTokens: done.usage.output_tokens },
+    };
+  }
+}
+
+function parseEvents(stdout: string): CodexEvent[] {
+  const events = stdout.trim().split("\n");
+  return events.map((line) => JSON.parse(line) as CodexEvent);
+}
