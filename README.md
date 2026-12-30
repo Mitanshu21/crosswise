@@ -22,6 +22,7 @@ pnpm check   # lint, typecheck, tests, build
 
 ## Layout
 
-| Path            | What it holds                                                        |
-| --------------- | -------------------------------------------------------------------- |
-| `packages/core` | Event types and bus, provider interface, cross-check engine. No I/O. |
+| Path                 | What it holds                                                                 |
+| -------------------- | ----------------------------------------------------------------------------- |
+| `packages/core`      | Event types and bus, provider interface, cross-check engine. No I/O.          |
+| `packages/providers` | Claude and GPT adapters on the official SDKs. Keys come from the environment. |
