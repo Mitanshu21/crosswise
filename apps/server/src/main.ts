@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { EventBus } from "@crosswise/core";
+import { githubTools, REPO_PATTERN } from "@crosswise/github";
 import { AnthropicProvider, OpenAIProvider } from "@crosswise/providers";
 import { createHttpServer } from "./http.js";
 import { PgTaskStore } from "./pg-store.js";
@@ -45,12 +46,33 @@ if (env.CROSSWISE_DATABASE_URL) {
   }
 }
 
+const githubRepos = (env.CROSSWISE_GITHUB_REPOS ?? "")
+  .split(",")
+  .map((r) => r.trim())
+  .filter(Boolean);
+if (env.CROSSWISE_GITHUB_REPOS !== undefined) {
+  // Set but empty or malformed would quietly mean every repository; refuse instead.
+  const bad = githubRepos.filter((r) => !REPO_PATTERN.test(r));
+  if (githubRepos.length === 0 || bad.length > 0) {
+    fail(
+      `CROSSWISE_GITHUB_REPOS must list repositories as owner/name${bad.length ? `, not ${bad.join(", ")}` : ""}.`,
+    );
+  }
+  if (!env.CROSSWISE_GITHUB_TOKEN) {
+    fail("CROSSWISE_GITHUB_REPOS is set, but CROSSWISE_GITHUB_TOKEN isn't.");
+  }
+}
+const tools = env.CROSSWISE_GITHUB_TOKEN
+  ? githubTools({ token: env.CROSSWISE_GITHUB_TOKEN, repos: githubRepos })
+  : [];
+
 const bus = new EventBus({ capacity: 4096 });
 let http: ReturnType<typeof createHttpServer> | undefined;
 const tasks = new TaskService({
   bus,
   providers,
   onChange: (change) => http?.broadcast(change),
+  tools,
   ...(store ? { store } : {}),
 });
 try {
@@ -93,11 +115,13 @@ http.server.on("error", (error) =>
 );
 http.server.listen(port, host, () => {
   const where = `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
-  console.log(
-    site
-      ? `Crosswise on ${where}`
-      : `Crosswise API on ${where} (no web app: run pnpm build to serve it here)`,
-  );
+  const app = site
+    ? `Crosswise on ${where}`
+    : `Crosswise API on ${where} (no web app: run pnpm build to serve it here)`;
+  const github = tools.length
+    ? `; GitHub tools on${githubRepos.length ? ` for ${githubRepos.join(", ")}` : ""}`
+    : "";
+  console.log(app + github);
 });
 
 /** Stops taking requests and writes every change before exiting. */

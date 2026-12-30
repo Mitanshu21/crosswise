@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@crosswise/core": "workspace:*",
+    "@crosswise/github": "workspace:*",
     "@crosswise/providers": "workspace:*",
     "pg": "8.23.1"
   },

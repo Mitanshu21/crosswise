@@ -107,6 +107,26 @@ describe("App", () => {
     );
   });
 
+  it("shows a GitHub comment as the words that will be posted, and where", () => {
+    renderWith(
+      [task({ status: "needs_you", verdicts: [] }, ["result"])],
+      [
+        {
+          id: "ap2",
+          taskId: "t1",
+          tool: "github_comment",
+          input: { repo: "o/r", number: 7, body: "Thanks, merging after CI." },
+          verdict: null,
+          reviewError: "GPT timed out",
+          createdAt: 0,
+        },
+      ],
+    );
+    expect(screen.getByRole("heading", { name: "Post this comment on o/r #7?" })).toBeTruthy();
+    expect(screen.getByText("Thanks, merging after CI.")).toBeTruthy();
+    expect(screen.getByText(/Second opinion unavailable: GPT timed out/)).toBeTruthy();
+  });
+
   it("does not send while an input method is still composing", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);

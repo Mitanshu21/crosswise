@@ -12,6 +12,11 @@ import type {
 export interface Tool extends ToolDefinition {
   /** Read-only tools run without asking. Anything else waits for the person's approval. */
   readOnly: boolean;
+  /**
+   * Returns why the input is wrong, or undefined when it's fine. Runs before any approval, so
+   * the person is never asked to approve a call that can't run.
+   */
+  check?(input: unknown): string | undefined;
   run(input: unknown, context: { signal?: AbortSignal }): Promise<string>;
 }
 
@@ -19,6 +24,8 @@ export interface ApprovalRequest {
   approvalId: string;
   call: ToolCall;
   tool: Tool;
+  /** What the agent had seen before proposing this, so a reviewer can judge it in context. */
+  evidence: readonly AgentEvidence[];
   /** Aborts when the run stops; an approver can use it to take down its prompt. */
   signal?: AbortSignal;
 }
@@ -137,13 +144,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRun> {
 
       const results = await runCalls(turn.toolCalls);
       turn.toolCalls.forEach((call, i) => {
-        const result = results[i] as ToolResult;
-        evidence.push({
-          tool: call.name,
-          input: call.input,
-          output: result.content,
-          isError: result.isError,
-        });
+        evidence.push(toEvidence(call, results[i] as ToolResult));
       });
       messages.push({ role: "tool", results });
     }
@@ -163,22 +164,37 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRun> {
     for (const call of calls) {
       const tool = byName.get(call.name);
       if (tool && !tool.readOnly) {
-        await Promise.all(pending);
-        pending.push(Promise.resolve(await runCall(call, tool)));
+        const earlier = await Promise.all(pending);
+        const seen = [
+          ...evidence,
+          ...earlier.map((result, k) => toEvidence(calls[k] as ToolCall, result)),
+        ];
+        pending.push(Promise.resolve(await runCall(call, tool, seen)));
       } else {
-        pending.push(runCall(call, tool));
+        pending.push(runCall(call, tool, evidence));
       }
     }
     return Promise.all(pending);
   }
 
-  async function runCall(call: ToolCall, tool: Tool | undefined): Promise<ToolResult> {
+  async function runCall(
+    call: ToolCall,
+    tool: Tool | undefined,
+    seen: readonly AgentEvidence[],
+  ): Promise<ToolResult> {
     const finish = (content: string, isError: boolean): ToolResult => ({
       callId: call.id,
       content,
       isError,
     });
     if (!tool) return finish(`Unknown tool: ${call.name}`, true);
+    let problem: string | undefined;
+    try {
+      problem = tool.check?.(call.input);
+    } catch (error) {
+      problem = error instanceof Error ? error.message : String(error);
+    }
+    if (problem !== undefined) return finish(`Invalid input for ${tool.name}: ${problem}`, true);
 
     if (!tool.readOnly) {
       const approvalId = newId();
@@ -188,7 +204,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRun> {
       try {
         let answer: unknown = false;
         if (approve) {
-          const request = { approvalId, call, tool, ...(signal ? { signal } : {}) };
+          const request = { approvalId, call, tool, evidence: seen, ...(signal ? { signal } : {}) };
           answer = await untilAborted(approve(request), signal);
         }
         signal?.throwIfAborted();
@@ -220,4 +236,8 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
     signal.addEventListener("abort", onAbort, { once: true });
     promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
   });
+}
+
+function toEvidence(call: ToolCall, result: ToolResult): AgentEvidence {
+  return { tool: call.name, input: call.input, output: result.content, isError: result.isError };
 }

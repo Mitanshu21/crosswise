@@ -26,6 +26,9 @@ importers:
       '@crosswise/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@crosswise/github':
+        specifier: workspace:*
+        version: link:../../packages/github
       '@crosswise/providers':
         specifier: workspace:*
         version: link:../../packages/providers
@@ -94,6 +97,15 @@ importers:
 
   packages/core:
     dependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  packages/github:
+    dependencies:
+      '@crosswise/core':
+        specifier: workspace:*
+        version: link:../core
       zod:
         specifier: 4.6.7
         version: 4.6.7

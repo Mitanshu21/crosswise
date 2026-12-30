@@ -38,23 +38,26 @@ first start. Use one server per database. Database tests run when `CROSSWISE_TES
 To work on the app with hot reload, run `pnpm --filter @crosswise/web dev` beside the server and
 open `http://localhost:5173`; it sends `/api` calls to the server.
 
-| Variable                            | Default              | What it does                                                                           |
-| ----------------------------------- | -------------------- | -------------------------------------------------------------------------------------- |
-| `CROSSWISE_OPENAI_MODEL`            | none, required       | GPT model for both doing and reviewing                                                 |
-| `CROSSWISE_ANTHROPIC_MODEL`         | `claude-opus-5-6`    | Claude model                                                                           |
-| `CROSSWISE_HOST` / `CROSSWISE_PORT` | `127.0.0.1` / `8787` | Where the API listens                                                                  |
-| `CROSSWISE_TOKEN`                   | none                 | Bearer token for every `/api` call; required off localhost                             |
-| `CROSSWISE_ALLOWED_HOSTS`           | none                 | Extra host names the API answers to, comma-separated (for a LAN name or reverse proxy) |
-| `CROSSWISE_WEB_DIR`                 | `apps/web/dist`      | The built app to serve; without a build, only the API runs                             |
-| `CROSSWISE_DATABASE_URL`            | none                 | Postgres to keep tasks across restarts; without it they live in memory                 |
+| Variable                            | Default              | What it does                                                                                                                                                          |
+| ----------------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CROSSWISE_OPENAI_MODEL`            | none, required       | GPT model for both doing and reviewing                                                                                                                                |
+| `CROSSWISE_ANTHROPIC_MODEL`         | `claude-opus-5-6`    | Claude model                                                                                                                                                          |
+| `CROSSWISE_HOST` / `CROSSWISE_PORT` | `127.0.0.1` / `8787` | Where the API listens                                                                                                                                                 |
+| `CROSSWISE_TOKEN`                   | none                 | Bearer token for every `/api` call; required off localhost                                                                                                            |
+| `CROSSWISE_ALLOWED_HOSTS`           | none                 | Extra host names the API answers to, comma-separated (for a LAN name or reverse proxy)                                                                                |
+| `CROSSWISE_WEB_DIR`                 | `apps/web/dist`      | The built app to serve; without a build, only the API runs                                                                                                            |
+| `CROSSWISE_DATABASE_URL`            | none                 | Postgres to keep tasks across restarts; without it they live in memory                                                                                                |
+| `CROSSWISE_GITHUB_TOKEN`            | none                 | Turns on the GitHub tools. A fine-grained token with read access to contents, issues and pull requests; add write access to Issues or Pull requests to let it comment |
+| `CROSSWISE_GITHUB_REPOS`            | none                 | Repositories the GitHub tools may touch, comma-separated `owner/name`                                                                                                 |
 
 ## Layout
 
-| Path                 | What it holds                                                                    |
-| -------------------- | -------------------------------------------------------------------------------- |
-| `packages/core`      | Event bus, provider interface, agent loop with approvals, cross-check engine.    |
-| `packages/providers` | Claude and GPT adapters on the official SDKs. Keys come from the environment.    |
-| `apps/server`        | HTTP API (tasks, approvals, a live event stream) that also serves the built app. |
-| `apps/web`           | Vite + React app, with a 3D live view that loads only when opened.               |
+| Path                 | What it holds                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `packages/core`      | Event bus, provider interface, agent loop with approvals, cross-check engine.                                |
+| `packages/providers` | Claude and GPT adapters on the official SDKs. Keys come from the environment.                                |
+| `packages/github`    | GitHub tools: list and read pull requests, issues and files, search, and comment (only after your approval). |
+| `apps/server`        | HTTP API (tasks, approvals, a live event stream) that also serves the built app.                             |
+| `apps/web`           | Vite + React app, with a 3D live view that loads only when opened.                                           |
 
 `apps/web/scripts/size.mjs` fails the build if a chunk passes its gzip budget.

@@ -98,10 +98,12 @@ describe("runAgent", () => {
     const bus = new EventBus();
     await runAgent({ ...base, provider, tools: [read, write], approve, bus, newId: () => "ap1" });
     expect(order).toEqual(["read", "write"]);
+    // The approver sees what the agent read first, including reads from the same turn.
     expect(approve).toHaveBeenCalledWith({
       approvalId: "ap1",
       call: call("send", "s1", { to: "a@b.c" }),
       tool: write,
+      evidence: [{ tool: "prs", input: {}, output: "r", isError: false }],
     });
     const types = bus.since(0).map(({ event }) => event.type);
     expect(types).toContain("approval.requested");
@@ -137,6 +139,38 @@ describe("runAgent", () => {
     expect(run.evidence).toEqual([
       { tool: "broken", input: {}, output: "API down", isError: true },
       { tool: "missing", input: {}, output: "Unknown tool: missing", isError: true },
+    ]);
+  });
+
+  it("refuses bad input before asking for approval or running the tool", async () => {
+    const run = vi.fn(async () => "sent");
+    const approve = vi.fn(async () => true);
+    const write: Tool = {
+      ...writeTool(run),
+      check: (input) => ((input as { to?: unknown }).to ? undefined : "to is required"),
+    };
+    const throwing: Tool = {
+      ...readTool("peek", run),
+      check: () => {
+        throw new Error("checker broke");
+      },
+    };
+    const provider = new ScriptedToolProvider("anthropic", [
+      { text: "", toolCalls: [call("send", "c1", {}), call("peek", "c2")] },
+      { text: "Done" },
+    ]);
+    const result = await runAgent({
+      ...base,
+      provider,
+      tools: [write, throwing],
+      approve,
+      bus: new EventBus(),
+    });
+    expect(approve).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(result.evidence.map((e) => [e.output, e.isError])).toEqual([
+      ["Invalid input for send: to is required", true],
+      ["Invalid input for peek: checker broke", true],
     ]);
   });
 
