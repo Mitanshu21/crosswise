@@ -43,9 +43,9 @@ pnpm --filter @crosswise/web dev     # the app on http://localhost:5173, proxied
 
 ## Layout
 
-| Path                 | What it holds                                                                      |
-| -------------------- | ---------------------------------------------------------------------------------- |
-| `packages/core`      | Event bus, provider interface, agent loop with approvals, cross-check engine.      |
-| `packages/providers` | Claude and GPT adapters on the official SDKs. Keys come from the environment.      |
-| `apps/server`        | HTTP API: tasks, approvals and a live event stream (SSE). No framework.            |
-| `apps/web`           | Vite + React app: tasks, answers, both views on a dispute, approvals, live agents. |
+| Path                 | What it holds                                                                                                                                                                                                                          |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/core`      | Event bus, provider interface, agent loop with approvals, cross-check engine.                                                                                                                                                          |
+| `packages/providers` | Claude and GPT adapters on the official SDKs. Keys come from the environment.                                                                                                                                                          |
+| `apps/server`        | HTTP API: tasks, approvals and a live event stream (SSE). No framework.                                                                                                                                                                |
+| `apps/web`           | Vite + React app: tasks, answers, both views on a dispute, approvals, and a 3D live view of every running agent (three.js, loaded only when opened). The build fails if a chunk passes its gzip budget in `apps/web/scripts/size.mjs`. |

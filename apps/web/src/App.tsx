@@ -2,6 +2,7 @@ import { type FormEvent, useContext, useEffect, useState } from "react";
 import { saveToken } from "./api";
 import { Composer } from "./components/Composer";
 import { LiveAgents } from "./components/LiveAgents";
+import { LiveView } from "./components/LiveView";
 import { TaskDetail } from "./components/TaskDetail";
 import { TaskList } from "./components/TaskList";
 import { Button } from "./components/ui";
@@ -16,6 +17,7 @@ export function App() {
   const waiting = useStore((s) => s.approvals.length);
   const dispatch = useDispatch();
   const [selected, setSelected] = useState<string>();
+  const [view, setView] = useState<"task" | "live">("task");
   const task = tasks.find((t) => t.id === selected) ?? tasks[0];
 
   useEffect(() => {
@@ -25,8 +27,22 @@ export function App() {
   const onCreated = (created: TaskView) => {
     // Show it at once rather than waiting for the stream to announce it.
     dispatch({ type: "task", task: created });
-    setSelected(created.id);
+    openTask(created.id);
   };
+  const openTask = (id: string) => {
+    setSelected(id);
+    setView("task");
+  };
+  const liveToggle = (
+    <button
+      type="button"
+      aria-pressed={view === "live"}
+      onClick={() => setView(view === "live" ? "task" : "live")}
+      className="rounded-lg px-2.5 py-1.5 text-sm font-medium text-zinc-600 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-500 aria-pressed:bg-zinc-900 aria-pressed:text-white dark:text-zinc-300 dark:hover:bg-zinc-800 dark:aria-pressed:bg-white dark:aria-pressed:text-zinc-900"
+    >
+      Live view
+    </button>
+  );
 
   const live = (
     <span
@@ -45,20 +61,22 @@ export function App() {
           <span className="text-base font-semibold tracking-tight">Crosswise</span>
           <span className="ml-auto">{live}</span>
         </div>
+        <div className="px-1">{liveToggle}</div>
         <LiveAgents />
         <nav aria-label="Tasks">
-          <TaskList selected={task?.id} onSelect={setSelected} />
+          <TaskList selected={view === "task" ? task?.id : undefined} onSelect={openTask} />
         </nav>
       </aside>
       <main className="flex min-h-0 flex-col">
         <header className="flex items-center gap-3 border-b border-zinc-200 px-4 py-3 md:hidden dark:border-zinc-800">
           <span className="font-semibold tracking-tight">Crosswise</span>
           {live}
+          {liveToggle}
           {tasks.length > 0 && (
             <select
               aria-label="Task"
               value={task?.id}
-              onChange={(e) => setSelected(e.target.value)}
+              onChange={(e) => openTask(e.target.value)}
               className="ml-auto max-w-[60%] truncate rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
             >
               {tasks.map((t) => (
@@ -69,7 +87,9 @@ export function App() {
             </select>
           )}
         </header>
-        <div className="flex-1 overflow-y-auto px-4 py-8 md:px-10">
+        <div
+          className={`min-h-0 flex-1 overflow-y-auto px-4 md:px-10 ${view === "live" && !forbidden && !authRequired ? "py-4" : "py-8"}`}
+        >
           {forbidden ? (
             <p role="alert" className="mx-auto mt-24 max-w-md text-center text-sm">
               The Crosswise server refused this address. Open it on localhost, or add this host name
@@ -77,6 +97,8 @@ export function App() {
             </p>
           ) : authRequired ? (
             <TokenPrompt />
+          ) : view === "live" ? (
+            <LiveView onOpenTask={openTask} />
           ) : task ? (
             <TaskDetail key={task.id} task={task} />
           ) : (
