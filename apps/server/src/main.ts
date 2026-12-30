@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { EventBus } from "@crosswise/core";
 import { AnthropicProvider, OpenAIProvider } from "@crosswise/providers";
 import { createHttpServer } from "./http.js";
+import { PgTaskStore } from "./pg-store.js";
 import { createStaticSite } from "./static.js";
 import { TaskService } from "./tasks.js";
 
@@ -35,9 +36,29 @@ try {
   fail(`Could not set up the model providers: ${error instanceof Error ? error.message : error}`);
 }
 
+let store: PgTaskStore | undefined;
+if (env.CROSSWISE_DATABASE_URL) {
+  try {
+    store = await PgTaskStore.open(env.CROSSWISE_DATABASE_URL);
+  } catch (error) {
+    fail(`Could not open the database: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
 const bus = new EventBus({ capacity: 4096 });
 let http: ReturnType<typeof createHttpServer> | undefined;
-const tasks = new TaskService({ bus, providers, onChange: (change) => http?.broadcast(change) });
+const tasks = new TaskService({
+  bus,
+  providers,
+  onChange: (change) => http?.broadcast(change),
+  ...(store ? { store } : {}),
+});
+try {
+  const restored = await tasks.restore();
+  if (store) console.log(`Loaded ${restored} task${restored === 1 ? "" : "s"} from the database`);
+} catch (error) {
+  fail(`Could not load tasks: ${error instanceof Error ? error.message : error}`);
+}
 /** Host names in the form `URL.hostname` gives: lowercase, IPv6 in brackets. */
 const toHostname = (name: string) =>
   new URL(`http://${name.includes(":") && !name.startsWith("[") ? `[${name}]` : name}`).hostname;
@@ -78,3 +99,22 @@ http.server.listen(port, host, () => {
       : `Crosswise API on ${where} (no web app: run pnpm build to serve it here)`,
   );
 });
+
+/** Stops taking requests and writes every change before exiting. */
+let stopping = false;
+async function shutdown(signal: string): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  console.log(`Stopping (${signal})`);
+  http?.server.close();
+  http?.server.closeAllConnections();
+  const flushed = await Promise.race([
+    tasks.flush().then(() => true),
+    new Promise<false>((resolve) => setTimeout(() => resolve(false), 5000).unref()),
+  ]);
+  if (!flushed) console.error("[crosswise] stopped before every change reached the database");
+  await store?.close().catch(() => {});
+  process.exit(0);
+}
+process.once("SIGINT", () => void shutdown("SIGINT"));
+process.once("SIGTERM", () => void shutdown("SIGTERM"));

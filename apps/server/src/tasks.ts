@@ -44,6 +44,19 @@ export interface ApprovalView {
   createdAt: number;
 }
 
+/** Where tasks are kept between restarts. Approvals are never stored: they live with a run. */
+export interface TaskStore {
+  /** Up to `limit` tasks, newest first. */
+  load(limit: number): Promise<TaskView[]>;
+  /** Inserts or replaces a task. Never called twice at once for the same task. */
+  save(task: TaskView): Promise<void>;
+  delete(ids: readonly string[]): Promise<void>;
+  /** Removes all but the newest `keep` tasks, such as rows left by a failed delete. */
+  prune?(keep: number): Promise<void>;
+}
+
+export const INTERRUPTED = "The server stopped while this task was running.";
+
 export interface TaskServiceOptions {
   bus: EventBus;
   providers: Record<Vendor, ToolCallingProvider>;
@@ -57,6 +70,10 @@ export interface TaskServiceOptions {
   onChange?: (change: TaskChange) => void;
   /** Finished tasks beyond this many are forgotten, oldest first. */
   maxTasks?: number;
+  /** Keeps tasks across restarts; call restore() before creating any. */
+  store?: TaskStore;
+  /** Waits between tries when a save fails; after the last, the save is given up and logged. */
+  saveRetryMs?: readonly number[];
 }
 
 export type TaskChange =
@@ -87,10 +104,19 @@ interface PendingApproval {
 export class TaskService {
   readonly #tasks = new Map<string, TaskState>();
   readonly #approvals = new Map<string, PendingApproval>();
-  readonly #options: Required<Omit<TaskServiceOptions, "tools" | "onChange">> & {
+  readonly #options: Required<
+    Omit<TaskServiceOptions, "tools" | "onChange" | "store" | "saveRetryMs">
+  > & {
+    saveRetryMs: readonly number[];
     tools: readonly Tool[];
     onChange: (change: TaskChange) => void;
+    store: TaskStore | undefined;
   };
+  /** One write chain per task, so saves land in order and bursts collapse to the latest. */
+  readonly #writes = new Map<string, { pending: TaskView | undefined; done: Promise<void> }>();
+  readonly #deletes = new Set<Promise<void>>();
+  /** The last copy of each task whose save was given up, tried again on flush(). */
+  readonly #unsaved = new Map<string, TaskView>();
   #nextDoer: Vendor = "anthropic";
 
   constructor(options: TaskServiceOptions) {
@@ -102,8 +128,49 @@ export class TaskService {
       newId: () => crypto.randomUUID(),
       onChange: () => {},
       maxTasks: 1000,
+      store: undefined,
+      saveRetryMs: [500, 2_000, 5_000, 15_000],
       ...options,
     };
+  }
+
+  /**
+   * Loads stored tasks. Any that were running when the server stopped can't resume, so they
+   * come back failed and say why.
+   */
+  async restore(): Promise<number> {
+    const { store, maxTasks, now } = this.#options;
+    if (!store) return 0;
+    if (this.#tasks.size > 0) throw new Error("restore() must run before any task is created");
+    const stored = await store.load(maxTasks);
+    for (const view of [...stored].reverse()) {
+      const state: TaskState = { view, controller: new AbortController(), done: Promise.resolve() };
+      this.#tasks.set(view.id, state);
+      if (isRunning(view.status)) {
+        // Never older than the stored copy, or the store would keep that one.
+        const updatedAt = Math.max(now(), view.updatedAt);
+        Object.assign(view, { status: "failed", error: INTERRUPTED, updatedAt });
+        this.#persist(view);
+      }
+    }
+    // Finished before any new task can be created, so it can't delete one by mistake.
+    try {
+      await store.prune?.(maxTasks);
+    } catch (error) {
+      console.error("[crosswise] could not remove old tasks:", error);
+    }
+    return stored.length;
+  }
+
+  /**
+   * Resolves when every change so far has reached the store, or been given up. Saves given up
+   * earlier get one more round of tries first.
+   */
+  async flush(): Promise<void> {
+    for (const view of [...this.#unsaved.values()]) this.#persist(view);
+    while (this.#writes.size > 0 || this.#deletes.size > 0) {
+      await Promise.all([...[...this.#writes.values()].map((w) => w.done), ...this.#deletes]);
+    }
   }
 
   create(ask: string, doer?: Vendor): TaskView {
@@ -179,7 +246,67 @@ export class TaskService {
   }
 
   #notifyTask(view: TaskView): void {
+    this.#persist(view);
     this.#notify({ kind: "task", task: snapshot(view) });
+  }
+
+  /** A failing store is logged and never stops a task; saves are tried again with backoff. */
+  #persist(view: TaskView): void {
+    const { store } = this.#options;
+    if (!store) return;
+    this.#unsaved.delete(view.id);
+    const queued = this.#writes.get(view.id);
+    if (queued) {
+      queued.pending = snapshot(view);
+      return;
+    }
+    const entry: { pending: TaskView | undefined; done: Promise<void> } = {
+      pending: snapshot(view),
+      done: Promise.resolve(),
+    };
+    this.#writes.set(view.id, entry);
+    const delays = this.#options.saveRetryMs;
+    entry.done = (async () => {
+      for (let next = entry.pending; next; next = entry.pending) {
+        entry.pending = undefined;
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await store.save(next);
+            break;
+          } catch (error) {
+            const wait = delays[attempt];
+            if (wait === undefined) {
+              console.error(`[crosswise] gave up saving task ${next.id}:`, error);
+              if (!entry.pending) this.#unsaved.set(next.id, next);
+              break;
+            }
+            console.error(`[crosswise] could not save task ${next.id}, trying again:`, error);
+            await new Promise((resolve) => setTimeout(resolve, wait));
+            // A newer copy that arrived meanwhile replaces the one that failed.
+            if (entry.pending) break;
+          }
+        }
+      }
+      this.#writes.delete(view.id);
+    })();
+  }
+
+  #track(job: Promise<void>, failure: string): void {
+    const tracked: Promise<void> = job
+      .catch((error) => console.error(`[crosswise] ${failure}:`, error))
+      .finally(() => this.#deletes.delete(tracked));
+    this.#deletes.add(tracked);
+  }
+
+  #forget(ids: string[]): void {
+    const { store } = this.#options;
+    if (!store || ids.length === 0) return;
+    // Waits for each task's last save, so a late save can't bring a deleted task back.
+    const pending = ids.flatMap((id) => this.#writes.get(id)?.done ?? []);
+    this.#track(
+      Promise.all(pending).then(() => store.delete(ids)),
+      "could not delete old tasks",
+    );
   }
 
   #notifyApprovals(): void {
@@ -198,13 +325,14 @@ export class TaskService {
   #evict(): void {
     const excess = this.#tasks.size - this.#options.maxTasks;
     if (excess <= 0) return;
-    let removed = 0;
+    const removed: string[] = [];
     for (const [id, { view }] of this.#tasks) {
-      if (removed >= excess) break;
+      if (removed.length >= excess) break;
       if (isRunning(view.status)) continue;
       this.#tasks.delete(id);
-      removed++;
+      removed.push(id);
     }
+    this.#forget(removed);
   }
 
   async #run(state: TaskState): Promise<void> {
@@ -243,13 +371,14 @@ export class TaskService {
         budget,
         signal,
       });
+      // Counted before the update, so the final copy people see and the store keep is whole.
+      addUsage(view.usage, outcome.usage);
       this.#update(state, {
         status: outcome.status === "passed" ? "done" : "disputed",
         result: outcome.result,
         ...(outcome.status === "disputed" ? { original: outcome.original } : {}),
         verdicts: outcome.verdicts,
       });
-      addUsage(view.usage, outcome.usage);
     } catch (error) {
       this.#update(state, {
         status: signal.aborted ? "cancelled" : "failed",

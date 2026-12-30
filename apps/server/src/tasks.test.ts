@@ -1,7 +1,13 @@
 import { EventBus, type Tool } from "@crosswise/core";
 import { ScriptedToolProvider } from "@crosswise/core/testing";
 import { describe, expect, it, vi } from "vitest";
-import { type TaskChange, TaskService } from "./tasks.js";
+import {
+  INTERRUPTED,
+  type TaskChange,
+  TaskService,
+  type TaskStore,
+  type TaskView,
+} from "./tasks.js";
 
 const pass = JSON.stringify({ verdict: "pass", issues: [], confidence: 0.9 });
 const revise = JSON.stringify({
@@ -208,5 +214,217 @@ describe("TaskService cancellation races", () => {
     expect(tasks.get(task.id)?.status).toBe("cancelled");
     expect(tasks.approvals()).toEqual([]);
     expect(tasks.cancel(task.id)).toBe(false);
+  });
+});
+
+/** A store in memory that can be paused, to test ordering and coalescing. */
+class FakeStore implements TaskStore {
+  readonly rows = new Map<string, TaskView>();
+  readonly saves: TaskView[] = [];
+  readonly deletes: string[][] = [];
+  inFlight = 0;
+  maxInFlight = new Map<string, number>();
+  #gate: Promise<void> = Promise.resolve();
+  #open: () => void = () => {};
+  /** How many saves to fail before they start to work again. */
+  failures = 0;
+  pruned: number[] = [];
+
+  pause() {
+    this.#gate = new Promise((resolve) => {
+      this.#open = resolve;
+    });
+  }
+  resume() {
+    this.#open();
+  }
+  async load(limit: number) {
+    return [...this.rows.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
+  }
+  async save(task: TaskView) {
+    this.inFlight++;
+    this.maxInFlight.set(task.id, Math.max(this.maxInFlight.get(task.id) ?? 0, this.inFlight));
+    try {
+      await this.#gate;
+      if (this.failures > 0) {
+        this.failures--;
+        throw new Error("database is down");
+      }
+      this.saves.push(task);
+      this.rows.set(task.id, task);
+    } finally {
+      this.inFlight--;
+    }
+  }
+  async delete(ids: readonly string[]) {
+    this.deletes.push([...ids]);
+    for (const id of ids) this.rows.delete(id);
+  }
+  /** Resolves pruning; tests can hold it to check who waits for it. */
+  pruneGate: Promise<void> = Promise.resolve();
+  async prune(keep: number) {
+    await this.pruneGate;
+    this.pruned.push(keep);
+  }
+}
+
+const stored = (id: string, status: TaskView["status"], createdAt: number): TaskView => ({
+  id,
+  ask: `ask ${id}`,
+  status,
+  doer: "anthropic",
+  reviewer: "openai",
+  verdicts: [],
+  usage: { inputTokens: 1, outputTokens: 1 },
+  createdAt,
+  updatedAt: createdAt,
+});
+
+describe("TaskService with a store", () => {
+  it("saves the finished task with all of its usage", async () => {
+    const store = new FakeStore();
+    const { tasks, changes } = service(
+      ["anthropic", [{ text: "Answer" }]],
+      ["openai", [], [pass]],
+      { store },
+    );
+    const { id } = tasks.create("Q");
+    await tasks.idle();
+    await tasks.flush();
+    const saved = store.rows.get(id);
+    expect(saved).toEqual(tasks.get(id));
+    expect(saved?.status).toBe("done");
+    // The last change people see carries the review's tokens too.
+    const last = changes.at(-1);
+    expect(last?.kind === "task" && last.task.usage).toEqual(tasks.get(id)?.usage);
+  });
+
+  it("writes one task's changes in order, one at a time, keeping only the latest while busy", async () => {
+    const store = new FakeStore();
+    store.pause();
+    const { tasks } = service(["anthropic", [{ text: "Answer" }]], ["openai", [], [pass]], {
+      store,
+    });
+    const { id } = tasks.create("Q");
+    await tasks.idle();
+    store.resume();
+    await tasks.flush();
+    // The first save was in flight; every later change collapsed into one more save.
+    expect(store.saves.map((t) => t.status)).toEqual(["working", "done"]);
+    expect(store.maxInFlight.get(id)).toBe(1);
+  });
+
+  it("brings tasks back after a restart, and fails the ones that were running", async () => {
+    const store = new FakeStore();
+    store.rows.set("old", stored("old", "done", 1));
+    store.rows.set("mid", stored("mid", "needs_you", 2));
+    store.rows.set("new", stored("new", "working", 3));
+    const { tasks } = service(["anthropic", []], ["openai", []], { store, now: () => 99 });
+    expect(await tasks.restore()).toBe(3);
+    expect(tasks.list().map((t) => t.id)).toEqual(["new", "mid", "old"]);
+    expect(tasks.get("new")).toMatchObject({ status: "failed", error: INTERRUPTED, updatedAt: 99 });
+    expect(tasks.get("old")?.status).toBe("done");
+    expect(tasks.cancel("new")).toBe(false);
+    await tasks.flush();
+    expect(store.rows.get("mid")?.status).toBe("failed");
+    expect(store.rows.get("old")?.updatedAt).toBe(1);
+    expect(() => tasks.create("next")).not.toThrow();
+    await expect(tasks.restore()).rejects.toThrow(/before any task/);
+  });
+
+  it("deletes forgotten tasks from the store after their last save", async () => {
+    const store = new FakeStore();
+    const { tasks } = service(
+      ["anthropic", [{ text: "A" }, { text: "B" }]],
+      ["openai", [], [pass, pass]],
+      { store, maxTasks: 1 },
+    );
+    const first = tasks.create("one");
+    await tasks.idle();
+    tasks.create("two");
+    await tasks.idle();
+    await tasks.flush();
+    expect(store.deletes).toEqual([[first.id]]);
+    expect(store.rows.has(first.id)).toBe(false);
+    expect(store.rows.size).toBe(1);
+  });
+
+  it("keeps working when the store is down, and gives up after its tries", async () => {
+    const store = new FakeStore();
+    store.failures = Number.POSITIVE_INFINITY;
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { tasks } = service(["anthropic", [{ text: "Answer" }]], ["openai", [], [pass]], {
+      store,
+      saveRetryMs: [1, 1],
+    });
+    const { id } = tasks.create("Q");
+    await tasks.idle();
+    await tasks.flush();
+    expect(tasks.get(id)?.status).toBe("done");
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("gave up saving"), expect.any(Error));
+    log.mockRestore();
+  });
+
+  it("tries a given-up save again on flush, so a finished task isn't left as running", async () => {
+    const store = new FakeStore();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { tasks } = service(["anthropic", [{ text: "Answer" }]], ["openai", [], [pass]], {
+      store,
+      saveRetryMs: [1],
+    });
+    const { id } = tasks.create("Q");
+    await tasks.flush();
+    store.failures = Number.POSITIVE_INFINITY;
+    await tasks.idle();
+    await tasks.flush();
+    expect(store.rows.get(id)?.status).toBe("working");
+    store.failures = 0;
+    await tasks.flush();
+    expect(store.rows.get(id)?.status).toBe("done");
+    log.mockRestore();
+  });
+
+  it("finishes pruning before restore() returns, so new tasks can't be pruned", async () => {
+    const store = new FakeStore();
+    let open = () => {};
+    store.pruneGate = new Promise((resolve) => {
+      open = resolve;
+    });
+    const { tasks } = service(["anthropic", []], ["openai", []], { store });
+    let restored = false;
+    const restoring = tasks.restore().then(() => {
+      restored = true;
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(restored).toBe(false);
+    open();
+    await restoring;
+    expect(store.pruned).toEqual([1000]);
+  });
+
+  it("saves the final answer once a brief outage ends", async () => {
+    const store = new FakeStore();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { tasks } = service(["anthropic", [{ text: "Answer" }]], ["openai", [], [pass]], {
+      store,
+      saveRetryMs: [1, 1, 1],
+    });
+    const { id } = tasks.create("Q");
+    await tasks.flush();
+    store.failures = 2;
+    await tasks.idle();
+    await tasks.flush();
+    expect(store.rows.get(id)?.status).toBe("done");
+    log.mockRestore();
+  });
+
+  it("marks an interrupted task newer than its stored copy even if the clock went back", async () => {
+    const store = new FakeStore();
+    store.rows.set("t", { ...stored("t", "working", 1), updatedAt: 1000 });
+    const { tasks } = service(["anthropic", []], ["openai", []], { store, now: () => 500 });
+    await tasks.restore();
+    await tasks.flush();
+    expect(store.saves.at(-1)).toMatchObject({ status: "failed", updatedAt: 1000 });
+    expect(store.pruned).toEqual([1000]);
   });
 });

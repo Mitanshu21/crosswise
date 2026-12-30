@@ -32,6 +32,9 @@ export CROSSWISE_OPENAI_MODEL=...   # a GPT model your OpenAI account can use
 node apps/server/dist/main.js        # the app and API on http://127.0.0.1:8787
 ```
 
+Tasks live in memory unless `CROSSWISE_DATABASE_URL` points at Postgres; the table is created on
+first start. Use one server per database. Database tests run when `CROSSWISE_TEST_DATABASE_URL` points at a scratch database.
+
 To work on the app with hot reload, run `pnpm --filter @crosswise/web dev` beside the server and
 open `http://localhost:5173`; it sends `/api` calls to the server.
 
@@ -43,6 +46,7 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | `CROSSWISE_TOKEN`                   | none                 | Bearer token for every `/api` call; required off localhost                             |
 | `CROSSWISE_ALLOWED_HOSTS`           | none                 | Extra host names the API answers to, comma-separated (for a LAN name or reverse proxy) |
 | `CROSSWISE_WEB_DIR`                 | `apps/web/dist`      | The built app to serve; without a build, only the API runs                             |
+| `CROSSWISE_DATABASE_URL`            | none                 | Postgres to keep tasks across restarts; without it they live in memory                 |
 
 ## Layout
 

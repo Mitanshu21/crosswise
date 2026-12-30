@@ -10,12 +10,16 @@
   },
   "dependencies": {
     "@crosswise/core": "workspace:*",
-    "@crosswise/providers": "workspace:*"
+    "@crosswise/providers": "workspace:*",
+    "pg": "8.23.1"
   },
   "exports": {
     "./tasks": {
       "types": "./dist/tasks.d.ts",
       "default": "./dist/tasks.js"
     }
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1"
   }
 }
