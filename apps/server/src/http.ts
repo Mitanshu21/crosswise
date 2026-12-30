@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { EventBus, Vendor } from "@crosswise/core";
 import { MAX_NOTES, type Notes, NotesConflictError } from "./notes.js";
 import type { StaticSite } from "./static.js";
-import type { TaskChange, TaskService } from "./tasks.js";
+import type { TaskChange, TaskService, TaskView } from "./tasks.js";
 
 export interface HttpOptions {
   bus: EventBus;
@@ -22,6 +22,12 @@ export interface HttpOptions {
   site?: StaticSite;
   /** The person's notes, read and written at /api/notes. */
   notes?: Notes;
+  /** Starts a morning brief now, at POST /api/brief; left out when the GitHub tools are off. */
+  startBrief?: () => TaskView;
+  /** The brief still running, if any; a second one isn't started while it is. */
+  briefRunning?: () => TaskView | undefined;
+  /** What this server can do, shown by /api/health so the app can offer it. */
+  features?: { github: boolean; brief: { at: string; timeZone: string } | null };
 }
 
 const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"];
@@ -92,7 +98,15 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
     const parts = url.pathname.split("/").filter(Boolean).slice(1);
     const [resource, id, action] = parts;
 
-    if (method === "GET" && resource === "health" && !id) return json(res, 200, { ok: true });
+    if (method === "GET" && resource === "health" && !id) {
+      const features = options.features ?? { github: false, brief: null };
+      return json(res, 200, { ok: true, features });
+    }
+    if (method === "POST" && resource === "brief" && !id && options.startBrief) {
+      const running = options.briefRunning?.();
+      if (running) return json(res, 409, { error: "A brief is already running", task: running });
+      return json(res, 201, options.startBrief());
+    }
     if (method === "GET" && resource === "events" && !id) return openStream(req, res, url);
 
     if (resource === "tasks") {
@@ -191,18 +205,29 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
   return { server, broadcast };
 }
 
-/** The Host header, and the Origin header when a browser sends one, must name an allowed host. */
+/**
+ * The Host must be one of ours, and a browser's Origin must be this very address, port
+ * included. A page on another site, or on another port of this machine, can't call the API,
+ * even with a request that needs no preflight.
+ */
 function trustedSource(req: IncomingMessage, hostnames: ReadonlySet<string>): boolean {
-  const hostname = (value: string) => {
-    try {
-      return new URL(value).hostname;
-    } catch {
-      return "";
-    }
-  };
-  if (!hostnames.has(hostname(`http://${req.headers.host ?? ""}`))) return false;
+  const host = (req.headers.host ?? "").toLowerCase();
+  let hostname = "";
+  try {
+    hostname = new URL(`http://${host}`).hostname;
+  } catch {
+    return false;
+  }
+  if (!hostnames.has(hostname)) return false;
   const origin = req.headers.origin;
-  return origin === undefined || hostnames.has(hostname(origin));
+  if (origin === undefined) return true;
+  try {
+    // Read the Host with the Origin's scheme, so default ports compare equal (x:443 and https://x).
+    const from = new URL(origin);
+    return from.host.toLowerCase() === new URL(`${from.protocol}//${host}`).host;
+  } catch {
+    return false;
+  }
 }
 
 /** A bearer header, or `?token=` only on the event stream, since EventSource cannot set headers. */

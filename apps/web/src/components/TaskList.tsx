@@ -1,5 +1,5 @@
 import { useStore } from "../hooks";
-import { relativeTime, StatusBadge, VendorDot } from "./ui";
+import { relativeTime, StatusBadge, taskTitle, VendorDot } from "./ui";
 
 export function TaskList({
   selected,
@@ -31,7 +31,7 @@ export function TaskList({
             }`}
           >
             <span className="line-clamp-2 text-sm font-medium [overflow-wrap:anywhere]">
-              {task.ask}
+              {taskTitle(task)}
             </span>
             <span className="mt-1.5 flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
               <StatusBadge status={task.status} />

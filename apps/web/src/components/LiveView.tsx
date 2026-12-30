@@ -12,7 +12,7 @@ import { useStore } from "../hooks";
 import { layout } from "../scene/layout";
 import { type AgentLive, isActive } from "../store";
 import type { TaskView } from "../types";
-import { VendorDot, vendorName } from "./ui";
+import { taskTitle, VendorDot, vendorName } from "./ui";
 
 const AgentScene = lazy(() => import("../scene/AgentScene"));
 
@@ -165,7 +165,7 @@ function groupByTask(active: readonly AgentLive[], tasks: ReadonlyMap<string, Ta
   for (const agent of active) {
     let group = groups.get(agent.taskId);
     if (!group) {
-      group = { taskId: agent.taskId, ask: tasks.get(agent.taskId)?.ask ?? "Task", agents: [] };
+      group = { taskId: agent.taskId, ask: titleOf(tasks.get(agent.taskId)), agents: [] };
       groups.set(agent.taskId, group);
     }
     group.agents.push(agent);
@@ -241,3 +241,5 @@ function Legend() {
     </ul>
   );
 }
+
+const titleOf = (task: TaskView | undefined) => (task ? taskTitle(task) : "Task");

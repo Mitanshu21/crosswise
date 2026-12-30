@@ -2,6 +2,13 @@ import { fileURLToPath } from "node:url";
 import { EventBus } from "@crosswise/core";
 import { githubTools, REPO_PATTERN } from "@crosswise/github";
 import { AnthropicProvider, OpenAIProvider } from "@crosswise/providers";
+import {
+  checkTimeZone,
+  parseClockTime,
+  runningBrief,
+  scheduleBriefs,
+  startBrief,
+} from "./brief.js";
 import { createHttpServer } from "./http.js";
 import { Notes } from "./notes.js";
 import { PgTaskStore } from "./pg-store.js";
@@ -74,6 +81,22 @@ try {
   fail(`Could not load your notes: ${error instanceof Error ? error.message : error}`);
 }
 
+const briefAt = env.CROSSWISE_BRIEF_AT?.trim();
+const briefTime = briefAt === undefined ? undefined : parseClockTime(briefAt);
+if (briefAt !== undefined && !briefTime)
+  fail("CROSSWISE_BRIEF_AT must be a 24-hour time such as 08:30.");
+if (briefTime && tools.length === 0) {
+  fail(
+    "The morning brief reads GitHub: set CROSSWISE_GITHUB_TOKEN too, or unset CROSSWISE_BRIEF_AT.",
+  );
+}
+const timeZone = env.CROSSWISE_TIMEZONE ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+try {
+  checkTimeZone(timeZone);
+} catch {
+  fail(`CROSSWISE_TIMEZONE must be a time zone name such as Asia/Kolkata, not ${timeZone}.`);
+}
+
 const bus = new EventBus({ capacity: 4096 });
 let http: ReturnType<typeof createHttpServer> | undefined;
 const tasks = new TaskService({
@@ -117,12 +140,20 @@ http = createHttpServer({
   tasks,
   allowedHostnames,
   notes,
+  features: {
+    github: tools.length > 0,
+    brief: briefTime && briefAt ? { at: briefAt, timeZone } : null,
+  },
+  ...(tools.length > 0
+    ? { startBrief: () => startBrief(tasks), briefRunning: () => runningBrief(tasks) }
+    : {}),
   ...(site ? { site } : {}),
   ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
 });
 http.server.on("error", (error) =>
   fail(`Could not listen on ${host}:${port}: ${error instanceof Error ? error.message : error}`),
 );
+let briefs: { stop(): void } | undefined;
 http.server.listen(port, host, () => {
   const where = `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
   const app = site
@@ -132,6 +163,13 @@ http.server.listen(port, host, () => {
     ? `; GitHub tools on${githubRepos.length ? ` for ${githubRepos.join(", ")}` : ""}`
     : "";
   console.log(app + github);
+  if (briefTime) {
+    const schedule = scheduleBriefs({ tasks, time: briefTime, timeZone });
+    briefs = schedule;
+    console.log(
+      `Morning brief at ${briefAt} ${timeZone}; next ${new Date(schedule.next()).toISOString()}`,
+    );
+  }
 });
 
 /** Stops taking requests and writes every change before exiting. */
@@ -140,6 +178,7 @@ async function shutdown(signal: string): Promise<void> {
   if (stopping) return;
   stopping = true;
   console.log(`Stopping (${signal})`);
+  briefs?.stop();
   http?.server.close();
   http?.server.closeAllConnections();
   const flushed = await Promise.race([

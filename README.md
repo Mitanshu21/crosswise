@@ -35,9 +35,18 @@ node apps/server/dist/main.js        # the app and API on http://127.0.0.1:8787
 Tasks live in memory unless `CROSSWISE_DATABASE_URL` points at Postgres; the table is created on
 first start. Use one server per database. Database tests run when `CROSSWISE_TEST_DATABASE_URL` points at a scratch database.
 
+With the GitHub tools on, **Brief me now** in the app starts a morning brief, and
+`CROSSWISE_BRIEF_AT` starts one every day; each brief is a real run of both models. One that
+started in the two hours before the set time counts as that day's, and only one runs at a time.
+Without a database a restart forgets briefs already run.
+
 Open **Notes** in the app to tell Crosswise about yourself and how you like things done. Every
 new task reads them, they're kept in the database when there is one, and only you can change
 them: nothing a model reads or writes can.
+
+Behind a reverse proxy, list its host name in `CROSSWISE_ALLOWED_HOSTS` and have it pass the
+browser's Host through (`proxy_set_header Host $host;` in nginx): a browser's Origin must match
+the Host the server sees, port included.
 
 To work on the app with hot reload, run `pnpm --filter @crosswise/web dev` beside the server and
 open `http://localhost:5173`; it sends `/api` calls to the server.
@@ -53,6 +62,8 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | `CROSSWISE_DATABASE_URL`            | none                 | Postgres to keep tasks across restarts; without it they live in memory                                                                                                |
 | `CROSSWISE_GITHUB_TOKEN`            | none                 | Turns on the GitHub tools. A fine-grained token with read access to contents, issues and pull requests; add write access to Issues or Pull requests to let it comment |
 | `CROSSWISE_GITHUB_REPOS`            | none                 | Repositories the GitHub tools may touch, comma-separated `owner/name`                                                                                                 |
+| `CROSSWISE_BRIEF_AT`                | none                 | Starts a morning brief from GitHub every day at this 24-hour time, such as `08:30`; needs the GitHub token                                                            |
+| `CROSSWISE_TIMEZONE`                | the server's         | Time zone for the brief, such as `Asia/Kolkata`                                                                                                                       |
 
 ## Layout
 

@@ -32,6 +32,8 @@ export interface TaskView {
   usage: Usage;
   createdAt: number;
   updatedAt: number;
+  /** Set when Crosswise started the task itself, such as the morning brief. */
+  origin?: "brief";
 }
 
 export interface ApprovalView {
@@ -179,7 +181,7 @@ export class TaskService {
     }
   }
 
-  create(ask: string, doer?: Vendor): TaskView {
+  create(ask: string, doer?: Vendor, extra: { origin?: "brief" } = {}): TaskView {
     const text = ask.trim();
     if (!text) throw new Error("The ask is empty");
     const vendor = doer ?? this.#takeNextDoer();
@@ -194,6 +196,7 @@ export class TaskService {
       usage: { inputTokens: 0, outputTokens: 0 },
       createdAt: at,
       updatedAt: at,
+      ...(extra.origin ? { origin: extra.origin } : {}),
     };
     const controller = new AbortController();
     const state: TaskState = { view, controller, done: Promise.resolve() };

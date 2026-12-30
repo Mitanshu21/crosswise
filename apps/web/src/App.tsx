@@ -1,12 +1,12 @@
 import { type FormEvent, useContext, useEffect, useState } from "react";
-import { saveToken } from "./api";
+import { api, type Features, saveToken } from "./api";
 import { Composer } from "./components/Composer";
 import { LiveAgents } from "./components/LiveAgents";
 import { LiveView } from "./components/LiveView";
 import { NotesPanel } from "./components/NotesPanel";
 import { TaskDetail } from "./components/TaskDetail";
 import { TaskList } from "./components/TaskList";
-import { Button } from "./components/ui";
+import { Button, taskTitle } from "./components/ui";
 import { ReconnectContext, useDispatch, useStore } from "./hooks";
 import type { TaskView } from "./types";
 
@@ -20,6 +20,36 @@ export function App() {
   const [selected, setSelected] = useState<string>();
   const [view, setView] = useState<"task" | "live" | "notes">("task");
   const [notesOpened, setNotesOpened] = useState(false);
+  const [features, setFeatures] = useState<Features>();
+  const [briefing, setBriefing] = useState(false);
+  const [briefError, setBriefError] = useState<string>();
+
+  // What this server can do, read again on each reconnect since its settings may have changed.
+  useEffect(() => {
+    if (!connected) return;
+    let live = true;
+    api
+      .health()
+      .then((health) => {
+        if (live) setFeatures(health.features);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [connected]);
+
+  async function briefNow() {
+    setBriefing(true);
+    setBriefError(undefined);
+    try {
+      onCreated(await api.startBrief());
+    } catch (error) {
+      setBriefError(error instanceof Error ? error.message : "Couldn't start the brief");
+    } finally {
+      setBriefing(false);
+    }
+  }
   const task = tasks.find((t) => t.id === selected) ?? tasks[0];
 
   useEffect(() => {
@@ -73,6 +103,23 @@ export function App() {
           <span className="ml-auto">{live}</span>
         </div>
         <div className="flex gap-1 px-1">{views}</div>
+        {features?.github && (
+          <div className="space-y-1 px-1">
+            <Button disabled={briefing} onClick={() => void briefNow()}>
+              {briefing ? "Starting…" : "Brief me now"}
+            </Button>
+            {features.brief && (
+              <p className="px-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+                Every day at {features.brief.at} ({features.brief.timeZone})
+              </p>
+            )}
+            {briefError && (
+              <p role="alert" className="px-1.5 text-xs text-rose-600 dark:text-rose-400">
+                {briefError}
+              </p>
+            )}
+          </div>
+        )}
         <LiveAgents />
         <nav aria-label="Tasks">
           <TaskList selected={view === "task" ? task?.id : undefined} onSelect={openTask} />
@@ -83,6 +130,16 @@ export function App() {
           <span className="font-semibold tracking-tight">Crosswise</span>
           {live}
           {views}
+          {features?.github && (
+            <button
+              type="button"
+              disabled={briefing}
+              onClick={() => void briefNow()}
+              className="rounded-lg px-2.5 py-1.5 text-sm font-medium text-zinc-600 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-sky-500 disabled:opacity-50 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              {briefing ? "Starting…" : "Brief"}
+            </button>
+          )}
           {tasks.length > 0 && (
             <select
               aria-label="Task"
@@ -92,12 +149,20 @@ export function App() {
             >
               {tasks.map((t) => (
                 <option key={t.id} value={t.id}>
-                  {t.ask}
+                  {taskTitle(t)}
                 </option>
               ))}
             </select>
           )}
         </header>
+        {briefError && (
+          <p
+            role="alert"
+            className="border-b border-zinc-200 px-4 py-2 text-xs text-rose-600 md:hidden dark:border-zinc-800 dark:text-rose-400"
+          >
+            {briefError}
+          </p>
+        )}
         <div
           className={`min-h-0 flex-1 overflow-y-auto px-4 md:px-10 ${view === "live" && !forbidden && !authRequired ? "py-4" : "py-8"}`}
         >

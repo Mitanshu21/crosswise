@@ -3,9 +3,22 @@ import type { AddressInfo } from "node:net";
 import { EventBus } from "@crosswise/core";
 import { ScriptedToolProvider } from "@crosswise/core/testing";
 import { afterEach, describe, expect, it } from "vitest";
+import { runningBrief, startBrief } from "./brief.js";
 import { createHttpServer } from "./http.js";
 import { MAX_NOTES, Notes } from "./notes.js";
 import { TaskService } from "./tasks.js";
+
+/** A doer whose step waits until the task is cancelled. */
+class HangingProvider extends ScriptedToolProvider {
+  constructor(vendor: "anthropic" | "openai") {
+    super(vendor, []);
+  }
+  override step(request: Parameters<ScriptedToolProvider["step"]>[0]) {
+    return new Promise<never>((_, reject) => {
+      request.signal?.addEventListener("abort", () => reject(request.signal?.reason));
+    });
+  }
+}
 
 const pass = JSON.stringify({ verdict: "pass", issues: [], confidence: 0.9 });
 const servers: Array<{ close: () => void }> = [];
@@ -13,18 +26,41 @@ afterEach(() => {
   for (const s of servers.splice(0)) s.close();
 });
 
-async function start(options: { token?: string; maxBufferedBytes?: number; notes?: Notes } = {}) {
+async function start(
+  options: {
+    token?: string;
+    maxBufferedBytes?: number;
+    notes?: Notes;
+    withBrief?: boolean;
+    /** The doer never answers, so tasks stay running. */
+    slowDoer?: boolean;
+  } = {},
+) {
   const bus = new EventBus();
   let http: ReturnType<typeof createHttpServer> | undefined;
   const tasks = new TaskService({
     bus,
     providers: {
-      anthropic: new ScriptedToolProvider("anthropic", [{ text: "Answer" }]),
+      anthropic: options.slowDoer
+        ? new HangingProvider("anthropic")
+        : new ScriptedToolProvider("anthropic", [{ text: "Answer" }]),
       openai: new ScriptedToolProvider("openai", [], [pass]),
     },
     onChange: (change) => http?.broadcast(change),
   });
-  http = createHttpServer({ bus, tasks, ...options });
+  const { withBrief, slowDoer: _slow, ...rest } = options;
+  http = createHttpServer({
+    bus,
+    tasks,
+    ...rest,
+    ...(withBrief
+      ? {
+          startBrief: () => startBrief(tasks),
+          briefRunning: () => runningBrief(tasks),
+          features: { github: true, brief: { at: "08:30", timeZone: "Asia/Kolkata" } },
+        }
+      : {}),
+  });
   await new Promise<void>((resolve) => http?.server.listen(0, "127.0.0.1", resolve));
   servers.push({
     close: () => {
@@ -102,6 +138,48 @@ describe("HTTP API", () => {
     expect(notes.get().text).toBe("Short answers.");
   });
 
+  it("says what the server can do and starts a brief on request", async () => {
+    const { base } = await start({ withBrief: true });
+    expect(await (await fetch(`${base}/health`)).json()).toEqual({
+      ok: true,
+      features: { github: true, brief: { at: "08:30", timeZone: "Asia/Kolkata" } },
+    });
+    const res = await fetch(`${base}/brief`, { method: "POST" });
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({ origin: "brief", status: "working" });
+    // A page on another port of this machine can't start one, not even with a plain form post.
+    const forged = await fetch(`${base}/brief`, {
+      method: "POST",
+      headers: {
+        origin: "http://localhost:3000",
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: "x=1",
+    });
+    expect(forged.status).toBe(403);
+  });
+
+  it("won't start a second brief while one is running", async () => {
+    const { base, tasks } = await start({ withBrief: true, slowDoer: true });
+    expect((await fetch(`${base}/brief`, { method: "POST" })).status).toBe(201);
+    const again = await fetch(`${base}/brief`, { method: "POST" });
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ error: "A brief is already running" });
+    expect(tasks.list()).toHaveLength(1);
+    for (const t of tasks.list()) tasks.cancel(t.id);
+    await tasks.idle();
+  });
+
+  it("has no brief route without the GitHub tools, and says so in health", async () => {
+    const { base } = await start();
+    expect((await fetch(`${base}/brief`, { method: "POST" })).status).toBe(404);
+    const health = (await (await fetch(`${base}/health`)).json()) as { features: unknown };
+    expect(health.features).toEqual({
+      github: false,
+      brief: null,
+    });
+  });
+
   it("has no notes route when the server keeps none", async () => {
     const { base } = await start();
     expect((await fetch(`${base}/notes`)).status).toBe(404);
@@ -164,7 +242,16 @@ describe("HTTP API", () => {
     expect(await probe({ host: "evil.example" })).toBe(403);
     expect(await probe({ origin: "https://evil.example" })).toBe(403);
     expect(await probe({ origin: "null" })).toBe(403);
-    expect(await probe({ origin: "http://localhost:5173" })).toBe(200);
+    // Same machine, another port: a different site, so refused.
+    expect(await probe({ origin: "http://localhost:5173" })).toBe(403);
+    expect(await probe({ origin: "http://127.0.0.1:1" })).toBe(403);
+    // The page this server serves, and the dev proxy, which passes its own host along.
+    expect(await probe({ origin: new URL(base).origin })).toBe(200);
+    expect(await probe({ host: "localhost:5173", origin: "http://localhost:5173" })).toBe(200);
+    // Default ports: an HTTPS page on port 443 and a plain one on 80.
+    expect(await probe({ host: "localhost:443", origin: "https://localhost" })).toBe(200);
+    expect(await probe({ host: "LOCALHOST:80", origin: "http://localhost" })).toBe(200);
+    expect(await probe({ host: "localhost:443", origin: "http://localhost" })).toBe(403);
     expect(await probe({})).toBe(200);
     const cancel = await fetch(`${base}/tasks/x/cancel`, {
       method: "POST",

@@ -3,7 +3,7 @@ import { api } from "../api";
 import { useStore } from "../hooks";
 import type { TaskView, Verdict } from "../types";
 import { ApprovalCard } from "./ApprovalCard";
-import { Button, StatusBadge, VendorDot, vendorName } from "./ui";
+import { Button, StatusBadge, taskTitle, VendorDot, vendorName } from "./ui";
 
 export function TaskDetail({ task }: { task: TaskView }) {
   const approvals = useStore((s) => s.approvals).filter((a) => a.taskId === task.id);
@@ -42,7 +42,7 @@ export function TaskDetail({ task }: { task: TaskView }) {
           )}
         </div>
         <h1 className="text-xl font-semibold tracking-tight [overflow-wrap:anywhere]">
-          {task.ask}
+          {taskTitle(task)}
         </h1>
         {cancelError && (
           <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">

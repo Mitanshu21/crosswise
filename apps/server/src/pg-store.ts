@@ -166,6 +166,7 @@ function isTaskView(value: unknown): value is TaskView {
     (v.result === undefined || typeof v.result === "string") &&
     (v.original === undefined || typeof v.original === "string") &&
     (v.error === undefined || typeof v.error === "string") &&
+    (v.origin === undefined || v.origin === "brief") &&
     typeof usage === "object" &&
     usage !== null &&
     typeof usage.inputTokens === "number" &&

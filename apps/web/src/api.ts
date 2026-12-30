@@ -36,7 +36,14 @@ export interface NotesView {
   updatedAt: number;
 }
 
+export interface Features {
+  github: boolean;
+  brief: { at: string; timeZone: string } | null;
+}
+
 export const api = {
+  health: () => request<{ ok: true; features?: Features }>("/health"),
+  startBrief: () => request<TaskView>("/brief", { method: "POST" }),
   getNotes: () => request<NotesView>("/notes"),
   /** Refused with a 409 ApiError when the notes changed after `baseUpdatedAt`. */
   saveNotes: (text: string, baseUpdatedAt: number) =>

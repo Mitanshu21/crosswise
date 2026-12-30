@@ -127,6 +127,50 @@ describe("App", () => {
     expect(screen.getByText(/Second opinion unavailable: GPT timed out/)).toBeTruthy();
   });
 
+  it("offers a brief when GitHub is on, starts one and opens it", async () => {
+    const brief = task(
+      { id: "b1", ask: "Write my morning brief from GitHub.", origin: "brief", status: "working" },
+      ["result"],
+    );
+    const fetchMock = vi.fn(async (url: string) =>
+      url === "/api/health"
+        ? new Response(
+            JSON.stringify({
+              ok: true,
+              features: { github: true, brief: { at: "08:30", timeZone: "Asia/Kolkata" } },
+            }),
+          )
+        : new Response(JSON.stringify(brief), { status: 201 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const store = renderWith([]);
+    await act(async () => store.dispatch({ type: "connection", connected: true }));
+    expect(screen.getByText("Every day at 08:30 (Asia/Kolkata)")).toBeTruthy();
+    // Phones get it in the header, since the sidebar is hidden there.
+    expect(screen.getByRole("button", { name: "Brief" })).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Brief me now" }));
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/brief",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(screen.getByRole("heading", { level: 1, name: "Morning brief" })).toBeTruthy();
+  });
+
+  it("hides the brief when the server has no GitHub tools", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ ok: true, features: { github: false, brief: null } })),
+      ),
+    );
+    const store = renderWith([]);
+    await act(async () => store.dispatch({ type: "connection", connected: true }));
+    expect(screen.queryByRole("button", { name: "Brief me now" })).toBeNull();
+  });
+
   it("does not send while an input method is still composing", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);

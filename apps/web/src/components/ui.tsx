@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { TaskStatus, Vendor } from "../types";
+import type { TaskStatus, TaskView, Vendor } from "../types";
 
 export const vendorName: Record<Vendor, string> = { anthropic: "Claude", openai: "GPT" };
 
@@ -68,3 +68,7 @@ export const relativeTime = (at: number, now = Date.now()) => {
   const hours = Math.round(minutes / 60);
   return hours < 24 ? `${hours} h ago` : new Date(at).toLocaleDateString();
 };
+
+/** How a task is named in lists and headings: a brief by what it is, others by their ask. */
+export const taskTitle = (task: Pick<TaskView, "ask" | "origin">) =>
+  task.origin === "brief" ? "Morning brief" : task.ask;
