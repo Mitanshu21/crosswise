@@ -8,7 +8,7 @@ import { EventBus } from "@crosswise/core";
 import { ScriptedToolProvider } from "@crosswise/core/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createHttpServer } from "./http.js";
-import { CONTENT_SECURITY_POLICY, createStaticSite } from "./static.js";
+import { CONTENT_SECURITY_POLICY, contentSecurityPolicy, createStaticSite } from "./static.js";
 import { TaskService } from "./tasks.js";
 
 let root: string;
@@ -179,5 +179,22 @@ describe("the built web app", () => {
   it("does not exist when there is no build", () => {
     expect(createStaticSite(join(root, "nope"))).toBeUndefined();
     expect(createStaticSite(join(root, "assets"))).toBeUndefined();
+  });
+
+  it("lets the app frame the preview's origin, and nothing else", () => {
+    expect(contentSecurityPolicy(["http://127.0.0.1:8788", "http://localhost:8788"])).toBe(
+      `${CONTENT_SECURITY_POLICY}; frame-src http://127.0.0.1:8788 http://localhost:8788`,
+    );
+    expect(contentSecurityPolicy()).toBe(CONTENT_SECURITY_POLICY);
+    const site = createStaticSite(root, { frames: ["http://127.0.0.1:8788"] });
+    const headers: Record<string, unknown> = {};
+    const res = {
+      writeHead: (_: number, h: Record<string, unknown>) => Object.assign(headers, h),
+      end: () => {},
+    };
+    site?.serve({ method: "GET", headers: {} } as never, res as never, "/");
+    expect(headers["content-security-policy"]).toBe(
+      contentSecurityPolicy(["http://127.0.0.1:8788"]),
+    );
   });
 });

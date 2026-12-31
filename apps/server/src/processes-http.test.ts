@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { EventBus } from "@crosswise/core";
 import { ScriptedToolProvider } from "@crosswise/core/testing";
 import { ProcessManager } from "@crosswise/shell";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHttpServer } from "./http.js";
+import { createPreview } from "./preview.js";
 import { TaskService } from "./tasks.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -38,7 +39,18 @@ async function start(
       openai: new ScriptedToolProvider("openai", []),
     },
   });
-  const http = createHttpServer({ bus, tasks, processes, outputBatchMs: 20, ...httpOptions });
+  const preview = createPreview({
+    processes,
+    ...(httpOptions.token ? { token: httpOptions.token } : {}),
+  });
+  const http = createHttpServer({
+    bus,
+    tasks,
+    processes,
+    preview,
+    outputBatchMs: 20,
+    ...httpOptions,
+  });
   await new Promise<void>((resolve) => http.server.listen(0, "127.0.0.1", resolve));
   cleanups.push(async () => {
     await processes.stopAll();
@@ -246,5 +258,28 @@ describe("processes over HTTP", () => {
     const ok = await fetch(`${base}/processes/${p.id}/output?token=s3cret`);
     expect(ok.status).toBe(200);
     await ok.body?.cancel();
+  });
+
+  it("picks the dev server to preview, only one a command printed, with a pass when a token is set", async () => {
+    const { base, processes, dir } = await start({ token: "s3cret" });
+    const auth = { authorization: "Bearer s3cret", "content-type": "application/json" };
+    const pick = (port: unknown) =>
+      fetch(`${base}/preview`, { method: "POST", headers: auth, body: JSON.stringify({ port }) });
+    expect(await (await fetch(`${base}/preview`, { headers: auth })).json()).toEqual({
+      port: null,
+    });
+    expect((await pick("5173")).status).toBe(400);
+    expect(await (await pick(5173)).json()).toEqual({
+      error: "No running command serves port 5173",
+    });
+    const p = processes.start("echo 'ready on http://localhost:5173/'; sleep 30", dir);
+    await vi.waitFor(() => expect(processes.get(p.id)?.ports).toEqual([5173]));
+    const picked = (await (await pick(5173)).json()) as { port: number; ticket: string };
+    expect(picked.port).toBe(5173);
+    expect(picked.ticket).toMatch(/^[\w-]{32}$/);
+    expect(await (await fetch(`${base}/preview`, { headers: auth })).json()).toEqual({
+      port: 5173,
+    });
+    expect((await fetch(`${base}/preview`, { method: "POST" })).status).toBe(401);
   });
 });

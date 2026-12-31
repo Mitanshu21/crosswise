@@ -6,6 +6,7 @@ export {
   ProcessManager,
   type ProcessManagerOptions,
   scrubEnv,
+  stripAnsi,
 } from "./processes.js";
 export {
   type CommandRule,
@@ -14,4 +15,4 @@ export {
   type RuleStore,
   riskOf,
 } from "./rules.js";
-export { shellTools, stripAnsi } from "./tools.js";
+export { shellTools } from "./tools.js";

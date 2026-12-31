@@ -27,6 +27,7 @@ import {
 import { createHttpServer } from "./http.js";
 import { Notes } from "./notes.js";
 import { PgTaskStore } from "./pg-store.js";
+import { createPreview, type Preview } from "./preview.js";
 import { createStaticSite } from "./static.js";
 import { TaskService } from "./tasks.js";
 
@@ -180,9 +181,36 @@ try {
   fail("CROSSWISE_HOST and CROSSWISE_ALLOWED_HOSTS must be host names or IP addresses.");
 }
 const webDir = env.CROSSWISE_WEB_DIR ?? fileURLToPath(new URL("../../web/dist", import.meta.url));
-const site = createStaticSite(webDir);
+// Dev servers that agents start are shown on a port of their own, so they are another origin.
+const previewPort = Number(env.CROSSWISE_PREVIEW_PORT ?? port + 1);
+if (
+  processes &&
+  (!Number.isInteger(previewPort) || previewPort < 1 || previewPort > 65535 || previewPort === port)
+) {
+  fail(
+    "The preview needs a port of its own: set CROSSWISE_PREVIEW_PORT (by default CROSSWISE_PORT + 1) to a free port.",
+  );
+}
+// The app frames the preview, which is this host on the preview port.
+const frames = processes ? allowedHostnames.map((name) => `http://${name}:${previewPort}`) : [];
+const site = createStaticSite(webDir, { frames });
 if (!site && env.CROSSWISE_WEB_DIR)
   fail(`CROSSWISE_WEB_DIR has no built app (index.html) at ${webDir}.`);
+let preview: Preview | undefined;
+if (processes) {
+  preview = createPreview({
+    processes,
+    allowedHostnames,
+    reservedPorts: [port, previewPort],
+    ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
+  });
+  preview.server.on("error", (error) =>
+    fail(
+      `Could not listen on ${host}:${previewPort} for the preview (set CROSSWISE_PREVIEW_PORT to another port): ${error instanceof Error ? error.message : error}`,
+    ),
+  );
+  preview.server.listen(previewPort, host);
+}
 http = createHttpServer({
   bus,
   tasks,
@@ -190,7 +218,12 @@ http = createHttpServer({
   notes,
   features: {
     github: github.length > 0,
-    ...(processes ? { projects: processes.projects } : {}),
+    ...(processes
+      ? {
+          projects: processes.projects,
+          preview: { port: previewPort, reserved: [port, previewPort] },
+        }
+      : {}),
     brief: briefTime && briefAt ? { at: briefAt, timeZone } : null,
   },
   ...(github.length > 0
@@ -199,6 +232,7 @@ http = createHttpServer({
   ...(site ? { site } : {}),
   ...(rules ? { rules } : {}),
   ...(processes ? { processes } : {}),
+  ...(preview ? { preview } : {}),
   ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
 });
 http.server.on("error", (error) =>
@@ -232,6 +266,8 @@ async function shutdown(signal: string): Promise<void> {
   console.log(`Stopping (${signal})`);
   briefs?.stop();
   http?.server.close();
+  preview?.server.close();
+  preview?.server.closeAllConnections();
   // A command that ignores even SIGKILL's wait for its output must not keep the server up.
   await Promise.race([
     processes?.stopAll().catch(() => {}),
