@@ -13,6 +13,7 @@ import {
   type Vendor,
   type Verdict,
 } from "@crosswise/core";
+import type { ApprovalPolicy, StandingInfo } from "@crosswise/shell";
 import { notesPrompt } from "./notes.js";
 
 export type TaskStatus = "working" | "needs_you" | "done" | "disputed" | "failed" | "cancelled";
@@ -44,6 +45,8 @@ export interface ApprovalView {
   /** The other vendor's review of the proposed action; null when the review could not run. */
   verdict: Verdict | null;
   reviewError?: string;
+  /** For a command: its real folder, and why it can't be allowed for good if it can't. */
+  standing?: StandingInfo;
   createdAt: number;
 }
 
@@ -79,6 +82,8 @@ export interface TaskServiceOptions {
   store?: TaskStore;
   /** Waits between tries when a save fails; after the last, the save is given up and logged. */
   saveRetryMs?: readonly number[];
+  /** The person's standing yeses for commands. */
+  policy?: ApprovalPolicy;
 }
 
 export type TaskChange =
@@ -101,6 +106,8 @@ interface TaskState {
 interface PendingApproval {
   view: ApprovalView;
   resolve: (approved: boolean) => void;
+  /** Set while "Always allow here" is saved, so a second answer can't cross it. */
+  answering?: boolean;
 }
 
 /**
@@ -111,8 +118,9 @@ export class TaskService {
   readonly #tasks = new Map<string, TaskState>();
   readonly #approvals = new Map<string, PendingApproval>();
   readonly #options: Required<
-    Omit<TaskServiceOptions, "tools" | "onChange" | "store" | "saveRetryMs" | "notes">
+    Omit<TaskServiceOptions, "tools" | "onChange" | "store" | "saveRetryMs" | "notes" | "policy">
   > & {
+    policy?: ApprovalPolicy;
     saveRetryMs: readonly number[];
     notes: () => string;
     tools: readonly Tool[];
@@ -220,10 +228,29 @@ export class TaskService {
     return [...this.#approvals.values()].map(({ view }) => ({ ...view }));
   }
 
-  /** Returns false when no such approval is waiting. */
-  answer(approvalId: string, approved: boolean): boolean {
+  /**
+   * Returns false when no such approval is waiting. With `remember`, a yes also allows the same
+   * command in the same folder from now on; that throws, and answers nothing, when it can't be.
+   */
+  async answer(approvalId: string, approved: boolean, remember = false): Promise<boolean> {
     const pending = this.#approvals.get(approvalId);
     if (!pending) return false;
+    if (pending.answering) throw new Error("This approval is already being answered");
+    if (approved && remember) {
+      const { policy } = this.#options;
+      if (!policy) throw new Error("Only commands can be allowed for good");
+      pending.answering = true;
+      try {
+        const { tool, input, standing } = pending.view;
+        await policy.remember(tool, input, standing?.folder);
+      } finally {
+        pending.answering = false;
+      }
+      // The run may have ended while the rule was saved; the rule stays, and the person hears so.
+      if (this.#approvals.get(approvalId) !== pending) {
+        throw new Error("Saved as allowed from now on, but this task had already stopped");
+      }
+    }
     this.#approvals.delete(approvalId);
     pending.resolve(approved);
     this.#notifyApprovals();
@@ -421,6 +448,11 @@ export class TaskService {
     notes: string,
   ): Promise<boolean> {
     const { view } = state;
+    const { policy } = this.#options;
+    // The person already said yes to this exact command here, so neither they nor a reviewer
+    // are asked again. A policy that fails asks as usual.
+    if (await policy?.preApproved(tool.name, call.input).catch(() => false)) return true;
+    const standing = await policy?.standing(tool.name, call.input).catch(() => undefined);
     let verdict: Verdict | null = null;
     let reviewError: string | undefined;
     try {
@@ -461,6 +493,7 @@ export class TaskService {
             input: call.input,
             verdict,
             ...(reviewError ? { reviewError } : {}),
+            ...(standing ? { standing } : {}),
             createdAt: this.#options.now(),
           },
           resolve,

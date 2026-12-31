@@ -17,7 +17,13 @@ export interface Tool extends ToolDefinition {
    * the person is never asked to approve a call that can't run.
    */
   check?(input: unknown): string | undefined;
-  run(input: unknown, context: { signal?: AbortSignal }): Promise<string>;
+  run(input: unknown, context: ToolContext): Promise<string>;
+}
+
+export interface ToolContext {
+  signal?: AbortSignal;
+  /** The task the call belongs to. */
+  taskId?: string;
 }
 
 export interface ApprovalRequest {
@@ -219,7 +225,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRun> {
     emit({ type: "tool.called", tool: tool.name, readOnly: tool.readOnly });
     emit({ type: "agent.state", state: "tool", label: tool.name });
     try {
-      return finish(await tool.run(call.input, signal ? { signal } : {}), false);
+      return finish(await tool.run(call.input, { taskId, ...(signal ? { signal } : {}) }), false);
     } catch (error) {
       signal?.throwIfAborted();
       return finish(error instanceof Error ? error.message : String(error), true);

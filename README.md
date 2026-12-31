@@ -54,6 +54,26 @@ Open **Notes** in the app to tell Crosswise about yourself and how you like thin
 new task reads them, they're kept in the database when there is one, and only you can change
 them: nothing a model reads or writes can.
 
+`CROSSWISE_PROJECTS` lets agents run commands in those folders, such as tests, a build or a dev
+server. Each command waits for your approval, with the other model's review beside it. **Always
+allow here** lets that exact command, with that tool, run in that folder without asking again. It
+is offered only for a short list of plain build and test commands, such as `pnpm test`,
+`npm run dev`, `cargo test`, `make` and `git status`; everything else always asks. A command
+allowed this way runs whatever the folder's scripts and Makefile say at that time, including
+changes an agent made, and only in a folder with its own `package.json`, `Cargo.toml`, `go.mod` or
+`Makefile`, so it never picks one up from a folder above. You can see and remove these under
+**Notes**.
+
+Commands run as you, with your permissions, so an approved command can do anything you can.
+Settings whose names look like secrets (`*_KEY`, `*_TOKEN`, `*_PASSWORD`, `*_URL` and similar) are
+left out of their environment so they aren't picked up by accident, but a command that goes looking
+can still find them. They run with `/bin/sh` in their own process group. Stopping a command, or its
+task, stops that group; a program that moved itself out of the group keeps running. A server an
+agent started keeps running until an agent stops it or Crosswise exits; if Crosswise crashes, you
+stop it yourself. Commands only work while Crosswise listens on localhost, need `CROSSWISE_TOKEN`
+when `CROSSWISE_ALLOWED_HOSTS` is set, and don't work yet with `CROSSWISE_CLAUDE_CODE` or
+`CROSSWISE_CODEX`.
+
 Behind a reverse proxy, list its host name in `CROSSWISE_ALLOWED_HOSTS` and have it pass the
 browser's Host through (`proxy_set_header Host $host;` in nginx): a browser's Origin must match
 the Host the server sees, port included.
@@ -61,21 +81,23 @@ the Host the server sees, port included.
 To work on the app with hot reload, run `pnpm --filter @crosswise/web dev` beside the server and
 open `http://localhost:5173`; it sends `/api` calls to the server.
 
-| Variable                            | Default              | What it does                                                                                                                                                          |
-| ----------------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CROSSWISE_OPENAI_MODEL`            | `gpt-6.3-astra`      | GPT model for both doing and reviewing                                                                                                                                |
-| `CROSSWISE_ANTHROPIC_MODEL`         | `claude-opus-5-6`    | Claude model                                                                                                                                                          |
-| `CROSSWISE_CLAUDE_CODE`             | none                 | `1` runs Claude through your signed-in Claude Code CLI, for personal local use only                                                                                   |
-| `CROSSWISE_CODEX`                   | none                 | `1` runs GPT through your signed-in Codex CLI, for personal local use only                                                                                            |
-| `CROSSWISE_HOST` / `CROSSWISE_PORT` | `127.0.0.1` / `8787` | Where the API listens                                                                                                                                                 |
-| `CROSSWISE_TOKEN`                   | none                 | Bearer token for every `/api` call; required off localhost                                                                                                            |
-| `CROSSWISE_ALLOWED_HOSTS`           | none                 | Extra host names the API answers to, comma-separated (for a LAN name or reverse proxy)                                                                                |
-| `CROSSWISE_WEB_DIR`                 | `apps/web/dist`      | The built app to serve; without a build, only the API runs                                                                                                            |
-| `CROSSWISE_DATABASE_URL`            | none                 | Postgres to keep tasks across restarts; without it they live in memory                                                                                                |
-| `CROSSWISE_GITHUB_TOKEN`            | none                 | Turns on the GitHub tools. A fine-grained token with read access to contents, issues and pull requests; add write access to Issues or Pull requests to let it comment |
-| `CROSSWISE_GITHUB_REPOS`            | none                 | Repositories the GitHub tools may touch, comma-separated `owner/name`                                                                                                 |
-| `CROSSWISE_BRIEF_AT`                | none                 | Starts a morning brief from GitHub every day at this 24-hour time, such as `08:30`; needs the GitHub token                                                            |
-| `CROSSWISE_TIMEZONE`                | the server's         | Time zone for the brief, such as `Asia/Kolkata`                                                                                                                       |
+| Variable                            | Default                           | What it does                                                                                                                                                          |
+| ----------------------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CROSSWISE_OPENAI_MODEL`            | `gpt-6.3-astra`                   | GPT model for both doing and reviewing                                                                                                                                |
+| `CROSSWISE_ANTHROPIC_MODEL`         | `claude-opus-5-6`                 | Claude model                                                                                                                                                          |
+| `CROSSWISE_CLAUDE_CODE`             | none                              | `1` runs Claude through your signed-in Claude Code CLI, for personal local use only                                                                                   |
+| `CROSSWISE_CODEX`                   | none                              | `1` runs GPT through your signed-in Codex CLI, for personal local use only                                                                                            |
+| `CROSSWISE_HOST` / `CROSSWISE_PORT` | `127.0.0.1` / `8787`              | Where the API listens                                                                                                                                                 |
+| `CROSSWISE_TOKEN`                   | none                              | Bearer token for every `/api` call; required off localhost                                                                                                            |
+| `CROSSWISE_ALLOWED_HOSTS`           | none                              | Extra host names the API answers to, comma-separated (for a LAN name or reverse proxy)                                                                                |
+| `CROSSWISE_WEB_DIR`                 | `apps/web/dist`                   | The built app to serve; without a build, only the API runs                                                                                                            |
+| `CROSSWISE_DATABASE_URL`            | none                              | Postgres to keep tasks across restarts; without it they live in memory                                                                                                |
+| `CROSSWISE_GITHUB_TOKEN`            | none                              | Turns on the GitHub tools. A fine-grained token with read access to contents, issues and pull requests; add write access to Issues or Pull requests to let it comment |
+| `CROSSWISE_GITHUB_REPOS`            | none                              | Repositories the GitHub tools may touch, comma-separated `owner/name`                                                                                                 |
+| `CROSSWISE_BRIEF_AT`                | none                              | Starts a morning brief from GitHub every day at this 24-hour time, such as `08:30`; needs the GitHub token                                                            |
+| `CROSSWISE_TIMEZONE`                | the server's                      | Time zone for the brief, such as `Asia/Kolkata`                                                                                                                       |
+| `CROSSWISE_PROJECTS`                | none                              | Absolute folders, comma-separated, that agents may run commands in; each command waits for your approval                                                              |
+| `CROSSWISE_RULES_FILE`              | `~/.crosswise/command-rules.json` | Where the commands you allowed for good are kept                                                                                                                      |
 
 ## Layout
 
@@ -84,6 +106,7 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | `packages/core`      | Event bus, provider interface, agent loop with approvals, cross-check engine.                                |
 | `packages/providers` | Claude and GPT adapters on the official SDKs. Keys come from the environment.                                |
 | `packages/github`    | GitHub tools: list and read pull requests, issues and files, search, and comment (only after your approval). |
+| `packages/shell`     | Runs commands in your project folders, the command tools, and the commands you allowed for good.             |
 | `apps/server`        | HTTP API (tasks, approvals, a live event stream) that also serves the built app.                             |
 | `apps/web`           | Vite + React app, with a 3D live view that loads only when opened.                                           |
 

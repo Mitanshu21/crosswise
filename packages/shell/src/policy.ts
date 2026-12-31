@@ -1,0 +1,99 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { ProcessManager } from "./processes.js";
+import { type CommandRules, riskOf } from "./rules.js";
+
+/** The tools whose calls run a command the person can allow for good. */
+const COMMAND_TOOLS = new Set(["run_command", "start_process"]);
+
+/** What the approval card shows about a standing yes for a command. */
+export interface StandingInfo {
+  /** The real folder the command would run in. */
+  folder: string;
+  /** Why it can't be allowed for good, when it can't. */
+  risk?: string;
+}
+
+/** Ties the approval flow to the person's command rules. */
+export interface ApprovalPolicy {
+  /** True when a rule the person added already allows this call. */
+  preApproved(tool: string, input: unknown): Promise<boolean>;
+  /** For a command call, the folder and whether it can be allowed for good. */
+  standing(tool: string, input: unknown): Promise<StandingInfo | undefined>;
+  /**
+   * Allows this command in `folder`, the one the person saw on the card, from now on. Throws
+   * when it can't be, or when the folder no longer resolves to the same place.
+   */
+  remember(tool: string, input: unknown, folder: string | undefined): Promise<void>;
+}
+
+function commandOf(tool: string, input: unknown): { command: string; cwd?: string } | undefined {
+  if (!COMMAND_TOOLS.has(tool)) return undefined;
+  const value = input as { command?: unknown; cwd?: unknown } | null;
+  if (typeof value?.command !== "string") return undefined;
+  return {
+    command: value.command.trim(),
+    ...(typeof value.cwd === "string" ? { cwd: value.cwd } : {}),
+  };
+}
+
+/** Files a tool reads from the folder; without one it looks in the folders above instead. */
+const PROJECT_FILES: Record<string, readonly string[]> = {
+  npm: ["package.json"],
+  pnpm: ["package.json"],
+  yarn: ["package.json"],
+  cargo: ["Cargo.toml"],
+  go: ["go.mod"],
+  make: ["Makefile", "makefile", "GNUmakefile"],
+};
+
+/** Why the folder can't hold a standing yes for this command, or undefined when it can. */
+function folderRisk(folder: string, command: string): string | undefined {
+  const program = command.split(" ")[0] ?? "";
+  const files = PROJECT_FILES[program];
+  if (!files || files.some((file) => existsSync(join(folder, file)))) return undefined;
+  return `this folder has no ${files[0]}, so ${program} would use one from a folder above it`;
+}
+
+export function commandPolicy(manager: ProcessManager, rules: CommandRules): ApprovalPolicy {
+  const folderOf = async (cwd: string | undefined) => {
+    try {
+      return await manager.resolveCwd(cwd);
+    } catch {
+      return undefined;
+    }
+  };
+  return {
+    async preApproved(tool, input) {
+      const call = commandOf(tool, input);
+      if (!call) return false;
+      const folder = await folderOf(call.cwd);
+      return (
+        folder !== undefined &&
+        !folderRisk(folder, call.command) &&
+        rules.allows(tool, folder, call.command)
+      );
+    },
+    async standing(tool, input) {
+      const call = commandOf(tool, input);
+      if (!call) return undefined;
+      const folder = await folderOf(call.cwd);
+      if (!folder) return undefined;
+      const risk = riskOf(call.command) ?? folderRisk(folder, call.command);
+      return { folder, ...(risk ? { risk } : {}) };
+    },
+    async remember(tool, input, seen) {
+      const call = commandOf(tool, input);
+      if (!call) throw new Error("Only commands can be allowed for good");
+      const folder = await manager.resolveCwd(call.cwd);
+      if (folder !== seen) {
+        throw new Error(
+          `The folder now points to ${folder}, not the one shown; approve it once instead`,
+        );
+      }
+      const risk = folderRisk(folder, call.command);
+      if (risk) throw new Error(`This command always asks here, because ${risk}`);
+      await rules.add(tool, folder, call.command);
+    },
+  };
+}
