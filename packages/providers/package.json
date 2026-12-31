@@ -7,6 +7,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
     }
   },
   "scripts": {
@@ -17,5 +21,8 @@
     "@anthropic-ai/sdk": "1.25.0",
     "@crosswise/core": "workspace:*",
     "openai": "7.82.1"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3"
   }
 }

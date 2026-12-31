@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { CodexProvider } from "./codex.js";
 import { ProviderIncompleteError } from "./errors.js";
+import { MCP_CALL } from "./testing.js";
 
 const dir = mkdtempSync(join(tmpdir(), "crosswise-codex-"));
 afterAll(() => rmSync(dir, { recursive: true }));
@@ -21,7 +22,10 @@ const emit = (event) => console.log(JSON.stringify(event));
 const say = (text) => emit({ type: "item.completed", item: { type: "agent_message", text } });
 const done = () => emit({ type: "turn.completed", usage: { input_tokens: 10, output_tokens: 7 } });
 emit({ type: "turn.started" });
-${body}`,
+${MCP_CALL}
+(async () => {
+${body}
+})();`,
   );
   chmodSync(command, 0o755);
   return new CodexProvider({ command });
@@ -62,5 +66,31 @@ describe("CodexProvider", () => {
     await expect(cli('say("Hello");').complete(request)).rejects.toThrow("no token usage");
     const crash = cli('console.log("oops"); console.error("boom"); process.exitCode = 1;');
     await expect(crash.complete(request)).rejects.toThrow("failed: boom");
+  });
+
+  it("gives Codex Crosswise's tools, approved by Crosswise, and runs its calls through callTool", async () => {
+    const provider = cli(`
+const setting = (key) => {
+  const arg = args.find((a) => a.startsWith("mcp_servers.crosswise." + key + "="));
+  return arg && JSON.parse(arg.slice(arg.indexOf("=") + 1));
+};
+const out = await mcpCall(setting("url"), process.env[setting("bearer_token_env_var")], "send", {});
+say(JSON.stringify({ out, args })); done();`);
+    const callTool = vi.fn(async () => ({ callId: "c", content: "declined", isError: true }));
+    const tools = [{ name: "send", description: "Sends", inputSchema: {} }];
+    const { turn } = await provider.step({ ...request, tools, callTool });
+    const { out, args } = JSON.parse(turn.text);
+    expect(out).toBe("error: declined");
+    const settings = args.filter((a: string) => a.startsWith("mcp_servers.crosswise."));
+    expect(settings).toEqual(
+      expect.arrayContaining([
+        'mcp_servers.crosswise.default_tools_approval_mode="approve"',
+        'mcp_servers.crosswise.enabled_tools=["send"]',
+        "mcp_servers.crosswise.required=true",
+        "mcp_servers.crosswise.tool_timeout_sec=3600",
+      ]),
+    );
+    expect(args.join(" ")).not.toMatch(/Bearer|token=/);
+    expect(args.at(-1)).toBe("-");
   });
 });

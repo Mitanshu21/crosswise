@@ -1,5 +1,12 @@
 import type { Completion, CompletionRequest } from "@crosswise/core";
-import { CliProvider, type CliProviderOptions } from "./cli.js";
+import {
+  BRIDGE_NAME,
+  BRIDGE_TOKEN_ENV,
+  type BridgeOptions,
+  CliProvider,
+  type CliProviderOptions,
+  TOOL_RUN_TIMEOUT_MS,
+} from "./cli.js";
 import { ProviderIncompleteError } from "./errors.js";
 import { DEFAULT_OPENAI_MODEL } from "./openai.js";
 
@@ -46,12 +53,39 @@ export class CodexProvider extends CliProvider {
     super(model, command);
   }
 
-  async complete({ system, messages, signal }: CompletionRequest): Promise<Completion> {
+  async complete(
+    { system, messages, signal }: CompletionRequest,
+    tools?: BridgeOptions,
+  ): Promise<Completion> {
     const args = ["exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules"];
     args.push("--skip-git-repo-check", "-s", "read-only", ...FEATURES_OFF, ...CONFIG);
     // A JSON string is also a valid TOML one, which is what -c takes.
-    args.push("-c", `instructions=${JSON.stringify(system)}`, "-m", this.model, "-");
-    const events = await this.run({ args, messages, signal, parse: parseEvents });
+    args.push("-c", `instructions=${JSON.stringify(system)}`);
+    if (tools) {
+      const server = `mcp_servers.${BRIDGE_NAME}`;
+      const settings = {
+        url: tools.bridge.url,
+        bearer_token_env_var: BRIDGE_TOKEN_ENV,
+        required: true,
+        tool_timeout_sec: TOOL_RUN_TIMEOUT_MS / 1000,
+        enabled_tools: tools.toolNames,
+        // Crosswise asks the person, so Codex runs each call without a prompt of its own.
+        default_tools_approval_mode: "approve",
+      };
+      for (const [key, value] of Object.entries(settings)) {
+        args.push("-c", `${server}.${key}=${JSON.stringify(value)}`);
+      }
+    }
+    args.push("-m", this.model, "-");
+    const events = await this.run({
+      args,
+      messages,
+      signal,
+      parse: parseEvents,
+      ...(tools
+        ? { env: { [BRIDGE_TOKEN_ENV]: tools.bridge.token }, timeoutMs: TOOL_RUN_TIMEOUT_MS }
+        : {}),
+    });
     let text = "";
     for (const event of events) {
       if (event.type === "turn.failed") {

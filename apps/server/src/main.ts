@@ -49,11 +49,6 @@ const openaiModel = env.CROSSWISE_OPENAI_MODEL?.trim() || DEFAULT_OPENAI_MODEL;
 
 const claudeCode = env.CROSSWISE_CLAUDE_CODE === "1";
 const codex = env.CROSSWISE_CODEX === "1";
-if ((claudeCode || codex) && env.CROSSWISE_GITHUB_TOKEN) {
-  fail(
-    "CROSSWISE_CLAUDE_CODE and CROSSWISE_CODEX can't use the GitHub tools: unset them or CROSSWISE_GITHUB_TOKEN.",
-  );
-}
 
 // Commands run on this computer, so they are only offered while nothing else can reach the server.
 const projectFolders = (env.CROSSWISE_PROJECTS ?? "")
@@ -69,11 +64,6 @@ if (projectFolders.length > 0 && !loopback) {
 if (projectFolders.length > 0 && env.CROSSWISE_ALLOWED_HOSTS?.trim() && !env.CROSSWISE_TOKEN) {
   fail(
     "CROSSWISE_PROJECTS runs commands, so set CROSSWISE_TOKEN when CROSSWISE_ALLOWED_HOSTS lets other names reach the server.",
-  );
-}
-if (projectFolders.length > 0 && (claudeCode || codex)) {
-  fail(
-    "CROSSWISE_CLAUDE_CODE and CROSSWISE_CODEX can't run commands yet: unset them or CROSSWISE_PROJECTS.",
   );
 }
 let processes: ProcessManager | undefined;

@@ -38,8 +38,11 @@ CROSSWISE_CLAUDE_CODE=1 CROSSWISE_CODEX=1 node apps/server/dist/main.js
 ```
 
 This needs `claude` (Claude Code) and `codex` (after `codex login`) on the `PATH`. Calls count
-against your plans' limits, start a process each and can't use the GitHub tools. It is for
-personal local use only: Anthropic doesn't allow apps to offer claude.ai login to other people,
+against your plans' limits and start a process each. The CLI gets none of its own tools and runs
+none of your settings, hooks or plugins: it gets Crosswise's tools only, through a Model Context
+Protocol server on 127.0.0.1 that needs a fresh token each time, so every write still waits for
+your approval here. Usage is known only when the CLI finishes, so the token budget can't stop a
+run partway. It is for personal local use only: Anthropic doesn't allow apps to offer claude.ai login to other people,
 so anyone else needs API keys.
 
 Tasks live in memory unless `CROSSWISE_DATABASE_URL` points at Postgres; the table is created on
@@ -77,8 +80,7 @@ terminal opens with the last 256,000 characters. After a dropped connection it p
 left off, and on a slow link it skips older output to stay current, marking the gap.
 
 Commands only work while Crosswise listens on localhost, need `CROSSWISE_TOKEN`
-when `CROSSWISE_ALLOWED_HOSTS` is set, and don't work yet with `CROSSWISE_CLAUDE_CODE` or
-`CROSSWISE_CODEX`.
+when `CROSSWISE_ALLOWED_HOSTS` is set.
 
 Behind a reverse proxy, list its host name in `CROSSWISE_ALLOWED_HOSTS` and have it pass the
 browser's Host through (`proxy_set_header Host $host;` in nginx): a browser's Origin must match
