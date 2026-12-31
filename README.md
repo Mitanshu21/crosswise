@@ -69,8 +69,14 @@ Settings whose names look like secrets (`*_KEY`, `*_TOKEN`, `*_PASSWORD`, `*_URL
 left out of their environment so they aren't picked up by accident, but a command that goes looking
 can still find them. They run with `/bin/sh` in their own process group. Stopping a command, or its
 task, stops that group; a program that moved itself out of the group keeps running. A server an
-agent started keeps running until an agent stops it or Crosswise exits; if Crosswise crashes, you
-stop it yourself. Commands only work while Crosswise listens on localhost, need `CROSSWISE_TOKEN`
+agent started keeps running until it is stopped or Crosswise exits; if Crosswise crashes, you
+stop it yourself. **Terminal** in the app lists every command with its live output, and stops a
+running one. It shows output only: nothing typed there reaches the command. Crosswise keeps the
+last 512,000 characters of each command's output and the 50 most recent finished commands; the
+terminal opens with the last 256,000 characters. After a dropped connection it picks up where it
+left off, and on a slow link it skips older output to stay current, marking the gap.
+
+Commands only work while Crosswise listens on localhost, need `CROSSWISE_TOKEN`
 when `CROSSWISE_ALLOWED_HOSTS` is set, and don't work yet with `CROSSWISE_CLAUDE_CODE` or
 `CROSSWISE_CODEX`.
 

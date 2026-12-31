@@ -98,6 +98,11 @@ function startOfChar(text: string, index: number): number {
   return code >= 0xdc00 && code <= 0xdfff ? index + 1 : index;
 }
 
+/** The last `maxChars` of `text`, never starting halfway through a character. */
+export function keepTail(text: string, maxChars: number): string {
+  return text.length <= maxChars ? text : text.slice(startOfChar(text, text.length - maxChars));
+}
+
 interface Running {
   info: ProcessInfo;
   child: ChildProcess;
@@ -117,6 +122,7 @@ interface Running {
 export class ProcessManager {
   readonly #projects: string[];
   readonly #processes = new Map<string, Running>();
+  readonly #listeners = new Set<(event: ProcessEvent) => void>();
   readonly #options: Required<Omit<ProcessManagerOptions, "projects" | "onEvent">> &
     Pick<ProcessManagerOptions, "onEvent">;
   #nextId = 1;
@@ -145,6 +151,12 @@ export class ProcessManager {
       projects.push(real);
     }
     return new ProcessManager(projects, options);
+  }
+
+  /** Calls `listener` with every start, output and exit until the returned function is called. */
+  subscribe(listener: (event: ProcessEvent) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
   }
 
   get projects(): readonly string[] {
@@ -219,8 +231,9 @@ export class ProcessManager {
         signal,
         endedAt: this.#options.now(),
       });
-      this.#emit({ type: "process.exited", process: { ...info } });
+      // Pruned first, so anyone listing processes on this event sees only those still kept.
       this.#prune();
+      this.#emit({ type: "process.exited", process: { ...info } });
       done();
     };
     // A process counts as running while anything in its group is, so a server it put in the
@@ -300,13 +313,23 @@ export class ProcessManager {
     return [...this.#processes.values()].map((p) => ({ ...p.info }));
   }
 
-  /** The newest `maxChars` of output, and whether older output was left out. */
-  output(id: string, maxChars = Number.POSITIVE_INFINITY): { text: string; truncated: boolean } {
+  /**
+   * The newest `maxChars` of output, whether older output was left out, and `end`: how many
+   * characters the process has printed in all, so `end - text.length` is where `text` starts.
+   */
+  output(
+    id: string,
+    maxChars = Number.POSITIVE_INFINITY,
+  ): { text: string; truncated: boolean; end: number } {
     const entry = this.#processes.get(id);
     if (!entry) throw new Error(`No process ${id}`);
     const text = entry.chunks.join("");
     const cut = startOfChar(text, Math.max(0, text.length - maxChars));
-    return { text: text.slice(cut), truncated: cut > 0 || entry.dropped > 0 };
+    return {
+      text: text.slice(cut),
+      truncated: cut > 0 || entry.dropped > 0,
+      end: entry.dropped + entry.chars,
+    };
   }
 
   /** Resolves when the process has exited, or with it still running once `timeoutMs` passes. */
@@ -405,10 +428,12 @@ export class ProcessManager {
   }
 
   #emit(event: ProcessEvent): void {
-    try {
-      this.#options.onEvent?.(event);
-    } catch (error) {
-      console.error("[crosswise] process listener failed:", error);
+    for (const listener of [this.#options.onEvent, ...this.#listeners]) {
+      try {
+        listener?.(event);
+      } catch (error) {
+        console.error("[crosswise] process listener failed:", error);
+      }
     }
   }
 }

@@ -43,6 +43,19 @@ export interface Features {
   projects?: string[];
 }
 
+/** A command an agent started, as the server lists it. */
+export interface ProcessView {
+  id: string;
+  command: string;
+  cwd: string;
+  taskId?: string;
+  status: "running" | "exited";
+  exitCode: number | null;
+  signal: string | null;
+  startedAt: number;
+  endedAt?: number;
+}
+
 export interface CommandRule {
   id: string;
   tool: string;
@@ -68,12 +81,81 @@ export const api = {
       method: "POST",
       body: JSON.stringify(remember ? { approved, remember } : { approved }),
     }),
+  stopProcess: (id: string) =>
+    request<ProcessView>(`/processes/${encodeURIComponent(id)}/stop`, { method: "POST" }),
   commandRules: () => request<CommandRule[]>("/command-rules"),
   removeCommandRule: (id: string) =>
     request<{ ok: true }>(`/command-rules/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 const parse = <T>(event: Event) => JSON.parse((event as MessageEvent<string>).data) as T;
+
+/**
+ * Streams one process's output: first what it printed so far (`initial`, which replaces what
+ * was shown), then new output, then its exit, after which the stream closes. A dropped stream
+ * picks up where it left off; one the browser gave up on, such as after a restart, is opened
+ * again with backoff, and `onLost` says so once each time.
+ */
+export function streamOutput(
+  id: string,
+  handlers: {
+    /** `gap` is true when output before `data` isn't shown: not kept, or skipped to catch up. */
+    onData: (data: string, initial: boolean, gap: boolean) => void;
+    onExit: (process: ProcessView) => void;
+    onLost?: () => void;
+  },
+): () => void {
+  let es: EventSource | undefined;
+  let last = "";
+  let delay = 1000;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let done = false;
+  let lost = false;
+  const open = () => {
+    const query = new URLSearchParams();
+    const auth = token();
+    if (auth) query.set("token", auth);
+    if (last) query.set("from", last);
+    const qs = query.toString();
+    const source = new EventSource(
+      `/api/processes/${encodeURIComponent(id)}/output${qs ? `?${qs}` : ""}`,
+    );
+    es = source;
+    source.onopen = () => {
+      delay = 1000;
+      lost = false;
+    };
+    source.addEventListener("output", (e) => {
+      const message = e as MessageEvent<string>;
+      if (message.lastEventId) last = message.lastEventId;
+      const { data, initial, truncated, skipped } = parse<{
+        data: string;
+        initial?: boolean;
+        truncated?: boolean;
+        skipped?: boolean;
+      }>(e);
+      handlers.onData(data, initial === true, truncated === true || skipped === true);
+    });
+    source.addEventListener("exit", (e) => {
+      done = true;
+      source.close();
+      handlers.onExit(parse<ProcessView>(e));
+    });
+    source.onerror = () => {
+      if (done || source.readyState !== EventSource.CLOSED) return;
+      if (!lost) handlers.onLost?.();
+      lost = true;
+      retry = setTimeout(open, delay);
+      delay = Math.min(delay * 2, 30_000);
+    };
+  };
+  open();
+  return () => {
+    done = true;
+    clearTimeout(retry);
+    es?.close();
+  };
+}
 
 /**
  * Opens the live stream. EventSource retries a dropped connection by itself (resuming with
@@ -116,8 +198,16 @@ export function connect(store: Store): () => void {
     };
     es.addEventListener("gap", () => store.dispatch({ type: "gap" }));
     es.addEventListener("snapshot", (e) => {
-      const { tasks, approvals } = parse<{ tasks: TaskView[]; approvals: ApprovalView[] }>(e);
-      store.dispatch({ type: "snapshot", tasks, approvals });
+      const { tasks, approvals, processes } = parse<{
+        tasks: TaskView[];
+        approvals: ApprovalView[];
+        processes?: ProcessView[];
+      }>(e);
+      store.dispatch({ type: "snapshot", tasks, approvals, processes: processes ?? [] });
+    });
+    es.addEventListener("processes", (e) => {
+      const { processes } = parse<{ processes: ProcessView[] }>(e);
+      store.dispatch({ type: "processes", processes });
     });
     es.addEventListener("task", (e) => {
       const change = parse<TaskChange>(e);

@@ -1,7 +1,12 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { EventBus, Vendor } from "@crosswise/core";
-import type { CommandRules } from "@crosswise/shell";
+import {
+  type CommandRules,
+  keepTail,
+  type ProcessInfo,
+  type ProcessManager,
+} from "@crosswise/shell";
 import { MAX_NOTES, type Notes, NotesConflictError } from "./notes.js";
 import type { StaticSite } from "./static.js";
 import type { TaskChange, TaskService, TaskView } from "./tasks.js";
@@ -29,6 +34,12 @@ export interface HttpOptions {
   briefRunning?: () => TaskView | undefined;
   /** The commands the person allowed for good, listed and removed at /api/command-rules. */
   rules?: CommandRules;
+  /** Commands agents started, listed, streamed and stopped at /api/processes. */
+  processes?: ProcessManager;
+  /** How often new output is sent to a terminal; chunks in between are joined. */
+  outputBatchMs?: number;
+  /** Most output held for a terminal that can't keep up; older output past this is skipped. */
+  maxPendingOutput?: number;
   /** What this server can do, shown by /api/health so the app can offer it. */
   features?: Features;
 }
@@ -54,14 +65,18 @@ class HttpError extends Error {
   }
 }
 
+/** What every open event stream hears: tasks, approvals, and the list of processes. */
+export type StreamChange = TaskChange | { kind: "processes"; processes: ProcessInfo[] };
+
 export interface CrosswiseHttp {
   server: Server;
-  /** Send a task or approvals change to every open stream. */
-  broadcast(change: TaskChange): void;
+  /** Send a change to every open stream. */
+  broadcast(change: StreamChange): void;
 }
 
 export function createHttpServer(options: HttpOptions): CrosswiseHttp {
-  const { bus, tasks, token, maxBufferedBytes = 1 << 20, heartbeatMs = 15_000 } = options;
+  const { bus, tasks, token, processes, maxBufferedBytes = 1 << 20 } = options;
+  const { heartbeatMs = 15_000, outputBatchMs = 50, maxPendingOutput = 256_000 } = options;
   const hostnames = new Set(options.allowedHostnames ?? LOOPBACK);
   const streams = new Set<ServerResponse>();
 
@@ -73,10 +88,17 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
     res.write(chunk);
   };
 
-  const broadcast = (change: TaskChange) => {
+  const broadcast = (change: StreamChange) => {
     const chunk = `event: ${change.kind}\ndata: ${JSON.stringify(change)}\n\n`;
     for (const res of streams) write(res, chunk);
   };
+
+  // Every open stream hears when a process starts or ends; output goes only to its own stream.
+  processes?.subscribe((event) => {
+    if (event.type !== "process.output") {
+      broadcast({ kind: "processes", processes: listProcesses(processes) });
+    }
+  });
 
   const server = createServer(async (req, res) => {
     try {
@@ -86,7 +108,9 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
         throw new HttpError(404, "Not found");
       }
       if (!trustedSource(req, hostnames)) throw new HttpError(403, "Forbidden host or origin");
-      const isStream = req.method === "GET" && url.pathname === "/api/events";
+      const isStream =
+        req.method === "GET" &&
+        (url.pathname === "/api/events" || /^\/api\/processes\/[^/]+\/output$/.test(url.pathname));
       if (token && !authorized(req, isStream ? url : undefined, token)) {
         throw new HttpError(401, "Unauthorized");
       }
@@ -173,6 +197,19 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
       }
     }
 
+    if (resource === "processes" && processes) {
+      if (method === "GET" && !id) return json(res, 200, listProcesses(processes));
+      const known = id ? processes.get(id) : undefined;
+      if (id && !known) throw new HttpError(404, "No such process");
+      if (method === "GET" && known && action === "output" && parts.length === 3) {
+        return streamOutput(req, res, url, processes, known);
+      }
+      // The person stopping a process from the app needs no approval: it's their own act.
+      if (method === "POST" && id && action === "stop" && parts.length === 3) {
+        return json(res, 200, await processes.stop(id));
+      }
+    }
+
     if (resource === "approvals") {
       if (method === "GET" && !id) return json(res, 200, tasks.approvals());
       if (method === "POST" && id && !action) {
@@ -208,7 +245,11 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
     res.flushHeaders();
     streams.add(res);
     // Current state first: task and approval changes are not replayed, only agent events are.
-    const state = { tasks: tasks.list(), approvals: tasks.approvals() };
+    const state = {
+      tasks: tasks.list(),
+      approvals: tasks.approvals(),
+      ...(processes ? { processes: listProcesses(processes) } : {}),
+    };
     write(res, `event: snapshot\ndata: ${JSON.stringify(state)}\n\n`);
     const send = ({ id, event }: { id: number; event: unknown }) =>
       write(res, `id: ${id}\nevent: agent\ndata: ${JSON.stringify(event)}\n\n`);
@@ -228,7 +269,142 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
     });
   }
 
+  /**
+   * One process's output as a stream: what's kept so far, then new output in batches, then its
+   * exit. Each output message carries an id, so a client that reconnects, with `Last-Event-ID`
+   * or `?from=`, gets only what it missed when that is still kept. While the client is behind,
+   * such as a phone on a slow link, new output waits; past `maxPendingOutput` the oldest of it
+   * is skipped and the next message says so.
+   */
+  function streamOutput(
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    manager: ProcessManager,
+    info: ProcessInfo,
+  ): void {
+    const { id } = info;
+    res.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    });
+    res.flushHeaders();
+    // Where the client's copy ends, counted from this process's first character.
+    let offset = 0;
+    // Never dropped for being slow: what it can't take yet waits in `pending`, which is capped.
+    const send = (event: string, data: unknown, eventId?: string) => {
+      if (res.writableEnded) return;
+      res.write(
+        `${eventId ? `id: ${eventId}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
+      );
+    };
+    const sendOutput = (data: Record<string, unknown> & { data: string }, end: number) => {
+      offset = end;
+      send("output", data, `${info.startedAt}-${end}`);
+    };
+    let pending = "";
+    // Characters printed since `offset`, which is more than `pending` holds once some were skipped.
+    let pendingChars = 0;
+    let skipped = false;
+    let timer: NodeJS.Timeout | undefined;
+    let waiting = false;
+    const take = () => {
+      const data = skipped ? { data: pending, skipped } : { data: pending };
+      const end = offset + pendingChars;
+      pending = "";
+      pendingChars = 0;
+      skipped = false;
+      return [data, end] as const;
+    };
+    const flush = () => {
+      timer = undefined;
+      if (!pending || waiting || res.writableEnded) return;
+      if (res.writableLength > maxBufferedBytes) {
+        waiting = true;
+        res.once("drain", () => {
+          waiting = false;
+          flush();
+        });
+        return;
+      }
+      sendOutput(...take());
+    };
+    // Taken in the same tick as subscribing, so no output falls between the two.
+    const { text, truncated, end } = manager.output(id);
+    const unsubscribe = manager.subscribe((event) => {
+      if (event.type === "process.output" && event.id === id) {
+        pending += event.data;
+        pendingChars += event.data.length;
+        if (pending.length > maxPendingOutput) {
+          pending = keepTail(pending, maxPendingOutput);
+          skipped = true;
+        }
+        timer ??= setTimeout(flush, outputBatchMs);
+      } else if (event.type === "process.exited" && event.process.id === id) {
+        clearTimeout(timer);
+        // The end flushes whatever is buffered, so the rest goes out however slow the client.
+        if (pending) sendOutput(...take());
+        send("exit", event.process);
+        res.end();
+      }
+    });
+    // The browser sends Last-Event-ID only when it reconnects by itself, which makes it newer
+    // than the `from` that was in the URL when this EventSource was opened.
+    const resume = /^(\d+)-(\d+)$/.exec(
+      req.headers["last-event-id"]?.toString() || url.searchParams.get("from") || "",
+    );
+    const from = resume && Number(resume[1]) === info.startedAt ? Number(resume[2]) : undefined;
+    const start = end - text.length;
+    if (from !== undefined && from < start) {
+      // What it missed is partly gone, so it gets what's kept after a gap, on top of what it shows.
+      sendOutput({ data: keepTail(text, maxPendingOutput), skipped: true }, end);
+    } else if (from !== undefined && from <= end) {
+      // Only what the client missed, which may itself be long after a long time away.
+      const missed = text.slice(from - start);
+      const kept = keepTail(missed, maxPendingOutput);
+      offset = from;
+      if (missed)
+        sendOutput(
+          kept.length < missed.length ? { data: kept, skipped: true } : { data: kept },
+          end,
+        );
+    } else {
+      const kept = keepTail(text, maxPendingOutput);
+      sendOutput(
+        { data: kept, truncated: truncated || kept.length < text.length, initial: true },
+        end,
+      );
+    }
+    const now = manager.get(id);
+    if (now?.status === "exited") {
+      send("exit", now);
+      res.end();
+    }
+    const heartbeat = setInterval(() => res.writableEnded || res.write(": ping\n\n"), heartbeatMs);
+    heartbeat.unref();
+    const close = () => {
+      clearInterval(heartbeat);
+      clearTimeout(timer);
+      unsubscribe();
+    };
+    res.on("close", close);
+    req.on("close", close);
+  }
+
   return { server, broadcast };
+}
+
+/** Running ones first, then the newest. */
+function listProcesses(manager: ProcessManager): ProcessInfo[] {
+  return manager
+    .list()
+    .sort(
+      (a, b) =>
+        Number(b.status === "running") - Number(a.status === "running") ||
+        b.startedAt - a.startedAt,
+    );
 }
 
 /**

@@ -6,6 +6,9 @@ const budgets = [
   // What every visit loads: the chat, tasks and approvals.
   { match: /^index-.*\.js$/, kb: 90 },
   { match: /^index-.*\.css$/, kb: 10 },
+  // Loaded only when the terminal view opens.
+  { match: /^XTerm-.*\.js$/, kb: 90 },
+  { match: /^XTerm-.*\.css$/, kb: 4 },
   // Loaded only when the live view opens.
   { match: /^AgentScene-.*\.js$/, kb: 270 },
 ];
