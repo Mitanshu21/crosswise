@@ -42,7 +42,26 @@ export interface Features {
   /** The folders commands run in, when commands are on. */
   projects?: string[];
   /** Where the dev server preview listens, and Crosswise's own ports it never shows. */
-  preview?: { port: number; reserved: number[] };
+  preview?: {
+    port: number;
+    reserved: number[];
+    /** The preview's port through `tailscale serve`, for these tailnet host names. */
+    tailnet?: { hosts: string[]; port: number };
+  };
+}
+
+/** The preview's origin as this page reaches it: through Tailscale, or its own local port. */
+export function previewOrigin(
+  preview: NonNullable<Features["preview"]>,
+  at: Pick<Location, "protocol" | "hostname"> = location,
+): string {
+  // A browser gives an IPv6 host name in brackets already.
+  const host =
+    at.hostname.includes(":") && !at.hostname.startsWith("[") ? `[${at.hostname}]` : at.hostname;
+  if (preview.tailnet?.hosts.includes(at.hostname.toLowerCase())) {
+    return `https://${host}:${preview.tailnet.port}`;
+  }
+  return `http://${host}:${preview.port}`;
 }
 
 /** A command an agent started, as the server lists it. */

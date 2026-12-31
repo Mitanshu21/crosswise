@@ -96,6 +96,32 @@ Behind a reverse proxy, list its host name in `CROSSWISE_ALLOWED_HOSTS` and have
 browser's Host through (`proxy_set_header Host $host;` in nginx): a browser's Origin must match
 the Host the server sees, port included.
 
+### On your phone, over Tailscale
+
+Crosswise stays on this machine, and [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
+makes it reachable from your other devices on your tailnet only, over HTTPS. Never use Funnel for
+it: that would put it on the public internet, and Crosswise refuses Funnel traffic anyway.
+
+```sh
+CROSSWISE_TOKEN=$(openssl rand -hex 24) \
+CROSSWISE_TAILSCALE=mac.tail1234.ts.net CROSSWISE_TAILSCALE_USERS=you@example.com \
+CROSSWISE_PROJECTS=/path/to/project node apps/server/dist/main.js
+tailscale serve --bg --https=443 http://127.0.0.1:8787
+tailscale serve --bg --https=8443 http://127.0.0.1:8788    # the preview, with CROSSWISE_PROJECTS
+```
+
+Then open `https://mac.tail1234.ts.net/` on your phone and enter the token once. Crosswise prints
+these commands with your ports when it starts. `CROSSWISE_TAILSCALE` is this machine's Tailscale
+name, shown by `tailscale status`, and `CROSSWISE_TAILSCALE_USERS` lists the Tailscale logins that
+may come in that way. Any request that came through Serve, whatever Host it names, gets in only
+when Serve says it comes from one of them, and the API still needs the token. Serve removes any
+identity a browser sends and gives none to Funnel or tagged devices, so those are refused.
+Use only these `--https` commands: `--tcp` or `--tls-terminated-tcp` would pass requests on
+without that identity. `CROSSWISE_HOST` stays 127.0.0.1, and `CROSSWISE_TAILSCALE` can list more
+than one name, comma-separated. `tailscale serve reset` turns it off. While `CROSSWISE_TAILSCALE` is set, Crosswise treats any
+request with `X-Forwarded-Host` or `X-Forwarded-Proto` as one through Serve, so put no other proxy
+in front of it then.
+
 To work on the app with hot reload, run `pnpm --filter @crosswise/web dev` beside the server and
 open `http://localhost:5173`; it sends `/api` calls to the server.
 
@@ -117,6 +143,9 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | `CROSSWISE_PROJECTS`                | none                              | Absolute folders, comma-separated, that agents may run commands in; each command waits for your approval                                                              |
 | `CROSSWISE_RULES_FILE`              | `~/.crosswise/command-rules.json` | Where the commands you allowed for good are kept                                                                                                                      |
 | `CROSSWISE_PREVIEW_PORT`            | app port + 1                      | With `CROSSWISE_PROJECTS`, where the dev server preview listens, on the same host as the app                                                                          |
+| `CROSSWISE_TAILSCALE`               | none                              | This machine's Tailscale name, like `mac.tail1234.ts.net`, to reach Crosswise through `tailscale serve`; needs `CROSSWISE_TOKEN`                                      |
+| `CROSSWISE_TAILSCALE_USERS`         | none                              | Tailscale logins let in that way, comma-separated; needed with `CROSSWISE_TAILSCALE`                                                                                  |
+| `CROSSWISE_TAILSCALE_PREVIEW_PORT`  | `8443`                            | The HTTPS port `tailscale serve` gives the preview                                                                                                                    |
 
 ## Layout
 

@@ -9,7 +9,7 @@ import {
 import { connect, type LookupFunction } from "node:net";
 import { type Duplex, pipeline } from "node:stream";
 import type { ProcessManager } from "@crosswise/shell";
-import { LOOPBACK, trustedSource } from "./origin.js";
+import { LOOPBACK, type TailnetAccess, tailnetAllowed, trustedSource } from "./origin.js";
 
 const COOKIE = "crosswise_preview";
 const TICKET_PARAM = "crosswise_ticket";
@@ -43,6 +43,8 @@ export interface PreviewOptions {
   processes: ProcessManager;
   /** When set, the preview needs a ticket from the API, as the app needs the token. */
   token?: string;
+  /** Who may in through `tailscale serve`. */
+  tailnet?: TailnetAccess;
   /** Crosswise's own ports, never shown however a command names them. */
   reservedPorts?: readonly number[];
   allowedHostnames?: readonly string[];
@@ -88,7 +90,10 @@ export function createPreview(options: PreviewOptions): Preview {
     // A page with no-referrer sends `Origin: null` on a form post; its Host is still checked.
     const opaque = req.headers.origin === "null";
     const checked = opaque ? { ...req, headers: { ...req.headers, origin: undefined } } : req;
-    if (!trustedSource(checked as IncomingMessage, hostnames)) {
+    if (
+      !trustedSource(checked as IncomingMessage, hostnames) ||
+      !tailnetAllowed(req, options.tailnet)
+    ) {
       return void res.writeHead(403).end("Forbidden host");
     }
     const url = new URL(req.url ?? "/", "http://preview");
@@ -151,7 +156,12 @@ export function createPreview(options: PreviewOptions): Preview {
   // Live reload and other WebSockets go straight through, after the same checks.
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const port = target();
-    if (!trustedSource(req, hostnames) || !admitted(req) || port === undefined) {
+    if (
+      !trustedSource(req, hostnames) ||
+      !tailnetAllowed(req, options.tailnet) ||
+      !admitted(req) ||
+      port === undefined
+    ) {
       socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
       return;
     }
@@ -201,6 +211,10 @@ function forwardHeaders(
 ): IncomingHttpHeaders {
   const own = `localhost:${port}`;
   const out = withoutHopByHop(headers, upgrade);
+  // Who is signed in to Tailscale, and its address, are Crosswise's to know, not the project's.
+  for (const name of Object.keys(out)) {
+    if (name.startsWith("tailscale-") || name.startsWith("x-forwarded-")) delete out[name];
+  }
   out.host = own;
   // Dev servers check these against their own address, as Vite does for its live reload.
   if (out.origin && out.origin !== "null") out.origin = `http://${own}`;

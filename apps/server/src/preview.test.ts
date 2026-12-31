@@ -102,6 +102,8 @@ describe("preview", () => {
       origin: base,
       referer: `${base}/page`,
       cookie: "theirs=1; crosswise_preview=secret",
+      "tailscale-user-login": "mit@example.com",
+      "x-forwarded-for": "100.64.0.2",
     });
     expect(answer.status).toBe(200);
     const echoed = JSON.parse(answer.body);
@@ -112,6 +114,8 @@ describe("preview", () => {
       referer: `http://localhost:${dev.port}/page`,
       cookie: "theirs=1",
     });
+    expect(echoed.headers["tailscale-user-login"]).toBeUndefined();
+    expect(echoed.headers["x-forwarded-for"]).toBeUndefined();
     const redirect = await get(base, "/go");
     expect(redirect).toMatchObject({ status: 302, headers: { location: "/there?x=1" } });
   });
