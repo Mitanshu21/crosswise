@@ -40,7 +40,25 @@ export function Home({
   const recent = tasks.slice(0, 5);
   return (
     <div className="mx-auto max-w-4xl space-y-8 px-4 py-6 md:px-8">
-      <Composer onCreated={onCreated} {...(models ? { models } : {})} />
+      {models?.length === 0 ? (
+        <section
+          aria-labelledby="first-ai"
+          className="space-y-3 rounded-xl border border-zinc-200 p-5 dark:border-zinc-800"
+        >
+          <h2 id="first-ai" className="text-base font-semibold">
+            Pick the AI Crosswise works with
+          </h2>
+          <p className="text-sm text-zinc-600 dark:text-zinc-300">
+            Use your Claude subscription, your ChatGPT plan, an API key, or both AIs. With both,
+            each one checks the other's work.
+          </p>
+          <Button variant="primary" onClick={() => navigate({ page: "settings" })}>
+            Set up your AIs
+          </Button>
+        </section>
+      ) : (
+        <Composer onCreated={onCreated} {...(models ? { models } : {})} />
+      )}
       <Inbox limit={5} />
       {(projects.length > 0 || canAddProjects) && (
         <section aria-label="Projects" className="space-y-2">

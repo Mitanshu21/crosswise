@@ -26,13 +26,18 @@ describe("the checks pnpm start makes", () => {
     const clis = { has: () => true, antProfile: false };
     expect(chooseModels({}, clis)).toEqual({
       set: { CROSSWISE_CLAUDE_CODE: "1", CROSSWISE_CODEX: "1" },
-      lines: ["Claude: your Claude Code sign-in", "GPT: your Codex sign-in"],
+      lines: [
+        "Claude: your Claude subscription, through Claude Code",
+        "GPT: your ChatGPT plan, through Codex",
+      ],
       missing: [],
     });
-    expect(chooseModels({ ANTHROPIC_API_KEY: "k", OPENAI_API_KEY: "k" }, clis).set).toEqual({});
-    expect(chooseModels({ CROSSWISE_CLAUDE_CODE: "0", CROSSWISE_CODEX: "0" }, clis).set).toEqual(
-      {},
-    );
+    expect(chooseModels({ ANTHROPIC_API_KEY: "k", OPENAI_API_KEY: "k" }, clis).set).toEqual({
+      CROSSWISE_AI_FIXED: "claude=ANTHROPIC_API_KEY,gpt=OPENAI_API_KEY",
+    });
+    expect(chooseModels({ CROSSWISE_CLAUDE_CODE: "0", CROSSWISE_CODEX: "0" }, clis).set).toEqual({
+      CROSSWISE_AI_FIXED: "claude=CROSSWISE_CLAUDE_CODE,gpt=CROSSWISE_CODEX",
+    });
     expect(
       chooseModels({ OPENAI_API_KEY: "k" }, { has: () => false, antProfile: true }).lines,
     ).toEqual([
@@ -44,16 +49,50 @@ describe("the checks pnpm start makes", () => {
     ).toEqual({
       set: { CROSSWISE_CODEX: "1", CROSSWISE_ONE_AI: "gpt" },
       lines: [
-        "GPT: your Codex sign-in",
-        expect.stringContaining("Only GPT found, so GPT reviews its own work"),
+        "GPT: your ChatGPT plan, through Codex",
+        expect.stringContaining("Only GPT is set up, so GPT reviews its own work"),
       ],
       missing: [],
     });
-    expect(chooseModels({ CROSSWISE_ONE_AI: "claude" }, none).missing[0]).toContain("Claude:");
-    const missing = chooseModels({}, none).missing;
-    expect(missing).toHaveLength(2);
-    expect(missing[0]).toContain("ANTHROPIC_API_KEY");
-    expect(missing[1]).toContain("codex login");
+    const missing = chooseModels({}, none);
+    expect(missing.set.CROSSWISE_ONE_AI).toBe("none");
+    expect(missing.missing).toEqual([
+      "Claude: install Claude Code and run claude auth login, or add an Anthropic API key in Settings.",
+      "GPT: install Codex and run codex login, or add an OpenAI API key in Settings.",
+    ]);
+  });
+
+  it("goes by the choice made in the app, under what the environment sets", () => {
+    const clis = { has: () => true, antProfile: false };
+    // Both CLIs are here, but the app said ChatGPT with a key, and no Claude.
+    const picked = chooseModels(
+      {},
+      { ...clis, saved: { claude: "off", gpt: "key" }, keys: { openai: "sk-o" } },
+    );
+    expect(picked.set).toEqual({
+      CROSSWISE_CODEX: "0",
+      OPENAI_API_KEY: "sk-o",
+      CROSSWISE_ONE_AI: "gpt",
+    });
+    expect(picked.lines[0]).toBe("GPT: the OpenAI API, with the key saved in the app");
+    // A subscription is used as asked even before its CLI is installed, so the app can say so.
+    expect(
+      chooseModels({}, { has: () => false, antProfile: false, saved: { claude: "subscription" } })
+        .set,
+    ).toEqual({ CROSSWISE_CLAUDE_CODE: "1", CROSSWISE_ONE_AI: "claude" });
+    // A key asked for but never saved leaves that side off, not on something else.
+    expect(chooseModels({}, { ...clis, saved: { claude: "key", gpt: "off" } }).set).toEqual({
+      CROSSWISE_ONE_AI: "none",
+    });
+    // Your own environment still wins, and the app is told so it doesn't offer a change.
+    const env = chooseModels(
+      { OPENAI_API_KEY: "sk-env", CROSSWISE_ONE_AI: "gpt" },
+      { ...clis, saved: { claude: "subscription", gpt: "off" } },
+    );
+    expect(env.set).toEqual({
+      CROSSWISE_AI_FIXED: "claude=CROSSWISE_ONE_AI,gpt=OPENAI_API_KEY",
+      CROSSWISE_ONE_AI: "gpt",
+    });
   });
 
   it("reads this machine's Tailscale name and owner", () => {
@@ -117,7 +156,9 @@ describe("pnpm start", () => {
   let bin: string;
   let steps: string[];
   let runs: string[];
-  let served: { main: string; env: Record<string, string | undefined> } | undefined;
+  let served:
+    | { main: string; env: Record<string, string | undefined>; restart: () => unknown }
+    | undefined;
   let logs: string[];
   let serveStatus: string;
 
@@ -179,8 +220,8 @@ describe("pnpm start", () => {
         }
         return { code: 0, stdout: "", stderr: "" };
       },
-      serve: (main: string, env: Record<string, string | undefined>) => {
-        served = { main, env };
+      serve: (main: string, env: Record<string, string | undefined>, restart: () => unknown) => {
+        served = { main, env, restart };
       },
     });
 
@@ -207,13 +248,44 @@ describe("pnpm start", () => {
     expect(steps).toEqual(["install --frozen-lockfile", "build"]);
   });
 
-  it("says plainly what's missing and starts nothing when it finds neither AI", () => {
+  it("restarts when the app asks, with what it saved, skipping the install and build", () => {
+    expect(go(["--phone"])).toBeUndefined();
+    expect(served?.env.CROSSWISE_RESTART).toBe("1");
+    expect(served?.env.CROSSWISE_CODEX).toBe("1");
+    const first = served;
+    // The app saves a choice, then the server exits asking for a restart.
+    writeFileSync(
+      join(home, ".crosswise/start.json"),
+      JSON.stringify({ phone: true, ai: { claude: "subscription", gpt: "off" } }),
+    );
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(join(root, "apps/server/src/main.ts"), later, later);
+    steps = [];
+    expect(first?.restart()).toBeUndefined();
+    expect(served).not.toBe(first);
+    expect(steps).toEqual([]);
+    expect(served?.env).toMatchObject({ CROSSWISE_CLAUDE_CODE: "1", CROSSWISE_ONE_AI: "claude" });
+    expect(served?.env.CROSSWISE_CODEX).toBeUndefined();
+    // Still on the phone, as remembered, though the restart passes no --phone.
+    expect(served?.env.CROSSWISE_TAILSCALE).toBe("mac.tail1234.ts.net");
+  });
+
+  it("starts without the phone when a restart can't share it, rather than not at all", () => {
+    expect(go(["--phone"])).toBeUndefined();
+    serveStatus = "fails";
+    expect(served?.restart()).toBeUndefined();
+    expect(served?.env.CROSSWISE_TAILSCALE).toBeUndefined();
+    expect(logs.at(-1)).toContain("Starting without phone access.");
+  });
+
+  it("starts with no AI, so the app can set one up, and says where", () => {
     rmSync(join(bin, "codex"));
     rmSync(join(bin, "claude"));
-    expect(go()).toBe(1);
-    expect(logs.at(-1)).toContain("Crosswise needs Claude, GPT or both.");
-    expect(logs.at(-1)).toContain("GPT: install Codex and run codex login, or set OPENAI_API_KEY.");
-    expect(served).toBeUndefined();
+    expect(go()).toBeUndefined();
+    expect(served?.env.CROSSWISE_ONE_AI).toBe("none");
+    expect(logs.join("\n")).toContain(
+      "No AI is set up yet. Open http://127.0.0.1:8787/#/settings to pick Claude, GPT or both, or:",
+    );
     expect(go([], { OPENAI_API_KEY: "k" })).toBeUndefined();
     expect(served?.env.CROSSWISE_ONE_AI).toBe("gpt");
     expect(go(["--nope"])).toBe(1);
@@ -226,7 +298,7 @@ describe("pnpm start", () => {
     expect(served?.env).toMatchObject({ CROSSWISE_CLAUDE_CODE: "1", CROSSWISE_ONE_AI: "claude" });
     expect(served?.env.CROSSWISE_CODEX).toBeUndefined();
     expect(logs.join("\n")).toContain(
-      "Only Claude found, so Claude reviews its own work in a fresh session: a same-AI review, which catches less than a second AI. To add GPT, install Codex and run codex login, or set OPENAI_API_KEY.",
+      "Only Claude is set up, so Claude reviews its own work in a fresh session: a same-AI review, which catches less than a second AI. To add GPT, install Codex and run codex login, or add an OpenAI API key in Settings.",
     );
     // Asked for with both there, only that one is used.
     writeFileSync(join(bin, "codex"), "");

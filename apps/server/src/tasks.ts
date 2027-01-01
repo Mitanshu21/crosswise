@@ -170,10 +170,8 @@ export class TaskService {
   readonly #unsaved = new Map<string, TaskView>();
   #nextDoer: Vendor = "anthropic";
 
+  /** With no AI set up, Crosswise still runs so the app can set one up; asks wait for it. */
   constructor(options: TaskServiceOptions) {
-    if (!options.providers.anthropic && !options.providers.openai) {
-      throw new Error("Set up Claude, GPT or both");
-    }
     this.#options = {
       tools: [],
       system: DEFAULT_SYSTEM,
@@ -241,6 +239,9 @@ export class TaskService {
     const text = ask.trim();
     if (!text) throw new Error("The ask is empty");
     const { providers, sameAiFor } = this.#options;
+    if (!providers.anthropic && !providers.openai) {
+      throw new Error("No AI is set up yet. Pick Claude, GPT or both in Settings.");
+    }
     if (doer && !providers[doer]) throw new Error(`${VENDOR_NAME[doer]} isn't set up here`);
     const vendor = doer ?? this.#takeNextDoer();
     const other = vendor === "anthropic" ? "openai" : "anthropic";

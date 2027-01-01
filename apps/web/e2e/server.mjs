@@ -48,9 +48,28 @@ const item = (patch) => ({
   ...patch,
 });
 
+const CHECKS = {
+  claude: {
+    subscription: { ok: true, detail: "Claude Code is signed in." },
+    key: { ok: true, detail: "Your Anthropic API key works. Its use is billed to that key." },
+  },
+  gpt: {
+    subscription: { ok: true, detail: "Codex is signed in." },
+    key: { ok: true, detail: "Your OpenAI API key works. Its use is billed to that key." },
+  },
+};
+const side = (id, route) => ({
+  id,
+  route,
+  ...(route === "off" ? {} : { check: CHECKS[id][route] }),
+});
+
 function fresh() {
   const state = {
     calls: [],
+    /** Until this time the server is down, as during a restart. */
+    downUntil: 0,
+    ai: { canRestart: true, sides: [side("claude", "subscription"), side("gpt", "subscription")] },
     tasks: [
       task({}),
       task({
@@ -140,6 +159,9 @@ function api(req, res, url, data) {
       ok: true,
       features: {
         github: false,
+        models: state.ai.sides
+          .filter((s) => s.route !== "off")
+          .map((s) => (s.id === "claude" ? "anthropic" : "openai")),
         brief: null,
         queue: true,
         addProjects: true,
@@ -246,6 +268,34 @@ function api(req, res, url, data) {
       phones: [{ name: "pixel-7", os: "android", online: false }],
     });
   }
+  if (path === "/ai" && method === "GET") return json(res, 200, { ...state.ai, here: true });
+  if (path === "/ai" && method === "PUT") {
+    const after = state.ai.sides.map((s) => data?.[s.id]?.route ?? s.next ?? s.route);
+    if (after.every((route) => route === "off")) {
+      return json(res, 400, { error: "Keep at least one AI on: Crosswise needs one to work." });
+    }
+    for (const s of state.ai.sides) {
+      const change = data?.[s.id];
+      if (!change) continue;
+      if (change.key) s.savedKey = change.key.slice(-4);
+      if (change.route === "key" && !s.savedKey) {
+        return json(res, 400, { error: "Paste OpenAI's API key to use GPT with a key." });
+      }
+      if (change.route === s.route) delete s.next;
+      else s.next = change.route;
+    }
+    return json(res, 200, { ...state.ai, here: true });
+  }
+  if (path === "/restart" && method === "POST") {
+    json(res, 202, { restarting: true });
+    // Down for a moment, then back with what was saved.
+    state.downUntil = Date.now() + 1500;
+    state.ai.sides = state.ai.sides.map((s) => {
+      const next = side(s.id, s.next ?? s.route);
+      return s.savedKey ? { ...next, savedKey: s.savedKey } : next;
+    });
+    return;
+  }
   if (path.startsWith("/projects/changes")) return json(res, 200, { files: [], more: false });
   if (path === "/notes") return json(res, 200, { text: "", updatedAt: 0 });
   if (path === "/command-rules" || path === "/processes" || path === "/projects/candidates") {
@@ -264,6 +314,16 @@ createServer(async (req, res) => {
     for (const stream of streams) stream.end();
     streams.clear();
     return json(res, 200, { ok: true });
+  }
+  // Sets which AIs are on, for a test: { claude: "off", gpt: "key" }.
+  if (url.pathname === "/__ai") {
+    const routes = await body(req);
+    state.ai.sides = ["claude", "gpt"].map((id) => side(id, routes?.[id] ?? "subscription"));
+    return json(res, 200, { ok: true });
+  }
+  if (url.pathname.startsWith("/api/") && Date.now() < state.downUntil) {
+    req.socket.destroy();
+    return;
   }
   if (url.pathname.startsWith("/api/")) {
     const data = req.method === "GET" ? undefined : await body(req);

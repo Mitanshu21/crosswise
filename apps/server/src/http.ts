@@ -7,8 +7,15 @@ import {
   type ProcessInfo,
   type ProcessManager,
 } from "@crosswise/shell";
+import { type AiChoice, AiSetupError, type aiSetup } from "./ai.js";
 import { MAX_NOTES, type Notes, NotesConflictError } from "./notes.js";
-import { LOOPBACK, type TailnetAccess, tailnetAllowed, trustedSource } from "./origin.js";
+import {
+  fromThisComputer,
+  LOOPBACK,
+  type TailnetAccess,
+  tailnetAllowed,
+  trustedSource,
+} from "./origin.js";
 import type { PhoneStatus } from "./phone.js";
 import type { Preview } from "./preview.js";
 import { ProjectError, type ProjectInfo, type Projects } from "./projects.js";
@@ -57,6 +64,10 @@ export interface HttpOptions {
   queue?: QueueService;
   /** The project folders, listed, added and removed at /api/projects. */
   projects?: Projects;
+  /** Which AIs Crosswise uses, checked and changed at /api/ai. */
+  ai?: ReturnType<typeof aiSetup>;
+  /** Stops Crosswise for `pnpm start` to run it again, at POST /api/restart. */
+  restart?: () => void;
 }
 
 export interface Features {
@@ -185,6 +196,40 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
     if (method === "GET" && resource === "phone" && !id && options.phone) {
       return json(res, 200, await options.phone());
     }
+    if (resource === "ai" && !id && options.ai) {
+      if (method === "GET") {
+        return json(res, 200, { ...(await options.ai.view()), here: fromThisComputer(req) });
+      }
+      if (method === "PUT") {
+        // Keys and the way this computer reaches its AIs change only from the computer itself.
+        if (!fromThisComputer(req)) {
+          throw new HttpError(403, "Change your AIs on the computer that runs Crosswise");
+        }
+        const body = await readJson(req);
+        try {
+          const view = await options.ai.save(body as AiChoice);
+          return json(res, 200, { ...view, here: true });
+        } catch (error) {
+          if (error instanceof AiSetupError) throw new HttpError(400, error.message);
+          throw error;
+        }
+      }
+    }
+    if (method === "POST" && resource === "restart" && !id) {
+      if (!options.restart) {
+        throw new HttpError(
+          409,
+          "Crosswise wasn't started with pnpm start, so it can't restart itself. Stop it and start it again.",
+        );
+      }
+      if (!fromThisComputer(req)) {
+        throw new HttpError(403, "Restart Crosswise from the computer that runs it");
+      }
+      const restart = options.restart;
+      // After the answer has gone, so the page hears the restart began.
+      res.once("finish", () => restart());
+      return json(res, 202, { restarting: true });
+    }
     if (method === "POST" && resource === "brief" && !id && options.startBrief) {
       const running = options.briefRunning?.();
       if (running) return json(res, 409, { error: "A brief is already running", task: running });
@@ -217,6 +262,9 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
           project = found.folder;
         }
         const review = reviewChoice(body.review);
+        if (tasks.models().length === 0) {
+          throw new HttpError(409, "No AI is set up yet. Pick Claude, GPT or both in Settings.");
+        }
         return json(
           res,
           201,

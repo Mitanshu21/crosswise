@@ -19,6 +19,7 @@ import {
   shellTools,
   workspaceTools,
 } from "@crosswise/shell";
+import { aiSetup } from "./ai.js";
 import {
   checkTimeZone,
   parseClockTime,
@@ -58,11 +59,12 @@ const openaiModel = env.CROSSWISE_OPENAI_MODEL?.trim() || DEFAULT_OPENAI_MODEL;
 
 // With only one AI, it does the work and also reviews it, in a fresh session.
 const oneAi = env.CROSSWISE_ONE_AI?.trim().toLowerCase() || undefined;
-if (oneAi !== undefined && oneAi !== "claude" && oneAi !== "gpt") {
-  fail("CROSSWISE_ONE_AI takes claude or gpt.");
+if (oneAi !== undefined && oneAi !== "claude" && oneAi !== "gpt" && oneAi !== "none") {
+  fail("CROSSWISE_ONE_AI takes claude, gpt or none.");
 }
-const useClaude = oneAi !== "gpt";
-const useGpt = oneAi !== "claude";
+// With none, Crosswise still starts, so the app can set an AI up.
+const useClaude = oneAi !== "gpt" && oneAi !== "none";
+const useGpt = oneAi !== "claude" && oneAi !== "none";
 const claudeCode = useClaude && env.CROSSWISE_CLAUDE_CODE === "1";
 const codex = useGpt && env.CROSSWISE_CODEX === "1";
 
@@ -180,6 +182,27 @@ try {
 } catch {
   fail(`CROSSWISE_TIMEZONE must be a time zone name such as Asia/Kolkata, not ${timeZone}.`);
 }
+
+const ai = aiSetup({
+  dir: join(homedir(), ".crosswise"),
+  env,
+  canRestart: env.CROSSWISE_RESTART === "1",
+  now: {
+    claude: !useClaude
+      ? { route: "off" }
+      : claudeCode
+        ? {
+            route: "subscription",
+            program: () => (providers.anthropic as ClaudeCodeProvider).program,
+          }
+        : { route: "key" },
+    gpt: !useGpt
+      ? { route: "off" }
+      : codex
+        ? { route: "subscription", program: () => (providers.openai as CodexProvider).program }
+        : { route: "key" },
+  },
+});
 
 const bus = new EventBus({ capacity: 4096 });
 let http: ReturnType<typeof createHttpServer> | undefined;
@@ -447,6 +470,8 @@ http = createHttpServer({
   ...(queue ? { queue } : {}),
   ...(projects ? { projects } : {}),
   ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
+  ai,
+  ...(env.CROSSWISE_RESTART === "1" ? { restart: () => void shutdown("restart", RESTART) } : {}),
 });
 http.server.on("error", (error) =>
   fail(`Could not listen on ${host}:${port}: ${error instanceof Error ? error.message : error}`),
@@ -497,7 +522,9 @@ http.server.listen(port, host, () => {
       : "; add project folders in the app";
   const queueNote = queue ? "; task queue on" : "";
   console.log(app + githubNote + commandsNote + queueNote);
-  if (oneAi) {
+  if (oneAi === "none") {
+    console.log(`No AI is set up yet: open ${where}/#/settings to pick Claude, GPT or both.`);
+  } else if (oneAi) {
     const name = oneAi === "claude" ? "Claude" : "GPT";
     console.log(
       `Only ${name} is set up, so ${name} reviews its own work in a fresh session: a same-AI review, which catches less than a second AI.`,
@@ -532,7 +559,9 @@ http.server.listen(port, host, () => {
 
 /** Stops taking requests and writes every change before exiting. */
 let stopping = false;
-async function shutdown(signal: string): Promise<void> {
+/** The exit code that asks `pnpm start` to run Crosswise again; scripts/start.mjs has the same. */
+const RESTART = 75;
+async function shutdown(signal: string, code = 0): Promise<void> {
   if (stopping) return;
   stopping = true;
   console.log(`Stopping (${signal})`);
@@ -559,7 +588,7 @@ async function shutdown(signal: string): Promise<void> {
   ]);
   if (!flushed) console.error("[crosswise] stopped before every change reached the database");
   await store?.close().catch(() => {});
-  process.exit(0);
+  process.exit(code);
 }
 process.once("SIGINT", () => void shutdown("SIGINT"));
 process.once("SIGTERM", () => void shutdown("SIGTERM"));

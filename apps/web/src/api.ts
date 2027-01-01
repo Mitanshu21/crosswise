@@ -1,6 +1,8 @@
 import type { Store } from "./store";
 import type {
   AgentEvent,
+  AiChoice,
+  AiView,
   ApprovalView,
   PhoneStatus,
   ProjectChanges,
@@ -138,6 +140,12 @@ export interface CommandRule {
 export const api = {
   health: () => request<{ ok: true; features?: Features }>("/health"),
   phone: () => request<PhoneStatus>("/phone"),
+  /** Which AIs Crosswise uses, each checked now; `here` is true on the computer that runs it. */
+  ai: () => request<AiView & { here: boolean }>("/ai"),
+  saveAi: (choice: AiChoice) =>
+    request<AiView & { here: boolean }>("/ai", { method: "PUT", body: JSON.stringify(choice) }),
+  /** Crosswise stops and `pnpm start` runs it again; the page waits for it with waitForRestart. */
+  restart: () => request<{ restarting: true }>("/restart", { method: "POST" }),
   startBrief: () => request<TaskView>("/brief", { method: "POST" }),
   getNotes: () => request<NotesView>("/notes"),
   /** Refused with a 409 ApiError when the notes changed after `baseUpdatedAt`. */
@@ -380,4 +388,29 @@ export function connect(store: Store): () => void {
     clearTimeout(timer);
     source?.close();
   };
+}
+
+/**
+ * After a restart: waits for Crosswise to go down and come back, up to `limitMs`. True once it
+ * answers again.
+ */
+export async function waitForRestart(limitMs = 60_000, everyMs = 1000): Promise<boolean> {
+  const up = () =>
+    fetch("/api/health", token() ? { headers: { authorization: `Bearer ${token()}` } } : {})
+      .then((r) => r.ok)
+      .catch(() => false);
+  const pause = () => new Promise((resolve) => setTimeout(resolve, everyMs));
+  const until = Date.now() + limitMs;
+  // It answers for a moment while it finishes its work, so first wait for it to stop.
+  let down = false;
+  const downBy = Date.now() + Math.min(15_000, limitMs);
+  while (!down && Date.now() < downBy) {
+    down = !(await up());
+    if (!down) await pause();
+  }
+  while (Date.now() < until) {
+    if (await up()) return true;
+    await pause();
+  }
+  return false;
 }
