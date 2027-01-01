@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { ClaudeCodeProvider } from "./claude-code.js";
 import { ProviderIncompleteError, ProviderRefusalError } from "./errors.js";
+import { MCP_CALL } from "./testing.js";
 
 const dir = mkdtempSync(join(tmpdir(), "crosswise-cli-"));
 afterAll(() => rmSync(dir, { recursive: true }));
@@ -20,7 +21,10 @@ const input = require("node:fs").readFileSync(0, "utf8");
 const reply = (fields) => console.log(JSON.stringify({ is_error: false, stop_reason: "end_turn",
   usage: { input_tokens: 2, cache_creation_input_tokens: 3, cache_read_input_tokens: 5, output_tokens: 7 },
   ...fields }));
-${body}`,
+${MCP_CALL}
+(async () => {
+${body}
+})();`,
   );
   chmodSync(command, 0o755);
   return new ClaudeCodeProvider({ command });
@@ -82,11 +86,68 @@ describe("ClaudeCodeProvider", () => {
     await expect(run).rejects.toThrow("Cancelled");
   });
 
-  it("answers a step without tools and refuses one with them", async () => {
+  it("answers a step without tools, and needs callTool for one with them", async () => {
     const provider = cli('reply({ result: "Hello" });');
     const { turn } = await provider.step({ ...request, tools: [] });
     expect(turn).toMatchObject({ role: "assistant", text: "Hello", toolCalls: [] });
     const tools = [{ name: "t", description: "", inputSchema: {} }];
-    await expect(provider.step({ ...request, tools })).rejects.toThrow("can't use Crosswise tools");
+    await expect(provider.step({ ...request, tools })).rejects.toThrow("needs callTool");
+  });
+
+  it("gives the CLI Crosswise's tools only, and runs its calls through callTool", async () => {
+    const provider = cli(`
+const config = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.crosswise;
+const token = config.headers.Authorization.replace("\${CROSSWISE_MCP_TOKEN}", process.env.CROSSWISE_MCP_TOKEN);
+const out = await mcpCall(config.url, token.slice(7), "send", { to: "a" });
+const leaked = args.join(" ").includes(process.env.CROSSWISE_MCP_TOKEN);
+reply({ result: JSON.stringify({ args, out, leaked, timeout: process.env.MCP_TOOL_TIMEOUT }) });`);
+    const callTool = vi.fn(async () => ({ callId: "c", content: "sent", isError: false }));
+    const tools = [{ name: "send", description: "Sends", inputSchema: {} }];
+    const { turn } = await provider.step({ ...request, tools, callTool });
+    const { args, out, leaked, timeout } = JSON.parse(turn.text);
+    expect(leaked).toBe(false);
+    expect(out).toBe("ok: sent");
+    expect(callTool).toHaveBeenCalledWith(
+      { name: "send", input: { to: "a" } },
+      expect.any(AbortSignal),
+    );
+    expect(turn.toolCalls).toEqual([]);
+    expect(args[args.indexOf("--tools") + 1]).toBe("");
+    expect(args[args.indexOf("--setting-sources") + 1]).toBe("");
+    expect(args).not.toContain("--safe-mode");
+    expect(args).toContain("--strict-mcp-config");
+    expect(args[args.indexOf("--allowedTools") + 1]).toBe("mcp__crosswise__send");
+    // The token reaches the CLI only through its environment.
+    expect(args.join(" ")).toContain(["Bearer $", "{CROSSWISE_MCP_TOKEN}"].join(""));
+    expect(timeout).toBe("3600000");
+  });
+
+  it("says a CLI that ran too long timed out", async () => {
+    class Slow extends ClaudeCodeProvider {
+      override complete() {
+        return this.run({
+          args: [],
+          messages: request.messages,
+          signal: undefined,
+          timeoutMs: 100,
+          parse: () => ({ text: "", usage: { inputTokens: 0, outputTokens: 0 } }),
+        });
+      }
+    }
+    const command = join(dir, `claude-${count++}`);
+    writeFileSync(command, `#!${process.execPath}\nsetTimeout(() => {}, 5000);`);
+    chmodSync(command, 0o755);
+    await expect(new Slow({ command }).complete()).rejects.toThrow("ran too long and was stopped");
+  });
+
+  it("closes the bridge when the CLI is done", async () => {
+    let url = "";
+    const provider = cli(`
+const config = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.crosswise;
+reply({ result: config.url });`);
+    const tools = [{ name: "send", description: "Sends", inputSchema: {} }];
+    const callTool = async () => ({ callId: "c", content: "", isError: false });
+    ({ text: url } = (await provider.step({ ...request, tools, callTool })).turn);
+    await expect(fetch(url, { method: "POST" })).rejects.toThrow();
   });
 });

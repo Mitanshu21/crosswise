@@ -248,7 +248,7 @@ export class TaskService {
       }
       // The run may have ended while the rule was saved; the rule stays, and the person hears so.
       if (this.#approvals.get(approvalId) !== pending) {
-        throw new Error("Saved as allowed from now on, but this task had already stopped");
+        throw new Error("Saved as allowed from now on, but this request had already ended");
       }
     }
     this.#approvals.delete(approvalId);
@@ -483,8 +483,18 @@ export class TaskService {
     signal?.throwIfAborted();
     if (!isRunning(view.status)) throw new Error("Task is no longer running");
     this.#update(state, { status: "needs_you" });
+    let onAbort: (() => void) | undefined;
     try {
       return await new Promise<boolean>((resolve) => {
+        // A call can be given up while the task goes on, as when a CLI agent stops waiting for
+        // it, so its prompt goes then rather than when the task ends.
+        onAbort = () => {
+          if (!this.#approvals.has(approvalId)) return;
+          this.#approvals.delete(approvalId);
+          this.#notifyApprovals();
+          resolve(false);
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
         this.#approvals.set(approvalId, {
           view: {
             id: approvalId,
@@ -501,6 +511,7 @@ export class TaskService {
         this.#notifyApprovals();
       });
     } finally {
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
       if (state.view.status === "needs_you") this.#update(state, { status: "working" });
     }
   }

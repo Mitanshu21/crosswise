@@ -9,6 +9,14 @@ import type {
   TurnMessage,
   Vendor,
 } from "@crosswise/core";
+import { openToolBridge, type ToolBridge } from "./bridge.js";
+
+/** Where the bridge's token reaches the CLI, so it never shows in the command line. */
+export const BRIDGE_TOKEN_ENV = "CROSSWISE_MCP_TOKEN";
+/** The MCP server name the CLI sees, so its tools show up as `mcp__crosswise__<name>`. */
+export const BRIDGE_NAME = "crosswise";
+/** How long a run with tools may take, approvals included. */
+export const TOOL_RUN_TIMEOUT_MS = 3_600_000;
 
 /** All a CLI gets from the environment: no API keys, so it uses its own sign-in. */
 const PASSED_ENV = [
@@ -36,30 +44,45 @@ interface CliRun<T> {
   messages: CompletionRequest["messages"];
   env?: Record<string, string>;
   signal: AbortSignal | undefined;
+  timeoutMs?: number;
   /** Reads the output; throws when it isn't a reply. */
   parse: (stdout: string) => T;
 }
 
+/** What a CLI adds to its command line to use the bridge's tools. */
+export interface BridgeOptions {
+  bridge: ToolBridge;
+  toolNames: readonly string[];
+}
+
 /**
  * A model behind a vendor's CLI signed in on this machine, for personal local use. Each call is
- * one process, and Crosswise tools aren't supported.
+ * one process. Crosswise tools reach it through a bridge: the CLI calls them in its own loop,
+ * and each call goes through Crosswise's checks and approvals as usual.
  */
 export abstract class CliProvider implements ToolCallingProvider {
   abstract readonly vendor: Vendor;
-  abstract complete(request: CompletionRequest): Promise<Completion>;
+  /** With `tools`, the CLI can call Crosswise's tools and nothing else. */
+  abstract complete(request: CompletionRequest, tools?: BridgeOptions): Promise<Completion>;
 
   constructor(
     readonly model: string,
     private readonly command: string,
   ) {}
 
-  async step({ tools, messages, ...request }: StepRequest): Promise<StepResponse> {
-    if (tools.length > 0) throw new Error(`${this.command} can't use Crosswise tools`);
-    const { text, usage } = await this.complete({ ...request, messages: messages.map(toChat) });
-    return { turn: { role: "assistant", text, toolCalls: [], raw: undefined }, usage };
+  async step({ tools, messages, callTool, ...request }: StepRequest): Promise<StepResponse> {
+    const chat = { ...request, messages: messages.map(toChat) };
+    if (tools.length === 0) return turn(await this.complete(chat));
+    if (!callTool) throw new Error(`${this.command} needs callTool to use Crosswise tools`);
+    const bridge = await openToolBridge(tools, callTool);
+    try {
+      return turn(await this.complete(chat, { bridge, toolNames: tools.map((t) => t.name) }));
+    } finally {
+      await bridge.close();
+    }
   }
 
-  protected run<T>({ args, messages, env, signal, parse }: CliRun<T>): Promise<T> {
+  protected run<T>({ args, messages, env, signal, parse, timeoutMs }: CliRun<T>): Promise<T> {
     const passed: NodeJS.ProcessEnv = { ...env };
     for (const name of PASSED_ENV) if (process.env[name]) passed[name] = process.env[name];
     return new Promise((resolve, reject) => {
@@ -67,9 +90,21 @@ export abstract class CliProvider implements ToolCallingProvider {
         this.command,
         args,
         // Away from any project, so nothing in the working folder reaches the model.
-        { cwd: tmpdir(), env: passed, maxBuffer: 16 * 1024 * 1024, timeout: 600_000, signal },
+        {
+          cwd: tmpdir(),
+          env: passed,
+          maxBuffer: 16 * 1024 * 1024,
+          timeout: timeoutMs ?? 600_000,
+          signal,
+        },
         (error, stdout, stderr) => {
           if (signal?.aborted) return reject(signal.reason);
+          if (error?.killed) {
+            const minutes = Math.round((timeoutMs ?? 600_000) / 60_000);
+            return reject(
+              new Error(`${this.command} ran too long and was stopped after ${minutes} minutes`),
+            );
+          }
           try {
             // A failed call exits non-zero but still prints its reply.
             resolve(parse(stdout));
@@ -86,6 +121,11 @@ export abstract class CliProvider implements ToolCallingProvider {
       child.stdin?.end(toPrompt(messages));
     });
   }
+}
+
+/** The CLI ran any tools itself, so its answer is a final turn. */
+function turn({ text, usage }: Completion): StepResponse {
+  return { turn: { role: "assistant", text, toolCalls: [], raw: undefined }, usage };
 }
 
 function toChat(message: TurnMessage) {

@@ -1,4 +1,4 @@
-import { EventBus, type Tool } from "@crosswise/core";
+import { EventBus, type Tool, type ToolCallingProvider } from "@crosswise/core";
 import { ScriptedToolProvider } from "@crosswise/core/testing";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -203,6 +203,45 @@ describe("TaskService", () => {
     expect(tasks.cancel(task.id)).toBe(false);
     const approvalId = "gone";
     expect(await tasks.answer(approvalId, true)).toBe(false);
+  });
+
+  it("takes down the prompt of a call its agent gave up on, and carries on", async () => {
+    const giveUp = new AbortController();
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const cli: ToolCallingProvider = {
+      vendor: "anthropic",
+      model: "cli",
+      complete: async () => ({ text: "", usage: { inputTokens: 0, outputTokens: 0 } }),
+      async step(request) {
+        const answer = await request
+          .callTool?.({ name: "send", input: {} }, giveUp.signal)
+          .catch((e: Error) => e.message);
+        // The agent goes on working after giving up on the call.
+        await released;
+        return {
+          turn: { role: "assistant", text: String(answer), toolCalls: [], raw: undefined },
+          usage: { inputTokens: 1, outputTokens: 1 },
+        };
+      },
+    };
+    const tasks = new TaskService({
+      bus: new EventBus(),
+      providers: { anthropic: cli, openai: new ScriptedToolProvider("openai", [], [pass, pass]) },
+      tools: [send],
+    });
+    const task = tasks.create("Tell Sam", "anthropic");
+    await until(() => tasks.approvals().length === 1);
+    const approvalId = tasks.approvals()[0]?.id ?? "";
+    giveUp.abort(new Error("Timed out"));
+    await until(() => tasks.approvals().length === 0);
+    expect(tasks.get(task.id)?.status).toBe("working");
+    expect(await tasks.answer(approvalId, true)).toBe(false);
+    release();
+    await tasks.idle();
+    expect(tasks.get(task.id)).toMatchObject({ status: "done" });
   });
 
   it("still asks the person when the review of an action fails, and says so", async () => {
