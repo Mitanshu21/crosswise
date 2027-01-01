@@ -79,6 +79,16 @@ last 512,000 characters of each command's output and the 50 most recent finished
 terminal opens with the last 256,000 characters. After a dropped connection it picks up where it
 left off, and on a slow link it skips older output to stay current, marking the gap.
 
+**Preview** shows a dev server an agent started, such as `npm run dev`, live in the app, at full
+width or a phone's. Crosswise notices the local address the command prints, like
+`http://localhost:5173/`, and shows that server through its own port, `CROSSWISE_PREVIEW_PORT`
+(the app's port plus one). That makes the preview another origin, so its pages can't read your
+token or call the Crosswise API. It forwards only to ports a running command printed, passes
+WebSockets for live reload, and, with `CROSSWISE_TOKEN` set, lets in only a browser the app sent
+there. It exists only with `CROSSWISE_PROJECTS`, speaks plain HTTP, and needs its port free and
+reachable wherever the app is opened. Every dev server shares its origin, so service workers are
+off there.
+
 Commands only work while Crosswise listens on localhost, need `CROSSWISE_TOKEN`
 when `CROSSWISE_ALLOWED_HOSTS` is set.
 
@@ -106,6 +116,7 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | `CROSSWISE_TIMEZONE`                | the server's                      | Time zone for the brief, such as `Asia/Kolkata`                                                                                                                       |
 | `CROSSWISE_PROJECTS`                | none                              | Absolute folders, comma-separated, that agents may run commands in; each command waits for your approval                                                              |
 | `CROSSWISE_RULES_FILE`              | `~/.crosswise/command-rules.json` | Where the commands you allowed for good are kept                                                                                                                      |
+| `CROSSWISE_PREVIEW_PORT`            | app port + 1                      | With `CROSSWISE_PROJECTS`, where the dev server preview listens, on the same host as the app                                                                          |
 
 ## Layout
 

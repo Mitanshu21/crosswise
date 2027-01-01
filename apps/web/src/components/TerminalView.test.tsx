@@ -31,6 +31,7 @@ const proc = (id: string, over: Partial<ProcessView> = {}): ProcessView => ({
   exitCode: 0,
   signal: null,
   startedAt: 1,
+  ports: [],
   ...over,
 });
 

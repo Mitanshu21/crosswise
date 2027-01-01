@@ -74,7 +74,18 @@ const extension = (name: string) => {
  * Serves the built web app from memory. Files are read once at start, so no request can reach
  * the file system, and a path that isn't one of them can't name anything outside `root`.
  */
-export function createStaticSite(root: string): StaticSite | undefined {
+/** The policy with `frames` allowed in frames, such as the dev server preview's own origin. */
+export function contentSecurityPolicy(frames: readonly string[] = []): string {
+  return frames.length
+    ? `${CONTENT_SECURITY_POLICY}; frame-src ${frames.join(" ")}`
+    : CONTENT_SECURITY_POLICY;
+}
+
+export function createStaticSite(
+  root: string,
+  { frames = [] }: { frames?: readonly string[] } = {},
+): StaticSite | undefined {
+  const policy = contentSecurityPolicy(frames);
   let files: string[];
   try {
     if (!statSync(root).isDirectory()) return undefined;
@@ -127,13 +138,13 @@ export function createStaticSite(root: string): StaticSite | undefined {
       const last = pathname.slice(pathname.lastIndexOf("/") + 1);
       if (!asset && !pathname.startsWith("/assets/") && extension(last) === "") asset = index;
       if (!asset) return false;
-      send(req, res, asset);
+      send(req, res, asset, policy);
       return true;
     },
   };
 }
 
-function send(req: IncomingMessage, res: ServerResponse, asset: Asset): void {
+function send(req: IncomingMessage, res: ServerResponse, asset: Asset, policy: string): void {
   const accepts = parseAcceptEncoding(req.headers["accept-encoding"]);
   const br = asset.br && (accepts.get("br") ?? 0) > 0 ? asset.br : undefined;
   const gz = asset.gzip && (accepts.get("gzip") ?? 0) > 0 ? asset.gzip : undefined;
@@ -155,7 +166,7 @@ function send(req: IncomingMessage, res: ServerResponse, asset: Asset): void {
     "referrer-policy": "no-referrer",
   };
   if (asset.type.startsWith("text/html")) {
-    headers["content-security-policy"] = CONTENT_SECURITY_POLICY;
+    headers["content-security-policy"] = policy;
   }
   if (asset.compressible) headers.vary = "accept-encoding";
 

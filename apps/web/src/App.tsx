@@ -5,6 +5,7 @@ import { Composer } from "./components/Composer";
 import { LiveAgents } from "./components/LiveAgents";
 import { LiveView } from "./components/LiveView";
 import { NotesPanel } from "./components/NotesPanel";
+import { PreviewView } from "./components/PreviewView";
 import { TaskDetail } from "./components/TaskDetail";
 import { TaskList } from "./components/TaskList";
 import { TerminalView } from "./components/TerminalView";
@@ -20,7 +21,7 @@ export function App() {
   const waiting = useStore((s) => s.approvals.length);
   const dispatch = useDispatch();
   const [selected, setSelected] = useState<string>();
-  const [view, setView] = useState<"task" | "live" | "terminal" | "notes">("task");
+  const [view, setView] = useState<"task" | "live" | "terminal" | "preview" | "notes">("task");
   const [notesOpened, setNotesOpened] = useState(false);
   const [features, setFeatures] = useState<Features>();
   const [briefing, setBriefing] = useState(false);
@@ -67,7 +68,7 @@ export function App() {
     setSelected(id);
     setView("task");
   };
-  const viewButton = (target: "live" | "terminal" | "notes", label: string) => (
+  const viewButton = (target: "live" | "terminal" | "preview" | "notes", label: string) => (
     <button
       type="button"
       aria-pressed={view === target}
@@ -84,6 +85,7 @@ export function App() {
     <>
       {viewButton("live", "Live view")}
       {features?.projects && viewButton("terminal", "Terminal")}
+      {features?.preview && viewButton("preview", "Preview")}
       {viewButton("notes", "Notes")}
     </>
   );
@@ -167,7 +169,7 @@ export function App() {
           </p>
         )}
         <div
-          className={`min-h-0 flex-1 overflow-y-auto px-4 md:px-10 ${(view === "live" || view === "terminal") && !forbidden && !authRequired ? "py-4" : "py-8"}`}
+          className={`min-h-0 flex-1 overflow-y-auto px-4 md:px-10 ${(view === "live" || view === "terminal" || view === "preview") && !forbidden && !authRequired ? "py-4" : "py-8"}`}
         >
           {forbidden ? (
             <p role="alert" className="mx-auto mt-24 max-w-md text-center text-sm">
@@ -180,6 +182,8 @@ export function App() {
             <LiveView onOpenTask={openTask} />
           ) : view === "terminal" ? (
             <TerminalView onOpenTask={openTask} />
+          ) : view === "preview" && features?.preview ? (
+            <PreviewView previewPort={features.preview.port} reserved={features.preview.reserved} />
           ) : view === "notes" ? null : task ? (
             <TaskDetail key={task.id} task={task} />
           ) : (

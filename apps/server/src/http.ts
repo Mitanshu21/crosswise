@@ -8,6 +8,8 @@ import {
   type ProcessManager,
 } from "@crosswise/shell";
 import { MAX_NOTES, type Notes, NotesConflictError } from "./notes.js";
+import { LOOPBACK, trustedSource } from "./origin.js";
+import type { Preview } from "./preview.js";
 import type { StaticSite } from "./static.js";
 import type { TaskChange, TaskService, TaskView } from "./tasks.js";
 
@@ -36,6 +38,8 @@ export interface HttpOptions {
   rules?: CommandRules;
   /** Commands agents started, listed, streamed and stopped at /api/processes. */
   processes?: ProcessManager;
+  /** The dev server preview, picked at /api/preview. */
+  preview?: Preview;
   /** How often new output is sent to a terminal; chunks in between are joined. */
   outputBatchMs?: number;
   /** Most output held for a terminal that can't keep up; older output past this is skipped. */
@@ -49,9 +53,9 @@ export interface Features {
   brief: { at: string; timeZone: string } | null;
   /** The folders commands run in, when commands are on. */
   projects?: readonly string[];
+  /** Where the dev server preview listens, and Crosswise's own ports it never shows. */
+  preview?: { port: number; reserved: number[] };
 }
-
-const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"];
 
 const MAX_BODY_BYTES = 64 * 1024;
 const VENDORS: ReadonlySet<string> = new Set(["anthropic", "openai"]);
@@ -186,6 +190,23 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
           if (error instanceof RangeError) throw new HttpError(413, error.message);
           throw error;
         }
+      }
+    }
+
+    if (resource === "preview" && options.preview && !id) {
+      const { preview } = options;
+      if (method === "GET") return json(res, 200, { port: preview.target() ?? null });
+      if (method === "POST") {
+        const { port } = await readJson(req);
+        if (!Number.isInteger(port)) throw new HttpError(400, "port must be a whole number");
+        try {
+          preview.select(port as number);
+        } catch (error) {
+          throw new HttpError(400, error instanceof Error ? error.message : String(error));
+        }
+        // A fresh pass each time, for the frame and for opening it in its own tab.
+        const ticket = preview.ticket();
+        return json(res, 200, { port, ...(ticket ? { ticket } : {}) });
       }
     }
 
@@ -405,31 +426,6 @@ function listProcesses(manager: ProcessManager): ProcessInfo[] {
         Number(b.status === "running") - Number(a.status === "running") ||
         b.startedAt - a.startedAt,
     );
-}
-
-/**
- * The Host must be one of ours, and a browser's Origin must be this very address, port
- * included. A page on another site, or on another port of this machine, can't call the API,
- * even with a request that needs no preflight.
- */
-function trustedSource(req: IncomingMessage, hostnames: ReadonlySet<string>): boolean {
-  const host = (req.headers.host ?? "").toLowerCase();
-  let hostname = "";
-  try {
-    hostname = new URL(`http://${host}`).hostname;
-  } catch {
-    return false;
-  }
-  if (!hostnames.has(hostname)) return false;
-  const origin = req.headers.origin;
-  if (origin === undefined) return true;
-  try {
-    // Read the Host with the Origin's scheme, so default ports compare equal (x:443 and https://x).
-    const from = new URL(origin);
-    return from.host.toLowerCase() === new URL(`${from.protocol}//${host}`).host;
-  } catch {
-    return false;
-  }
 }
 
 /** A bearer header, or `?token=` only on the event stream, since EventSource cannot set headers. */

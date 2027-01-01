@@ -41,6 +41,8 @@ export interface Features {
   brief: { at: string; timeZone: string } | null;
   /** The folders commands run in, when commands are on. */
   projects?: string[];
+  /** Where the dev server preview listens, and Crosswise's own ports it never shows. */
+  preview?: { port: number; reserved: number[] };
 }
 
 /** A command an agent started, as the server lists it. */
@@ -54,6 +56,8 @@ export interface ProcessView {
   signal: string | null;
   startedAt: number;
   endedAt?: number;
+  /** Local web addresses it printed while running, by port. */
+  ports: number[];
 }
 
 export interface CommandRule {
@@ -83,6 +87,12 @@ export const api = {
     }),
   stopProcess: (id: string) =>
     request<ProcessView>(`/processes/${encodeURIComponent(id)}/stop`, { method: "POST" }),
+  /** Shows the dev server on `port`; the ticket, when given, lets this browser in. */
+  previewPort: (port: number) =>
+    request<{ port: number; ticket?: string }>("/preview", {
+      method: "POST",
+      body: JSON.stringify({ port }),
+    }),
   commandRules: () => request<CommandRule[]>("/command-rules"),
   removeCommandRule: (id: string) =>
     request<{ ok: true }>(`/command-rules/${encodeURIComponent(id)}`, { method: "DELETE" }),

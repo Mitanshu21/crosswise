@@ -1,16 +1,11 @@
 import type { Tool, ToolContext } from "@crosswise/core";
 import { z } from "zod";
-import type { ProcessInfo, ProcessManager } from "./processes.js";
+import { type ProcessInfo, type ProcessManager, stripAnsi } from "./processes.js";
 
 /** Most output handed back to the model per call, so a noisy build can't fill its context. */
 const MAX_OUTPUT = 12_000;
 /** How long start_process watches a new process before answering, to catch a port or a crash. */
 const START_WATCH_MS = 2000;
-
-// Colour and cursor codes mean nothing to a model.
-// biome-ignore lint/suspicious/noControlCharactersInRegex: matching terminal escape codes
-const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
-export const stripAnsi = (text: string) => text.replace(ANSI, "");
 
 const command = z.string().trim().min(1).max(4000).describe("The shell command, run with /bin/sh");
 const cwd = z
@@ -126,7 +121,10 @@ export function shellTools(manager: ProcessManager): Tool[] {
         const started = manager.start(command, folder, taskId);
         const info = await manager.wait(started.id, START_WATCH_MS, signal);
         const state = info.status === "running" ? "is running" : ended(info);
-        return `Process ${started.id} ${state}, in ${folder}.\n${tail(manager, started.id)}`;
+        const ports = info.ports.length
+          ? ` It serves on port ${info.ports.join(", ")}, which the person can see in Preview.`
+          : "";
+        return `Process ${started.id} ${state}, in ${folder}.${ports}\n${tail(manager, started.id)}`;
       },
     ),
     define(
