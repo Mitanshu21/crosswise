@@ -226,6 +226,18 @@ than one name, comma-separated. `tailscale serve reset` turns off everything Ser
 request with `X-Forwarded-Host` or `X-Forwarded-Proto` as one through Serve, so put no other proxy
 in front of it then.
 
+### Install it as an app
+
+Opened at the `https://` link, Crosswise can be installed on your phone's home screen, where it
+opens full screen like any other app. On Android, in Chrome's menu choose **Add to Home screen**
+or **Install app**. On an iPhone, in Safari tap **Share**, then **Add to Home Screen**. The
+installed app keeps the token you entered, so you enter it only once.
+
+Without a connection it still opens, with the last page it loaded, and says it's reconnecting.
+It keeps only the page and the app's own files. Tasks, approvals, your token and everything else
+under `/api` always come from your computer and are never stored on the phone. The fallback link
+below is `http`, so phones don't offer to install from it.
+
 ### If your phone can't open the link
 
 First, on the computer:
