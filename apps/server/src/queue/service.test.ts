@@ -1,11 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CodeRequest, CodeResult, CodingAgent, Vendor } from "@crosswise/core";
+import { EventBus } from "@crosswise/core";
 import { ScriptedProvider } from "@crosswise/core/testing";
 import { CommandRules, fileRuleStore, ProcessManager } from "@crosswise/shell";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { uncommitted } from "./git.js";
 import { QueueService, type QueueServiceOptions } from "./service.js";
 import { fileQueueStore } from "./store.js";
 import type { QueueItem, QueueStatus } from "./types.js";
@@ -178,6 +189,35 @@ describe("QueueService", () => {
     await expect(service.merge(id)).rejects.toThrow("Only a ready task");
   });
 
+  it("says the editor waits while the other model reviews", async () => {
+    const bus = new EventBus();
+    const seen: string[] = [];
+    bus.subscribe(({ event: e }) => {
+      if (e.type === "agent.state") seen.push(`${e.agentId.split(":")[1]}: ${e.label}`);
+    });
+    const agent = new FakeAgent("anthropic", writes("hello.txt", "hello\n"));
+    const { service, project: folder } = await setup({ anthropic: agent }, [pass], { bus });
+    service.setSettings(folder, { test: "true" });
+    const { id } = service.add(folder, "Add hello.txt");
+    await until(service, id, ["ready"]);
+    const tests = seen.indexOf("doer: Running tests");
+    expect(seen[tests + 1]).toBe("doer: Waiting for the review");
+    expect(seen[tests + 2]).toMatch(/^reviewer: /);
+  });
+
+  it("reads the status without taking the lock the person's own git needs", async () => {
+    const index = join(project, ".git", "index");
+    // A touched file makes a plain `git status` rewrite the index, under its lock.
+    const touch = () =>
+      utimesSync(join(project, "README.md"), new Date(), new Date(Date.now() - 5e6));
+    touch();
+    const before = statSync(index).ino;
+    expect(await uncommitted(project)).toEqual([]);
+    expect(statSync(index).ino).toBe(before);
+    sh(project, "status");
+    expect(statSync(index).ino).not.toBe(before);
+  });
+
   it("parks a task that changed nothing, without a review", async () => {
     const agent = new FakeAgent("anthropic", () => "Nothing to do: it already says hello.");
     const { service, reviewers, project: folder } = await setup({ anthropic: agent });
@@ -247,7 +287,7 @@ describe("QueueService", () => {
     writeFileSync(join(folder, "draft.md"), "work in progress\n");
     const { id } = service.add(folder, "Add c.txt");
     const blocked = await until(service, id, ["blocked"]);
-    expect(blocked.note).toContain("1 uncommitted files");
+    expect(blocked.note).toContain("1 uncommitted file. Commit or stash it, and");
     expect(agent.requests).toHaveLength(0);
     sh(folder, "add", ".");
     sh(folder, "commit", "-q", "-m", "Draft");

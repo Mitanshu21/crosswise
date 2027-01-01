@@ -35,7 +35,8 @@ want to run, and check the result in the terminal and preview.
 
 You need Node 22.19 or newer, pnpm 10 and git. Crosswise needs both Claude and GPT, one for each
 side of every check, so sign in to each first: either the CLI, `claude` (Claude Code, run it once
-to sign in) and `codex` (after `codex login`), or an API key.
+to sign in) and `codex` (after `codex login`), or an API key. On a Mac, the Codex inside the
+ChatGPT app is found too.
 
 ```sh
 git clone https://github.com/Mitanshu21/crosswise.git

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProcessView } from "../api";
 import { StoreContext } from "../hooks";
 import { createStore } from "../store";
+import type { QueueView } from "../types";
 import { TerminalView } from "./TerminalView";
 
 const shown: string[] = [];
@@ -65,6 +66,20 @@ describe("TerminalView", () => {
     fireEvent.click(screen.getByRole("button", { name: /cmd p2/ }));
     expect((await screen.findByTestId("xterm")).textContent).toBe("p2");
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("names the queued task that ran a command instead of its folder's id", async () => {
+    const opened = vi.fn();
+    const store = show([proc("p1", { cwd: "/work/trees/2c07cd85", taskId: "q1" })], opened);
+    act(() =>
+      store.dispatch({
+        type: "queue",
+        queue: { items: [{ id: "q1", ask: "Add subtract\nwith a test" }] } as unknown as QueueView,
+      }),
+    );
+    expect(screen.getByText("Done · Add subtract")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add subtract" }));
+    expect(opened).toHaveBeenCalledWith("q1");
   });
 
   it("stops a running command and shows an error when that fails", async () => {

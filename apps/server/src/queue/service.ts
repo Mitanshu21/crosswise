@@ -602,7 +602,7 @@ export class QueueService {
       this.#set(
         item,
         "blocked",
-        `${basename(item.project)} has ${dirty.length} uncommitted files. Commit or stash them, and the task starts by itself.`,
+        `${basename(item.project)} has ${dirty.length} uncommitted ${dirty.length === 1 ? "file. Commit or stash it" : "files. Commit or stash them"}, and the task starts by itself.`,
       );
       return false;
     }
@@ -703,6 +703,7 @@ export class QueueService {
       return "stop";
     }
     this.#set(item, "reviewing");
+    this.#emit(item, { type: "agent.state", state: "thinking", label: "Waiting for the review" });
     const diff = await diffText(folder, base.sha, item.head as string, MAX_DIFF);
     const { verdict, usage } = await reviewChange({
       doerVendor: item.doer,

@@ -102,6 +102,19 @@ try {
 } catch (error) {
   fail(`Could not set up the model providers: ${error instanceof Error ? error.message : error}`);
 }
+for (const [provider, name] of [
+  [providers.anthropic, "claude"],
+  [providers.openai, "codex"],
+] as const) {
+  if (
+    (provider instanceof ClaudeCodeProvider || provider instanceof CodexProvider) &&
+    !provider.program
+  ) {
+    console.warn(
+      `[crosswise] ${name} isn't on the PATH, so every task will fail until it is: install it and sign in, or start Crosswise with its folder on the PATH`,
+    );
+  }
+}
 
 let store: PgTaskStore | undefined;
 if (env.CROSSWISE_DATABASE_URL) {
@@ -332,7 +345,8 @@ if (
 const frames = processes
   ? [
       ...allowedHostnames
-        .filter((name) => !tailnetHosts.includes(name))
+        // Browsers take no IPv6 address in a content security policy, and warn about one.
+        .filter((name) => !tailnetHosts.includes(name) && !name.startsWith("["))
         .map((name) => `http://${name}:${previewPort}`),
       ...tailnetHosts.map((name) => `https://${name}:${tailnetPreviewPort}`),
     ]

@@ -116,7 +116,14 @@ export function Composer({
                 className="sr-only"
               />
               {option !== "auto" && <VendorDot vendor={option} />}
-              {option === "auto" ? "Auto" : `${vendorName[option]} does it`}
+              {option === "auto" ? (
+                "Auto"
+              ) : (
+                <span>
+                  {vendorName[option]}
+                  <span className="hidden sm:inline"> does it</span>
+                </span>
+              )}
             </label>
           ))}
         </fieldset>

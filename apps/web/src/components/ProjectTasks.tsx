@@ -8,6 +8,7 @@ import {
   queueLabel,
   QUEUE_RUNNING as RUNNING,
 } from "../workspace";
+import { Markdown } from "./Markdown";
 import { Button, Chip, VendorDot, vendorName } from "./ui";
 
 const STEPS: Array<{ status: QueueStatus; label: string }> = [
@@ -649,7 +650,9 @@ function AttemptSummary({ attempt }: { attempt: QueueItem["attempts"][number] })
         )}
       </div>
       {attempt.summary && (
-        <p className="whitespace-pre-wrap text-zinc-700 dark:text-zinc-300">{attempt.summary}</p>
+        <div className="text-zinc-700 [overflow-wrap:anywhere] dark:text-zinc-300">
+          <Markdown text={attempt.summary} />
+        </div>
       )}
       {issues.length > 0 && (
         <ul className="list-disc space-y-1 pl-5 text-zinc-700 dark:text-zinc-300">

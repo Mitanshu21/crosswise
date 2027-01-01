@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { delimiter, isAbsolute, join } from "node:path";
 import type {
   CodeRequest,
   CodeResult,
@@ -36,10 +38,27 @@ const PASSED_ENV = [
   "NODE_EXTRA_CA_CERTS",
 ];
 
+function cliEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...extra };
+  for (const name of PASSED_ENV) if (process.env[name]) env[name] = process.env[name];
+  return env;
+}
+
+function isProgram(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 export interface CliProviderOptions {
   model?: string;
   /** The CLI to run; defaults to the vendor's own command on the PATH. */
   command?: string;
+  /** Full paths to try when the command isn't on the PATH. */
+  alsoAt?: readonly string[];
 }
 
 interface CliRun<T> {
@@ -79,7 +98,18 @@ export abstract class CliProvider implements ToolCallingProvider, CodingAgent {
   constructor(
     readonly model: string,
     private readonly command: string,
+    private readonly alsoAt: readonly string[] = [],
   ) {}
+
+  /**
+   * The program to run, or undefined when it isn't on this machine. Looked up for each run, so
+   * installing it needs no restart.
+   */
+  get program(): string | undefined {
+    if (isAbsolute(this.command)) return isProgram(this.command) ? this.command : undefined;
+    const folders = (process.env.PATH ?? "").split(delimiter).filter(isAbsolute);
+    return [...folders.map((folder) => join(folder, this.command)), ...this.alsoAt].find(isProgram);
+  }
 
   async step({ tools, messages, callTool, ...request }: StepRequest): Promise<StepResponse> {
     const chat = { ...request, messages: messages.map(toChat) };
@@ -108,17 +138,30 @@ export abstract class CliProvider implements ToolCallingProvider, CodingAgent {
     }
   }
 
+  /** True when `command` lists `option` in its help, as CLI versions differ in what they accept. */
+  protected supports(command: string, option: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      const child = execFile(
+        this.program ?? this.command,
+        [command, "--help"],
+        { cwd: tmpdir(), env: cliEnv(), timeout: 10_000 },
+        // A CLI that can't even print its help says why when it's run for real.
+        (error, stdout) => resolve(!error && stdout.split(/[\s,=]+/).includes(option)),
+      );
+      child.stdin?.on("error", () => {});
+      child.stdin?.end();
+    });
+  }
+
   protected run<T>({ args, messages, env, signal, parse, timeoutMs, cwd }: CliRun<T>): Promise<T> {
-    const passed: NodeJS.ProcessEnv = { ...env };
-    for (const name of PASSED_ENV) if (process.env[name]) passed[name] = process.env[name];
     return new Promise((resolve, reject) => {
       const child = execFile(
-        this.command,
+        this.program ?? this.command,
         args,
         // Away from any project unless given one, so nothing else there reaches the model.
         {
           cwd: cwd ?? tmpdir(),
-          env: passed,
+          env: cliEnv(env),
           // A long coding run reports every tool result it saw.
           maxBuffer: 64 * 1024 * 1024,
           timeout: timeoutMs ?? 600_000,
@@ -137,7 +180,11 @@ export abstract class CliProvider implements ToolCallingProvider, CodingAgent {
             resolve(parse(stdout));
           } catch {
             // Not error.message: that repeats the whole command, notes included.
-            const code = error?.code === "ENOENT" ? "command not found" : error?.code;
+            // A folder that is gone gives the same error as a command that is.
+            const missing = error?.code === "ENOENT" && (!cwd || existsSync(cwd));
+            const code = missing
+              ? `command not found. Install ${this.command} and sign in, or start Crosswise with its folder on the PATH`
+              : error?.code;
             const why = stderr.trim().slice(0, 500) || code || "unreadable reply";
             reject(new Error(`${this.command} failed: ${why}`));
           }

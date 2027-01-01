@@ -62,8 +62,11 @@ export function ChatsPage({
           <TaskList selected={id} onSelect={(next) => navigate({ page: "chats", id: next })} />
         </nav>
       </div>
-      <div className={`flex min-w-0 flex-col ${id ? "" : "hidden md:flex"}`}>
-        <div className="flex-1 px-4 py-6 md:px-10">
+      {/* On a phone the list has the page, with the box to start a chat kept in reach below it. */}
+      <div
+        className={`flex min-w-0 flex-col ${id ? "" : "sticky bottom-0 self-end md:static md:self-auto"}`}
+      >
+        <div className={`flex-1 px-4 py-6 md:px-10 ${id ? "" : "hidden md:block"}`}>
           {id && (
             <button
               type="button"
