@@ -1,11 +1,19 @@
 import { useState } from "react";
 import { api } from "../api";
 import { useStore } from "../hooks";
-import { folderName, navigate } from "../routes";
+import { folderName, navigate, openChat } from "../routes";
 import type { TaskView, Verdict } from "../types";
 import { ApprovalCard } from "./ApprovalCard";
 import { Markdown } from "./Markdown";
-import { Button, SameAiBadge, StatusBadge, taskTitle, VendorDot, vendorName } from "./ui";
+import {
+  Button,
+  NoReviewBadge,
+  SameAiBadge,
+  StatusBadge,
+  taskTitle,
+  VendorDot,
+  vendorName,
+} from "./ui";
 
 export function TaskDetail({ task }: { task: TaskView }) {
   const approvals = useStore((s) => s.approvals).filter((a) => a.taskId === task.id);
@@ -23,19 +31,25 @@ export function TaskDetail({ task }: { task: TaskView }) {
           <span className="flex items-center gap-1.5">
             <VendorDot vendor={task.doer} /> {vendorName[task.doer]} did it
           </span>
-          <span aria-hidden>·</span>
-          <span className="flex items-center gap-1.5">
-            <VendorDot vendor={task.reviewer} /> {vendorName[task.reviewer]} checked it
-            {sameAi && " in a fresh session"}
-          </span>
-          {sameAi && <SameAiBadge />}
+          {task.noReview ? (
+            <NoReviewBadge />
+          ) : (
+            <>
+              <span aria-hidden>·</span>
+              <span className="flex items-center gap-1.5">
+                <VendorDot vendor={task.reviewer} /> {vendorName[task.reviewer]} checked it
+                {sameAi && " in a fresh session"}
+              </span>
+              {sameAi && <SameAiBadge />}
+            </>
+          )}
           {task.project && (
             <>
               <span aria-hidden>·</span>
               <button
                 type="button"
                 onClick={() =>
-                  task.project && navigate({ page: "project", folder: task.project, tab: "chat" })
+                  task.project && navigate({ page: "project", folder: task.project, tab: "tasks" })
                 }
                 className="underline-offset-2 hover:underline"
               >
@@ -128,8 +142,13 @@ function Stopped({ task }: { task: TaskView }) {
     setBusy(true);
     setError(undefined);
     try {
-      const chat = await api.createTask(task.ask, task.doer, task.project);
-      navigate({ page: "chats", id: chat.id });
+      const chat = await api.createTask(
+        task.ask,
+        task.doer,
+        task.project,
+        task.noReview ? "none" : undefined,
+      );
+      openChat(chat);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't start the chat");
       setBusy(false);

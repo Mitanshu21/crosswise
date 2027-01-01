@@ -1,19 +1,17 @@
 import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, type Features, type ProcessView, previewOrigin } from "../api";
 import { GitRefreshContext, useStore } from "../hooks";
-import { navigate, type ProjectTab } from "../routes";
+import { navigate, openChat, type ProjectTab } from "../routes";
 import { isActive } from "../store";
 import type { ProjectChanges as Changes, ProjectInfo, Vendor } from "../types";
 import { plural, within } from "../workspace";
-import { Composer } from "./Composer";
 import { PreviewView } from "./PreviewView";
 import { ProjectSettings, ProjectTasks, QueueControls } from "./ProjectTasks";
 import { TerminalView } from "./TerminalView";
-import { Button, Chip, relativeTime, StatusBadge, taskTitle, VendorDot, vendorName } from "./ui";
+import { Button, Chip, VendorDot, vendorName } from "./ui";
 
 const TAB_LABEL: Record<ProjectTab, string> = {
   tasks: "Tasks",
-  chat: "Chat",
   changes: "Changes",
   terminal: "Terminal",
   preview: "Preview",
@@ -24,22 +22,28 @@ export function ProjectPage({
   project,
   tab,
   task,
+  answer,
   features,
 }: {
   project: ProjectInfo;
   tab: ProjectTab;
   task: string | undefined;
+  /** A chat about the project, opened in place. */
+  answer?: string | undefined;
   features: Features | undefined;
 }) {
   const { folder } = project;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const queueOn = Boolean(features?.queue);
-  const tabs = (["tasks", "chat", "changes", "terminal", "preview"] as const).filter(
-    (t) => (t !== "tasks" || queueOn) && (t !== "preview" || features?.preview),
+  // Tasks is always there: without Claude Code or Codex it still answers questions, and says
+  // how to turn coding tasks on.
+  const tabs = (["tasks", "changes", "terminal", "preview"] as const).filter(
+    (t) => t !== "preview" || features?.preview,
   );
   const current = tabs.includes(tab) ? tab : (tabs[0] ?? "changes");
   const go = (next: ProjectTab, id?: string) =>
     navigate({ page: "project", folder, tab: next, ...(id ? { task: id } : {}) });
+  const tasks = useStore((s) => s.tasks);
   const queueIds = useStore((s) => s.queue?.items);
   // Queue tasks run in folders of their own, so their commands count by task as well as folder.
   const show = useCallback(
@@ -92,9 +96,17 @@ export function ProjectPage({
               ))}
             </nav>
             {current === "tasks" ? (
-              <ProjectTasks project={folder} taskId={task} onOpen={(id) => go("tasks", id)} />
-            ) : current === "chat" ? (
-              <ProjectChats folder={folder} models={features?.models} />
+              <ProjectTasks
+                project={folder}
+                taskId={task}
+                answerId={answer}
+                models={features?.models ?? ["anthropic", "openai"]}
+                queueOn={queueOn}
+                onOpen={(id) => go("tasks", id)}
+                onAnswer={(id) =>
+                  navigate({ page: "project", folder, tab: "tasks", ...(id ? { answer: id } : {}) })
+                }
+              />
             ) : current === "changes" ? (
               <ProjectChanges folder={folder} />
             ) : current === "terminal" ? (
@@ -104,7 +116,7 @@ export function ProjectPage({
                   onOpenTask={(id) =>
                     queueIds?.some((i) => i.id === id)
                       ? go("tasks", id)
-                      : navigate({ page: "chats", id })
+                      : openChat(tasks.find((t) => t.id === id) ?? { id })
                   }
                 />
               </div>
@@ -358,44 +370,6 @@ function ProjectChanges({ folder }: { folder: string }) {
             ))}
           </ul>
         </section>
-      )}
-    </div>
-  );
-}
-
-/** Chats about this project, which can read its code, and the box to start one. */
-function ProjectChats({ folder, models }: { folder: string; models?: Vendor[] | undefined }) {
-  const tasks = useStore((s) => s.tasks);
-  const chats = useMemo(() => tasks.filter((t) => t.project === folder), [tasks, folder]);
-  return (
-    <div className="space-y-6">
-      <Composer
-        project={folder}
-        {...(models ? { models } : {})}
-        onCreated={(task) => navigate({ page: "chats", id: task.id })}
-      />
-      {chats.length === 0 ? (
-        <p className="py-6 text-center text-sm text-zinc-500 dark:text-zinc-400">
-          Ask about this project and both models can read its code to answer.
-        </p>
-      ) : (
-        <ul className="divide-y divide-zinc-200 overflow-hidden rounded-xl border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
-          {chats.map((task) => (
-            <li key={task.id}>
-              <button
-                type="button"
-                onClick={() => navigate({ page: "chats", id: task.id })}
-                className="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-zinc-50 dark:hover:bg-zinc-900"
-              >
-                <span className="min-w-0 flex-1 truncate text-sm">{taskTitle(task)}</span>
-                <StatusBadge status={task.status} />
-                <span className="hidden w-20 shrink-0 text-right text-xs text-zinc-500 sm:block dark:text-zinc-400">
-                  {relativeTime(task.updatedAt)}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
       )}
     </div>
   );

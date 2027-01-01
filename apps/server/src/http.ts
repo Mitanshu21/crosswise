@@ -216,10 +216,17 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
           if (!found) throw new HttpError(400, "That isn't one of your projects");
           project = found.folder;
         }
+        const review = reviewChoice(body.review);
+        if (review === "other" && tasks.models().length < 2) {
+          throw new HttpError(400, "Only one AI is set up here, so no other AI can review");
+        }
         return json(
           res,
           201,
-          tasks.create(ask, body.doer as Vendor | undefined, project ? { project } : {}),
+          tasks.create(ask, body.doer as Vendor | undefined, {
+            ...(project ? { project } : {}),
+            ...(review ? { review } : {}),
+          }),
         );
       }
       if (method === "GET" && id && !action) {
@@ -512,6 +519,13 @@ function listProcesses(manager: ProcessManager): ProcessInfo[] {
     );
 }
 
+/** Who reviews a new chat or task: the other AI, the same one afresh, or none; left out, the default. */
+function reviewChoice(value: unknown): "other" | "same" | "none" | undefined {
+  if (value === undefined) return undefined;
+  if (value === "other" || value === "same" || value === "none") return value;
+  throw new HttpError(400, "review must be other, same or none");
+}
+
 /** A bearer header, or `?token=` only on the event stream, since EventSource cannot set headers. */
 function authorized(req: IncomingMessage, url: URL | undefined, token: string): boolean {
   const header = req.headers.authorization;
@@ -588,6 +602,7 @@ async function queueRoute(
         text(body, "project"),
         text(body, "ask"),
         body.doer as Vendor | undefined,
+        reviewChoice(body.review),
       );
       return json(res, 201, item);
     }

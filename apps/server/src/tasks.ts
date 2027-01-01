@@ -37,7 +37,12 @@ export interface TaskView {
   origin?: "brief";
   /** The project folder the chat is about, whose code it can read. */
   project?: string;
+  /** Set when the person chose no review: the answer wasn't checked by an AI. */
+  noReview?: true;
 }
+
+/** Who checks the work: the other AI, the same AI in a fresh session, or nobody. */
+export type ReviewChoice = "other" | "same" | "none";
 
 export interface ApprovalView {
   id: string;
@@ -218,16 +223,26 @@ export class TaskService {
     return (["anthropic", "openai"] as const).filter((vendor) => this.#options.providers[vendor]);
   }
 
-  create(ask: string, doer?: Vendor, extra: { origin?: "brief"; project?: string } = {}): TaskView {
+  create(
+    ask: string,
+    doer?: Vendor,
+    extra: { origin?: "brief"; project?: string; review?: ReviewChoice } = {},
+  ): TaskView {
     const text = ask.trim();
     if (!text) throw new Error("The ask is empty");
     const { providers, sameAiFor } = this.#options;
     if (doer && !providers[doer]) throw new Error(`${VENDOR_NAME[doer]} isn't set up here`);
     const vendor = doer ?? this.#takeNextDoer();
     const other = vendor === "anthropic" ? "openai" : "anthropic";
-    // The other AI checks the work, unless there is none or the project is set to the same one.
+    if (extra.review === "other" && !providers[other]) {
+      throw new Error(`${VENDOR_NAME[other]} isn't set up here, so it can't review`);
+    }
+    // The other AI checks the work, unless the person chose, there is none, or the project is
+    // set to the same one. With no review, an action that changes something is still checked.
     const same =
-      !providers[other] || (extra.project ? (sameAiFor?.(extra.project) ?? false) : false);
+      extra.review === "same" ||
+      !providers[other] ||
+      (extra.review === undefined && extra.project ? (sameAiFor?.(extra.project) ?? false) : false);
     const at = this.#options.now();
     const view: TaskView = {
       id: this.#options.newId(),
@@ -241,6 +256,7 @@ export class TaskService {
       updatedAt: at,
       ...(extra.origin ? { origin: extra.origin } : {}),
       ...(extra.project ? { project: extra.project } : {}),
+      ...(extra.review === "none" ? { noReview: true as const } : {}),
     };
     const controller = new AbortController();
     const state: TaskState = { view, controller, done: Promise.resolve() };
@@ -442,6 +458,10 @@ export class TaskService {
         approve: (request) => this.#approve(state, request, budget, reviewer, notes),
       });
       addUsage(view.usage, run.usage);
+      if (view.noReview) {
+        this.#update(state, { status: "done", result: run.text });
+        return;
+      }
       const outcome = await crossCheck({
         doer,
         reviewer,

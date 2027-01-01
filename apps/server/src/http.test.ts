@@ -312,6 +312,9 @@ describe("HTTP API", () => {
     const { base } = await start();
     expect((await post(`${base}/tasks`, { ask: " " })).status).toBe(400);
     expect((await post(`${base}/tasks`, { ask: "x", doer: "gemini" })).status).toBe(400);
+    expect((await post(`${base}/tasks`, { ask: "x", review: "maybe" })).status).toBe(400);
+    const quick = await post(`${base}/tasks`, { ask: "x", review: "none" });
+    expect(await quick.json()).toMatchObject({ noReview: true });
     expect((await post(`${base}/tasks`, [1])).status).toBe(400);
     const notJson = await fetch(`${base}/tasks`, { method: "POST", body: "ask=x" });
     expect(notJson.status).toBe(415);

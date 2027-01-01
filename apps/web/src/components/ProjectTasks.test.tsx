@@ -78,7 +78,14 @@ function setup(
   const opened: Array<string | undefined> = [];
   const view = render(
     <StoreContext.Provider value={store}>
-      <ProjectTasks project="/code/app" taskId={taskId} onOpen={(id) => opened.push(id)} />
+      <ProjectTasks
+        project="/code/app"
+        taskId={taskId}
+        models={["anthropic", "openai"]}
+        queueOn
+        onOpen={(id) => opened.push(id)}
+        onAnswer={() => {}}
+      />
     </StoreContext.Provider>,
   );
   return { calls, store, opened, view };
@@ -138,7 +145,7 @@ describe("ProjectTasks", () => {
       }),
     );
     const regions = screen.getAllByRole("region").map((r) => r.getAttribute("aria-label"));
-    expect(regions).toEqual(["Needs you", "Working", "Up next"]);
+    expect(regions).toEqual(["Needs you", "Working", "Up next", "Answers"]);
     const needs = screen.getByRole("region", { name: "Needs you" });
     expect(within(needs).getByText("Add CI")).toBeTruthy();
     expect(within(needs).getByText("Ready to merge")).toBeTruthy();
@@ -198,18 +205,31 @@ describe("ProjectTasks", () => {
     expect(screen.getByText("That task isn't in the list any more.")).toBeTruthy();
   });
 
-  it("adds a task, with Ctrl+Enter too, and picks who edits", async () => {
+  it("adds a task, with Ctrl+Enter too, and picks who does it and who reviews", async () => {
+    localStorage.clear();
     const { calls } = setup(queue(), () => item({}));
-    const box = screen.getByLabelText("A coding task for app");
+    const box = screen.getByLabelText("Ask about app, or describe a change");
     fireEvent.change(box, { target: { value: "Add a toggle" } });
-    fireEvent.change(screen.getByLabelText("Who edits"), { target: { value: "openai" } });
+    // A change, so it's a task; the words decide until Ask or Do is pressed.
+    expect(screen.getByRole("button", { name: "Do" }).getAttribute("aria-pressed")).toBe("true");
+    const picker = screen.getByLabelText("Who does it and who reviews") as HTMLSelectElement;
+    expect([...picker.options].map((o) => o.text)).toEqual([
+      "Claude does it, GPT reviews",
+      "Claude does it and reviews it",
+      "Claude does it, no review",
+      "GPT does it, Claude reviews",
+      "GPT does it and reviews it",
+      "GPT does it, no review",
+    ]);
+    fireEvent.change(picker, { target: { value: "openai:other" } });
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Add to queue" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add task" }));
     });
     expect(calls.find((c) => c.url === "/api/queue" && c.method === "POST")?.body).toEqual({
       project: "/code/app",
       ask: "Add a toggle",
       doer: "openai",
+      review: "other",
     });
     expect((box as HTMLTextAreaElement).value).toBe("");
     fireEvent.change(box, { target: { value: "Another" } });
@@ -219,9 +239,47 @@ describe("ProjectTasks", () => {
     expect(calls.filter((c) => c.url === "/api/queue" && c.method === "POST")).toHaveLength(2);
   });
 
+  it("remembers the pick per project, and no review sends none", async () => {
+    localStorage.clear();
+    const first = setup(queue(), () => item({}));
+    fireEvent.change(screen.getByLabelText("Ask about app, or describe a change"), {
+      target: { value: "Fix the typo" },
+    });
+    fireEvent.change(screen.getByLabelText("Who does it and who reviews"), {
+      target: { value: "anthropic:none" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Add task" }));
+    });
+    expect(first.calls.find((c) => c.url === "/api/queue")?.body).toMatchObject({
+      doer: "anthropic",
+      review: "none",
+    });
+    first.view.unmount();
+    setup(queue(), () => item({}));
+    fireEvent.change(screen.getByLabelText("Ask about app, or describe a change"), {
+      target: { value: "Fix another typo" },
+    });
+    expect((screen.getByLabelText("Who does it and who reviews") as HTMLSelectElement).value).toBe(
+      "anthropic:none",
+    );
+    localStorage.clear();
+  });
+
+  it("starts on the project's own review setting", () => {
+    localStorage.clear();
+    setup(queue({ settings: { "/code/app": { review: "same" } } }));
+    fireEvent.change(screen.getByLabelText("Ask about app, or describe a change"), {
+      target: { value: "Rename it" },
+    });
+    expect((screen.getByLabelText("Who does it and who reviews") as HTMLSelectElement).value).toBe(
+      "anthropic:same",
+    );
+  });
+
   it("adds a task on Enter, but not on Shift+Enter or while a word is being composed", async () => {
     const { calls } = setup(queue(), () => item({}));
-    const box = screen.getByLabelText("A coding task for app");
+    const box = screen.getByLabelText("Ask about app, or describe a change");
     const posts = () => calls.filter((c) => c.url === "/api/queue" && c.method === "POST").length;
     fireEvent.change(box, { target: { value: "Add a toggle" } });
     for (const key of [
@@ -244,14 +302,14 @@ describe("ProjectTasks", () => {
   it("on a touch screen, keeps Enter for a new line and sends with the button", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)" }));
     const { calls } = setup(queue(), () => item({}));
-    const box = screen.getByLabelText("A coding task for app");
+    const box = screen.getByLabelText("Ask about app, or describe a change");
     fireEvent.change(box, { target: { value: "Add a toggle" } });
     const enter = fireEvent.keyDown(box, { key: "Enter" });
     expect(enter).toBe(true); // not prevented, so the keyboard adds its line
     expect(calls.some((c) => c.url === "/api/queue")).toBe(false);
-    expect(screen.queryByText(/Enter to add/)).toBeNull();
+    expect(screen.queryByText(/Enter sends/)).toBeNull();
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Add to queue" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add task" }));
     });
     expect(calls.filter((c) => c.url === "/api/queue")).toHaveLength(1);
   });
@@ -294,7 +352,8 @@ describe("ProjectTasks", () => {
     expect(opened.calls.some((c) => c.url === "/api/queue/q1/retry")).toBe(true);
   });
 
-  it("turns a question into a chat, and still queues it if asked", async () => {
+  it("answers a question in the project, and still makes it a task if asked", async () => {
+    localStorage.clear();
     location.hash = "#/";
     const { calls } = setup(queue(), (url) =>
       url === "/api/tasks"
@@ -314,29 +373,174 @@ describe("ProjectTasks", () => {
           )
         : item({}),
     );
-    const box = screen.getByLabelText("A coding task for app");
+    const box = screen.getByLabelText("Ask about app, or describe a change");
     fireEvent.change(box, { target: { value: "what tech stack we're using" } });
-    expect(screen.getByText(/This reads like a question/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Ask in Chat" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Ask" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText(/Answered here from the code/)).toBeTruthy();
     await act(async () => {
       fireEvent.keyDown(box, { key: "Enter" });
     });
     expect(calls.find((c) => c.url === "/api/tasks")?.body).toEqual({
       ask: "what tech stack we're using",
+      doer: "anthropic",
       project: "/code/app",
+      review: "other",
     });
     expect(calls.some((c) => c.url === "/api/queue")).toBe(false);
-    expect(location.hash).toBe("#/chats/c7");
+    // The answer opens in the project, never on the Chats page.
+    expect(location.hash).toBe("#/p/%2Fcode%2Fapp/tasks/a/c7");
 
     fireEvent.change(box, { target: { value: "which files handle login?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Do" }));
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Add to queue" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add task" }));
     });
     expect(calls.find((c) => c.url === "/api/queue")?.body).toMatchObject({
       ask: "which files handle login?",
     });
     fireEvent.change(box, { target: { value: "Add a dark mode toggle" } });
-    expect(screen.queryByText(/This reads like a question/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Do" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("lists the project's answers beside its tasks, and makes one a task", async () => {
+    const chat = (id: string, ask: string, project = "/code/app") => ({
+      id,
+      ask,
+      status: "done" as const,
+      doer: "anthropic" as const,
+      reviewer: "openai" as const,
+      result: `Reply to ${ask}`,
+      verdicts: [],
+      usage: { inputTokens: 0, outputTokens: 0 },
+      createdAt: 0,
+      updatedAt: 0,
+      project,
+    });
+    stubFetch(() => item({}));
+    const store = createStore();
+    store.dispatch({ type: "queue", queue: queue() });
+    store.dispatch({
+      type: "snapshot",
+      tasks: [chat("a", "Where is login?"), chat("b", "Elsewhere", "/code/other")],
+      approvals: [],
+      queue: queue(),
+      projects: [project],
+    });
+    const answered: Array<string | undefined> = [];
+    const view = render(
+      <StoreContext.Provider value={store}>
+        <ProjectTasks
+          project="/code/app"
+          models={["anthropic", "openai"]}
+          queueOn
+          onOpen={() => {}}
+          onAnswer={(id) => answered.push(id)}
+        />
+      </StoreContext.Provider>,
+    );
+    const answers = screen.getByRole("region", { name: "Answers" });
+    expect(within(answers).queryByText("Elsewhere")).toBeNull();
+    fireEvent.click(within(answers).getByText("Where is login?"));
+    expect(answered).toEqual(["a"]);
+    view.rerender(
+      <StoreContext.Provider value={store}>
+        <ProjectTasks
+          project="/code/app"
+          answerId="a"
+          models={["anthropic", "openai"]}
+          queueOn
+          onOpen={() => {}}
+          onAnswer={(id) => answered.push(id)}
+        />
+      </StoreContext.Provider>,
+    );
+    expect(screen.getByText("Reply to Where is login?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Make this a task" }));
+    expect(answered).toEqual(["a", undefined]);
+    view.rerender(
+      <StoreContext.Provider value={store}>
+        <ProjectTasks
+          project="/code/app"
+          models={["anthropic", "openai"]}
+          queueOn
+          onOpen={() => {}}
+          onAnswer={(id) => answered.push(id)}
+        />
+      </StoreContext.Provider>,
+    );
+    // The box now holds it, as a task to do.
+    const box = screen.getByLabelText("Ask about app, or describe a change") as HTMLTextAreaElement;
+    expect(box.value).toBe("Where is login?");
+    expect(screen.getByRole("button", { name: "Do" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("with coding tasks off, still asks, and says how to turn tasks on", () => {
+    stubFetch(() => ({ ok: true }));
+    const store = createStore();
+    render(
+      <StoreContext.Provider value={store}>
+        <ProjectTasks
+          project="/code/app"
+          models={["anthropic", "openai"]}
+          queueOn={false}
+          onOpen={() => {}}
+          onAnswer={() => {}}
+        />
+      </StoreContext.Provider>,
+    );
+    expect(screen.getByText(/Coding tasks are off/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Do" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Ask about app, or describe a change"), {
+      target: { value: "Add a toggle" },
+    });
+    expect(screen.getByRole("button", { name: "Ask" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+  });
+
+  it("says plainly when a task wasn't reviewed, as chosen", () => {
+    const pass = { tests: { ok: true, output: "" }, refused: [], declined: [] };
+    setup(
+      queue({
+        items: [
+          item({ id: "t", ask: "With tests", status: "ready", noReview: true, attempts: [pass] }),
+          item({ id: "u", ask: "No tests", status: "ready", noReview: true, attempts: [] }),
+          item({ id: "v", ask: "Later", noReview: true }),
+        ],
+      }),
+    );
+    expect(screen.getByText("Tests passed; not reviewed, as you chose")).toBeTruthy();
+    expect(screen.getByText("Not checked: no tests set, and you chose no review")).toBeTruthy();
+    expect(screen.queryByText(/GPT's review passed/)).toBeNull();
+  });
+
+  it("shows Not reviewed on an opened task that skipped review", () => {
+    setup(queue({ items: [item({ status: "ready", noReview: true })] }), undefined, "q1");
+    expect(screen.getByText("Not reviewed")).toBeTruthy();
+  });
+
+  it("files a question that went to the queue under Done, as Answered, and shows the answer", async () => {
+    const question = item({
+      id: "o1",
+      ask: "what tech stack this app uses",
+      status: "parked",
+      stop: "no-changes",
+      note: "The agent made no changes. Its summary says why.",
+      attempts: [{ summary: "React 19 with Vite, and a Node server.", refused: [], declined: [] }],
+    });
+    const list = setup(queue({ items: [question] }));
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+    const done = screen.getByRole("region", { name: "Done" });
+    expect(within(done).getByText("Answered")).toBeTruthy();
+    list.view.unmount();
+
+    const opened = setup(queue({ items: [question] }), undefined, "o1");
+    expect(screen.getByText("React 19 with Vite, and a Node server.")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start over" })).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    });
+    expect(opened.calls.some((c) => c.url === "/api/queue/o1" && c.method === "DELETE")).toBe(true);
   });
 
   it("merges from the row, and shows what went wrong", async () => {
@@ -582,7 +786,7 @@ describe("ProjectPage", () => {
     expect(within(files).getByText("New")).toBeTruthy();
     const commits = screen.getByRole("region", { name: "Not pushed" });
     expect(within(commits).getByText("Add paging")).toBeTruthy();
-    // No queue on this server, so no Tasks tab.
-    expect(screen.queryByRole("button", { name: "Tasks" })).toBeNull();
+    // Tasks stays even with no queue here: asking about the code still works there.
+    expect(screen.getByRole("button", { name: "Tasks" })).toBeTruthy();
   });
 });

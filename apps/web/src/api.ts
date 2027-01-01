@@ -10,6 +10,7 @@ import type {
   QueueGit,
   QueueItem,
   QueueView,
+  ReviewChoice,
   TaskChange,
   TaskView,
   Vendor,
@@ -142,8 +143,11 @@ export const api = {
   /** Refused with a 409 ApiError when the notes changed after `baseUpdatedAt`. */
   saveNotes: (text: string, baseUpdatedAt: number) =>
     request<NotesView>("/notes", { method: "PUT", body: JSON.stringify({ text, baseUpdatedAt }) }),
-  createTask: (ask: string, doer?: Vendor, project?: string) =>
-    request<TaskView>("/tasks", { method: "POST", body: JSON.stringify({ ask, doer, project }) }),
+  createTask: (ask: string, doer?: Vendor, project?: string, review?: ReviewChoice) =>
+    request<TaskView>("/tasks", {
+      method: "POST",
+      body: JSON.stringify({ ask, doer, project, review }),
+    }),
   cancelTask: (id: string) =>
     request<{ ok: true }>(`/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   /** With `remember`, a yes also allows the same command in the same folder from now on. */
@@ -181,10 +185,10 @@ export const api = {
       request<{ ok: true }>("/projects/push", { method: "POST", body: JSON.stringify({ folder }) }),
   },
   queue: {
-    add: (project: string, ask: string, doer?: Vendor) =>
+    add: (project: string, ask: string, doer?: Vendor, review?: ReviewChoice) =>
       request<QueueItem>("/queue", {
         method: "POST",
-        body: JSON.stringify({ project, ask, doer }),
+        body: JSON.stringify({ project, ask, doer, review }),
       }),
     /** Cancel, try again, merge, or move a waiting task up or down. */
     act: (id: string, action: "cancel" | "retry" | "merge" | "up" | "down" | "from-last-commit") =>

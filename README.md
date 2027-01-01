@@ -21,7 +21,8 @@ reach it all from your phone over Tailscale.
 - **Phone access over Tailscale.** Reach Crosswise from your phone on your own tailnet only,
   never the public internet.
 - **A workspace for your projects.** Home shows what needs you across every project; each project
-  has its tasks, changes, terminal and preview.
+  has one box to ask about it or give it a change, with its tasks, answers, changes, terminal and
+  preview.
 - **Live view.** A 3D view of the agents that are running and what each is doing.
 - **Notes and a morning brief.** Tell it how you like things done, and get a daily brief from GitHub.
 
@@ -92,7 +93,7 @@ CROSSWISE_PROJECTS=/path/to/project pnpm start
 
 ## Using it
 
-**Tasks.** Type what you want done and press Enter; Shift+Enter starts a new line. On a phone,
+**Chats.** Type what you want done and press Enter; Shift+Enter starts a new line. On a phone,
 Enter adds a line and the button sends. The doer works on it, the reviewer checks it, and the board
 shows both. Every model call counts against your token budget for the task. A chat that ends
 without an answer says why and has **Ask again**.
@@ -118,15 +119,35 @@ everything else always asks. You can see and remove these under **Settings**.
 then your projects and recent chats. Each project's page shows its branch, files not committed and
 commits not pushed, with **Push**, and these tabs:
 
-- **Tasks:** its coding queue as a plain list: needs you, working, up next, done. Open a task to
-  see its progress, checks and changes.
-- **Chat:** chats about the project. Both models can read its code, list its files and search
-  it, held to its folder; files that usually hold secrets, such as `.env` files and private keys,
-  are never read or searched. You can also pick a project in the ask box on **Home**.
+- **Tasks:** one box, then the project's coding tasks as a plain list (needs you, working, up next,
+  done) with its **Answers** beside them on a wide screen and below them on a phone. Open a task
+  to see its progress, checks and changes.
 - **Changes:** the files not committed and the commits `origin` doesn't have.
 - **Terminal:** every command run in it, with live output, and a way to stop one. It shows output
   only: nothing typed there reaches the command.
 - **Preview:** below.
+
+**The project box.** Ask about the project or describe a change in the one box at the top of
+**Tasks**. A question is answered right there, in the project: the answer opens in place, with
+**← Back** to the list. A change becomes a task in the queue. The box guesses which from your
+words, and **Ask** or **Do** beside it overrides the guess. **Make this a task** on any answer puts
+it back in the box as a change to make. Both models can read the project's code, list its files
+and search it, held to its folder; files that usually hold secrets, such as `.env` files and
+private keys, are never read or searched. You can also pick a project in the ask box on **Home**.
+
+**Who does it, and who reviews.** The picker beside the box sets both, for that one task or
+answer:
+
+| Choice                        | What it costs                     | What it catches                                                                                                 |
+| ----------------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Claude does it, GPT reviews   | A review's tokens on the other AI | The most: a second AI doesn't share the first one's blind spots                                                 |
+| Claude does it and reviews it | The same tokens, on one AI        | Less: the same AI in a fresh session, told to look for what's wrong. Marked **Same-AI review**                  |
+| Claude does it, no review     | No review tokens                  | Only the project's tests. Marked **Not reviewed**; with no test command set, nothing checks it before you merge |
+
+The same three are there with GPT doing the work, when it's set up here. No review is for small,
+easy changes where the tests are enough. In an answer, an action that would change something is
+still reviewed and still waits for your approval, whichever you pick. The picker starts on the project's **Who
+reviews changes** setting, then remembers your last pick for that project on this device.
 
 **Preview.** Shows a dev server an agent started, such as `npm run dev`, live in the app, at full
 width or a phone's. Crosswise notices the local address the command prints, like
@@ -169,15 +190,18 @@ For each task:
 Add and follow tasks on the project's **Tasks** tab. Each row shows where the task is and one line
 about it; a task that is Waiting or Stopped says why, such as "Review failed twice" or "Codex
 isn't installed here", with the fix one press away, and a ready task can
-be merged from the row. A task that reads like a question, such as "what tech stack are we
-using?", is offered as a chat about the project instead, since a queued task is for changes; **Add
-to queue** still queues it. A task that made no changes offers the same. Open a task to see its stages, how many files it
+be merged from the row. Every row in **Needs you** has **Remove**, which takes it off the list;
+one with work in it asks once more first, since removing deletes its folder and branch. A task
+that made no changes offers **Ask instead**, which asks it as a question in the project and
+removes the task. A question that went to the queue anyway, as with an older version, shows
+as **Answered** under Done, with its reply as the answer, and doesn't wait on you. Open a task to
+see its stages, how many files it
 changed with lines added and removed, the test result, the review and the diff. A project with no
 commits yet waits for its first one. Pause and resume the queue beside the project page on a wide
 screen, or in **Settings**.
 
 **Who reviews changes** is in each project's settings too: the other AI, as it should be, or the
-same AI in a fresh session, as above. Chats about that project follow the same choice.
+same AI in a fresh session, as above. It sets where the picker starts for that project.
 
 Set each project's test command, and a setup command such as `pnpm install` for a fresh folder,
 in **Project settings**. Both run without asking, in every task folder, so set only commands you

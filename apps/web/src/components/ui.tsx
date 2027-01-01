@@ -95,6 +95,15 @@ export function Chip({
   );
 }
 
+/** Marks work nobody reviewed, as the person chose, so it's never taken for checked work. */
+export function NoReviewBadge() {
+  return (
+    <span title="You chose no review: no AI checked this. A task's tests still ran.">
+      <Chip tone="amber">Not reviewed</Chip>
+    </span>
+  );
+}
+
 /** Marks work the same AI reviewed, so it's never taken for a check by the other one. */
 export function SameAiBadge() {
   return (

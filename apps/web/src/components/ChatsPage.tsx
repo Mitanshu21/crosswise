@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api, type Features } from "../api";
 import { useStore } from "../hooks";
-import { navigate } from "../routes";
+import { navigate, openChat } from "../routes";
 import type { TaskView } from "../types";
 import { Composer } from "./Composer";
 import { TaskDetail } from "./TaskDetail";
@@ -59,7 +59,10 @@ export function ChatsPage({
           </p>
         )}
         <nav aria-label="Tasks">
-          <TaskList selected={id} onSelect={(next) => navigate({ page: "chats", id: next })} />
+          <TaskList
+            selected={id}
+            onSelect={(next) => openChat(tasks.find((t) => t.id === next) ?? { id: next })}
+          />
         </nav>
       </div>
       {/* On a phone the list has the page, with the box to start a chat kept in reach below it. */}

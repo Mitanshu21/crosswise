@@ -177,7 +177,10 @@ export class QueueService {
         items: saved.items.filter((item) => this.#projects.has(item.project)),
       });
       this.#away = saved.items.filter((item) => !this.#projects.has(item.project));
-      for (const item of this.#state.items) this.#requeue(item);
+      for (const item of this.#state.items) {
+        this.#requeue(item);
+        stopFromNote(item);
+      }
     }
     this.#timer = setInterval(() => void this.#recheck(), this.#options.recheckMs ?? 30_000);
     this.#timer.unref();
@@ -243,7 +246,8 @@ export class QueueService {
     return item && structuredClone(item);
   }
 
-  add(project: string, ask: string, doer?: Vendor): QueueItem {
+  /** `review` is who checks the change; left out, the project's setting decides. */
+  add(project: string, ask: string, doer?: Vendor, review?: "other" | "same" | "none"): QueueItem {
     const text = ask.trim();
     if (!this.#projects.has(project))
       throw new QueueError(400, "That isn't one of the project folders");
@@ -254,8 +258,13 @@ export class QueueService {
     if (doer && !doers.includes(doer)) throw new QueueError(400, `No coding agent for ${doer}`);
     const vendor = doer ?? (doers[this.#nextDoer++ % doers.length] as Vendor);
     const other = vendor === "anthropic" ? "openai" : "anthropic";
+    if (review === "other" && !this.#options.reviewers[other]) {
+      throw new QueueError(400, `No ${other} model is set up to review`);
+    }
     const same =
-      !this.#options.reviewers[other] || this.#state.settings[project]?.review === "same";
+      review === "same" ||
+      !this.#options.reviewers[other] ||
+      (review === undefined && this.#state.settings[project]?.review === "same");
     const at = this.#now();
     const item: QueueItem = {
       id: this.#options.newId?.() ?? randomUUID(),
@@ -269,6 +278,7 @@ export class QueueService {
       usage: { inputTokens: 0, outputTokens: 0 },
       createdAt: at,
       updatedAt: at,
+      ...(review === "none" ? { noReview: true as const } : {}),
     };
     this.#state.items.push(item);
     this.#changed();
@@ -788,6 +798,16 @@ export class QueueService {
       if (limit === "parked") item.attempts.push(attempt);
       return "stop";
     }
+    if (item.noReview) {
+      // The person chose no review: the tests, when there are any, are the only check.
+      item.attempts.push(attempt);
+      if (attempt.tests?.ok ?? true) {
+        this.#set(item, "ready");
+        return "ready";
+      }
+      this.#changed();
+      return "again";
+    }
     this.#set(item, "reviewing");
     this.#emit(item, { type: "agent.state", state: "thinking", label: "Waiting for the review" });
     const diff = await diffText(folder, base.sha, item.head as string, MAX_DIFF);
@@ -996,4 +1016,22 @@ function hash(text: string): string {
   let h = 0;
   for (const char of text) h = (Math.imul(h, 31) + char.charCodeAt(0)) | 0;
   return (h >>> 0).toString(36);
+}
+
+/**
+ * Tasks saved before Crosswise kept why a task stopped have only the note it wrote; this reads
+ * the reason back from it, so the app can say why and offer the right next step.
+ */
+export function stopFromNote(item: QueueItem): void {
+  if (item.status !== "parked" || item.stop) return;
+  const note = item.note ?? "";
+  item.stop = note.startsWith("The agent made no changes")
+    ? "no-changes"
+    : note.startsWith("It still wasn't right")
+      ? "still-wrong"
+      : note.startsWith("The setup command failed")
+        ? "setup"
+        : note.startsWith("It spent its limit")
+          ? "limit"
+          : "error";
 }

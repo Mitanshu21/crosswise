@@ -48,24 +48,71 @@ test.describe("why a task waits, and the fix", () => {
     await expect(needs.getByText("Waiting", { exact: true })).toHaveCount(0);
   });
 
-  test("a task that made no changes offers a chat, which opens with the answer on its way", async ({
+  test("a task that made no changes can be asked instead, and the answer opens in the project", async ({
     page,
   }) => {
     await page.goto("/#/");
     const needs = page.getByRole("region", { name: "Needs you" });
     await expect(needs.getByText("Stopped", { exact: true })).toBeVisible();
-    await expectWhole(needs.getByText("shop · No changes made. To ask about the code, use Chat"));
-    await needs.getByRole("button", { name: "Ask in Chat" }).click();
+    await expectWhole(
+      needs.getByText("shop · No changes made: open it to see why, or ask it as a question"),
+    );
+    await needs.getByRole("button", { name: "Ask instead" }).click();
     await expect
       .poll(() => posted(page, "/api/tasks"))
       .toEqual([
         {
           method: "POST",
           path: "/api/tasks",
-          body: { ask: "what tech stack we're using", project: "/home/mit/shop" },
+          body: { ask: "Tidy the header", doer: "anthropic", project: "/home/mit/shop" },
         },
       ]);
-    await expect(page).toHaveURL(/#\/chats\/c1$/);
+    // Asked now, so the stopped task goes, and the answer opens in the project, not in Chats.
+    await expect
+      .poll(async () =>
+        (await calls(page)).filter((c) => c.method === "DELETE" && c.path === "/api/queue/n1"),
+      )
+      .toHaveLength(1);
+    await expect(page).toHaveURL(new RegExp(`#/p/${shop}/tasks/a/c2$`));
+    await expect(page.getByRole("button", { name: "← Back to shop" })).toBeVisible();
+  });
+
+  test("a question queued by an older version shows as Answered, not as needing him", async ({
+    page,
+  }) => {
+    await page.goto("/#/");
+    const needs = page.getByRole("region", { name: "Needs you" });
+    await expect(needs.getByText("Tidy the header")).toBeVisible();
+    await expect(needs.getByText("what tech stack this app uses")).toHaveCount(0);
+
+    await page.goto(`/#/p/${shop}/tasks`);
+    const done = page.getByRole("region", { name: "Done" });
+    await expect(done.getByText("what tech stack this app uses")).toBeVisible();
+    await expect(done.getByText("Answered", { exact: true })).toBeVisible();
+    await done.getByText("what tech stack this app uses").click();
+    await expect(
+      page.getByText("It's React 19 with Vite on the front, and a Node 22 server."),
+    ).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await page.getByRole("button", { name: "Remove" }).click();
+    await expect
+      .poll(async () =>
+        (await calls(page)).filter((c) => c.method === "DELETE" && c.path === "/api/queue/o1"),
+      )
+      .toHaveLength(1);
+  });
+
+  test("Remove clears a row from Needs you in one press", async ({ page }) => {
+    await page.goto("/#/");
+    const needs = page.getByRole("region", { name: "Needs you" });
+    const row = needs.getByRole("listitem").filter({ hasText: "Tidy the header" });
+    await row.getByRole("button", { name: "Remove" }).click();
+    await expect
+      .poll(async () =>
+        (await calls(page)).filter((c) => c.method === "DELETE" && c.path === "/api/queue/n1"),
+      )
+      .toHaveLength(1);
+    await expect(needs.getByText("Tidy the header")).toHaveCount(0);
   });
 
   test("the task's own view lists the files and both ways on", async ({ page }) => {
@@ -102,7 +149,7 @@ test.describe("typing and keys", () => {
     await expect.poll(async () => (await posted(page, "/api/tasks")).length).toBe(1);
     const [sent] = await posted(page, "/api/tasks");
     expect(String(sent?.body?.ask).trim()).toBe("First line\nsecond line");
-    await expect(page).toHaveURL(/#\/chats\/c1$/);
+    await expect(page).toHaveURL(/#\/chats\/c2$/);
   });
 
   test("Enter that ends a word being composed, as in Japanese or Hindi, doesn't send", async ({
@@ -120,28 +167,82 @@ test.describe("typing and keys", () => {
     await expect.poll(async () => (await posted(page, "/api/tasks")).length).toBe(1);
   });
 
-  test("the task box adds on Enter, and a question goes to a chat", async ({ page }) => {
+  test("the project box adds a task on Enter, and answers a question in the project", async ({
+    page,
+  }) => {
     await page.goto(`/#/p/${shop}/tasks`);
-    const box = page.getByRole("textbox", { name: "A coding task for shop" });
-    // The task list below has its own Ask in Chat, for a task that made no changes.
+    const box = page.getByRole("textbox", { name: "Ask about shop, or describe a change" });
     const form = page.locator("form").filter({ has: box });
     await expectWhole(
       page.getByText("31 uncommitted files, still changing: another app may be editing"),
     );
     await box.fill("Add a dark mode toggle");
-    await expect(page.getByText(/This reads like a question/)).toHaveCount(0);
-    if (isPhone()) await form.getByRole("button", { name: "Add to queue" }).click();
+    await expect(form.getByRole("button", { name: "Do" })).toHaveAttribute("aria-pressed", "true");
+    if (isPhone()) await form.getByRole("button", { name: "Add task" }).click();
     else await box.press("Enter");
-    await expect.poll(async () => (await posted(page, "/api/queue")).length).toBe(1);
+    await expect
+      .poll(() => posted(page, "/api/queue"))
+      .toEqual([
+        {
+          method: "POST",
+          path: "/api/queue",
+          body: {
+            project: "/home/mit/shop",
+            ask: "Add a dark mode toggle",
+            doer: "anthropic",
+            review: "other",
+          },
+        },
+      ]);
     await expect(box).toHaveValue("");
 
     await box.fill("what tech stack we're using");
-    await expect(page.getByText(/This reads like a question/)).toBeVisible();
-    if (isPhone()) await form.getByRole("button", { name: "Ask in Chat" }).click();
+    await expect(form.getByRole("button", { name: "Ask" })).toHaveAttribute("aria-pressed", "true");
+    if (isPhone()) await form.getByRole("button", { name: "Send" }).click();
     else await box.press("Enter");
     await expect.poll(async () => (await posted(page, "/api/tasks")).length).toBe(1);
     expect((await posted(page, "/api/queue")).length).toBe(1);
-    await expect(page).toHaveURL(/#\/chats\/c1$/);
+    // It stays in the project: the answer opens here, with the way back to the task list.
+    await expect(page).toHaveURL(new RegExp(`#/p/${shop}/tasks/a/c2$`));
+    await expect(page.getByText("what tech stack we're using")).toBeVisible();
+    await page.getByRole("button", { name: "← Back to shop" }).click();
+    await expect(page).toHaveURL(new RegExp(`#/p/${shop}/tasks$`));
+  });
+
+  test("the picker sets who does it and who reviews, and no review is labelled", async ({
+    page,
+  }) => {
+    await page.goto(`/#/p/${shop}/tasks`);
+    const box = page.getByRole("textbox", { name: "Ask about shop, or describe a change" });
+    const form = page.locator("form").filter({ has: box });
+    await box.fill("Fix the typo in the footer");
+    const picker = form.getByRole("combobox", { name: "Who does it and who reviews" });
+    await expect(picker).toBeVisible();
+    await picker.selectOption({ label: "Claude does it, no review" });
+    await form.getByRole("button", { name: "Add task" }).click();
+    await expect
+      .poll(async () => (await posted(page, "/api/queue"))[0]?.body)
+      .toMatchObject({ doer: "anthropic", review: "none" });
+    await expect(page.getByText("Claude edits; no review, only the tests")).toBeVisible();
+    // The pick stays for the next task in this project.
+    await page.reload();
+    await box.fill("Another small fix");
+    await expect(picker).toHaveValue("anthropic:none");
+  });
+
+  test("the project's answers sit beside its tasks, and one becomes a task", async ({ page }) => {
+    await page.goto(`/#/p/${shop}/tasks`);
+    const answers = page.getByRole("region", { name: "Answers" });
+    await expect(answers.getByText("Summarize my open PRs")).toHaveCount(0);
+    await answers.getByText("Where is checkout?").click();
+    await expect(page).toHaveURL(new RegExp(`#/p/${shop}/tasks/a/t2$`));
+    await expect(page.getByText("Checkout is in src/checkout.ts.")).toBeVisible();
+    await page.getByRole("button", { name: "Make this a task" }).click();
+    const box = page.getByRole("textbox", { name: "Ask about shop, or describe a change" });
+    await expect(box).toHaveValue("Where is checkout?");
+    await expect(
+      page.locator("form").filter({ has: box }).getByRole("button", { name: "Do" }),
+    ).toHaveAttribute("aria-pressed", "true");
   });
 
   test("Tab reaches the chat box and its Start button", async ({ page }) => {
@@ -174,7 +275,8 @@ test.describe("every screen", () => {
     ["Use on your phone", "/#/phone", "Tailscale is on, as mac.tail1234.ts.net"],
     ["Live agents", "/#/live", "agents"],
     ["Project tasks", `/#/p/${shop}/tasks`, "shop"],
-    ["Project chat", `/#/p/${shop}/chat`, "shop"],
+    ["An old project chat link", `/#/p/${shop}/chat`, "shop"],
+    ["An answer in a project", `/#/p/${shop}/tasks/a/t2`, "Checkout is in src/checkout.ts."],
     ["Project changes", `/#/p/${shop}/changes`, "shop"],
     ["Project terminal", `/#/p/${shop}/terminal`, "shop"],
     ["Project preview", `/#/p/${shop}/preview`, "shop"],

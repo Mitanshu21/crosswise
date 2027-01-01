@@ -10,4 +10,10 @@ export type {
   QueueStatus,
   QueueView,
 } from "@crosswise/server/queue";
-export type { ApprovalView, TaskChange, TaskStatus, TaskView } from "@crosswise/server/tasks";
+export type {
+  ApprovalView,
+  ReviewChoice,
+  TaskChange,
+  TaskStatus,
+  TaskView,
+} from "@crosswise/server/tasks";

@@ -155,6 +155,12 @@ describe("/api/queue", () => {
     });
     expect((await call("POST", "", { project, ask: 3 })).status).toBe(400);
     expect((await call("POST", "", { project, ask: "x", doer: "other" })).status).toBe(400);
+    expect(await call("POST", "", { project, ask: "x", review: "maybe" })).toMatchObject({
+      status: 400,
+      body: { error: "review must be other, same or none" },
+    });
+    const quick = await call("POST", "", { project, ask: "y", review: "none" });
+    expect(quick.body).toMatchObject({ noReview: true });
     expect((await call("POST", "/nope/merge")).status).toBe(404);
     expect((await call("GET", "/pause")).status).toBe(405);
     const { body } = await call("POST", "", { project, ask: "Add d.txt" });

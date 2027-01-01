@@ -5,6 +5,21 @@ import type { ApprovalView, QueueItem, QueueStatus } from "./types";
 export const QUEUE_RUNNING: ReadonlySet<QueueStatus> = new Set(["editing", "testing", "reviewing"]);
 export const QUEUE_NEEDS_YOU: ReadonlySet<QueueStatus> = new Set(["ready", "parked", "blocked"]);
 
+/**
+ * A question that went to the queue and made no changes: the agent's reply is the answer, so it
+ * needs nothing more from the person and doesn't wait in Needs you.
+ */
+export const answered = (item: QueueItem): boolean =>
+  item.status === "parked" && item.stop === "no-changes" && looksLikeQuestion(item.ask);
+
+/** Waits on the person: to merge, to look at a stop, or to clear what it waits on. */
+export const needsYou = (item: QueueItem): boolean =>
+  QUEUE_NEEDS_YOU.has(item.status) && !answered(item);
+
+/** The one word for where a task is; an answered question reads "Answered". */
+export const statusWord = (item: QueueItem): string =>
+  answered(item) ? "Answered" : queueLabel[item.status];
+
 export const queueLabel: Record<QueueStatus, string> = {
   queued: "Up next",
   blocked: "Waiting",
@@ -51,7 +66,9 @@ export function queueReason(item: QueueItem): string | undefined {
     return firstLine;
   }
   if (item.status === "parked") {
-    if (item.stop === "no-changes") return "No changes made. To ask about the code, use Chat";
+    if (answered(item)) return "It answered in words, changing no code: open it to read the reply";
+    if (item.stop === "no-changes")
+      return "No changes made: open it to see why, or ask it as a question";
     if (item.stop === "still-wrong")
       return `${failedChecks(item)} failed twice: open it to see why`;
     if (item.stop === "setup") return "Setup command failed: check Project settings";
@@ -92,7 +109,7 @@ export function inbox(state: {
     at: approval.createdAt,
   }));
   for (const item of state.queue?.items ?? [])
-    if (QUEUE_NEEDS_YOU.has(item.status)) entries.push({ kind: "queue", item, at: item.updatedAt });
+    if (needsYou(item)) entries.push({ kind: "queue", item, at: item.updatedAt });
   return entries.sort((a, b) => b.at - a.at);
 }
 
@@ -108,7 +125,7 @@ export function projectCounts(items: readonly QueueItem[], folder: string): Proj
   for (const item of items) {
     if (item.project !== folder) continue;
     if (QUEUE_RUNNING.has(item.status)) counts.working++;
-    else if (QUEUE_NEEDS_YOU.has(item.status)) counts.needs++;
+    else if (needsYou(item)) counts.needs++;
     else if (item.status === "queued") counts.queued++;
     else counts.done++;
   }
