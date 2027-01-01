@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-export const PROJECT_TABS = ["tasks", "changes", "terminal", "preview"] as const;
+export const PROJECT_TABS = ["tasks", "chat", "changes", "terminal", "preview"] as const;
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 
 /** Where the app is. Kept in the address after #, so Back and a saved link both work. */

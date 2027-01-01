@@ -17,6 +17,7 @@ import {
   fileRuleStore,
   ProcessManager,
   shellTools,
+  workspaceTools,
 } from "@crosswise/shell";
 import {
   checkTimeZone,
@@ -163,6 +164,7 @@ const tasks = new TaskService({
   onChange: (change) => http?.broadcast(change),
   tools,
   notes: () => notes.get().text,
+  projectTools: workspaceTools,
   ...(processes && rules ? { policy: commandPolicy(processes, rules) } : {}),
   ...(store ? { store } : {}),
 });

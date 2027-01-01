@@ -123,8 +123,8 @@ export const api = {
   /** Refused with a 409 ApiError when the notes changed after `baseUpdatedAt`. */
   saveNotes: (text: string, baseUpdatedAt: number) =>
     request<NotesView>("/notes", { method: "PUT", body: JSON.stringify({ text, baseUpdatedAt }) }),
-  createTask: (ask: string, doer?: Vendor) =>
-    request<TaskView>("/tasks", { method: "POST", body: JSON.stringify({ ask, doer }) }),
+  createTask: (ask: string, doer?: Vendor, project?: string) =>
+    request<TaskView>("/tasks", { method: "POST", body: JSON.stringify({ ask, doer, project }) }),
   cancelTask: (id: string) =>
     request<{ ok: true }>(`/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   /** With `remember`, a yes also allows the same command in the same folder from now on. */

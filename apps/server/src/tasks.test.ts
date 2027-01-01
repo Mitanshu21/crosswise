@@ -65,6 +65,60 @@ describe("TaskService", () => {
     expect(last?.kind === "task" && last.task.status).toBe("done");
   });
 
+  it("gives a project chat that project's read tools and folder, and a plain chat neither", async () => {
+    const readFile: Tool = {
+      name: "read_file",
+      description: "Reads a file",
+      inputSchema: { type: "object" },
+      readOnly: true,
+      run: async () => "1\texport const a = 1;",
+    };
+    const projectTools = vi.fn(async () => [readFile]);
+    const claude = new ScriptedToolProvider("anthropic", [
+      { toolCalls: [{ id: "c1", name: "read_file", input: { path: "src/a.ts" } }] },
+      { text: "a is 1" },
+      { text: "No project" },
+    ]);
+    const tasks = new TaskService({
+      bus: new EventBus(),
+      providers: {
+        anthropic: claude,
+        openai: new ScriptedToolProvider("openai", [], [pass, pass]),
+      },
+      tools: [send],
+      projectTools,
+    });
+    const chat = tasks.create("What is a?", "anthropic", { project: "/code/app" });
+    expect(chat.project).toBe("/code/app");
+    await tasks.idle();
+    expect(tasks.get(chat.id)).toMatchObject({ status: "done", result: "a is 1" });
+    expect(projectTools).toHaveBeenCalledWith("/code/app");
+    const first = claude.stepRequests[0];
+    expect(first?.tools.map((t) => t.name)).toEqual(["send", "read_file"]);
+    expect(first?.system).toContain("This chat is about the project in /code/app.");
+
+    tasks.create("Hello", "anthropic");
+    await tasks.idle();
+    const plain = claude.stepRequests.at(-1);
+    expect(plain?.tools.map((t) => t.name)).toEqual(["send"]);
+    expect(plain?.system).not.toContain("This chat is about the project");
+    expect(projectTools).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails a project chat plainly when its folder can't be read", async () => {
+    const { tasks } = service(["anthropic", []], ["openai", []], {
+      projectTools: async () => {
+        throw new Error("/code/gone doesn't exist");
+      },
+    });
+    const chat = tasks.create("What is a?", "anthropic", { project: "/code/gone" });
+    await tasks.idle();
+    expect(tasks.get(chat.id)).toMatchObject({
+      status: "failed",
+      error: "/code/gone doesn't exist",
+    });
+  });
+
   it("gives the doer the person's notes to follow and the reviewer to check", async () => {
     let notes = "NOTES v1";
     const claude = new ScriptedToolProvider("anthropic", [{ text: "A" }, { text: "B" }]);

@@ -193,7 +193,20 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
         if (body.doer !== undefined && !VENDORS.has(String(body.doer))) {
           throw new HttpError(400, "doer must be anthropic or openai");
         }
-        return json(res, 201, tasks.create(ask, body.doer as Vendor | undefined));
+        let project: string | undefined;
+        if (body.project !== undefined) {
+          // Only a project that is here now: its code is what the chat will read.
+          const found = options.projects
+            ?.list()
+            .find((p) => p.folder === body.project && !p.missing);
+          if (!found) throw new HttpError(400, "That isn't one of your projects");
+          project = found.folder;
+        }
+        return json(
+          res,
+          201,
+          tasks.create(ask, body.doer as Vendor | undefined, project ? { project } : {}),
+        );
       }
       if (method === "GET" && id && !action) {
         const task = tasks.get(id);
