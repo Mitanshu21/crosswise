@@ -1,6 +1,7 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../hooks";
+import { navigate } from "../routes";
 import type {
   ProjectSettings as ProjectSettingsType,
   QueueView as Queue,
@@ -10,12 +11,23 @@ import type {
 } from "../types";
 import {
   plural as count,
+  looksLikeQuestion,
   QUEUE_NEEDS_YOU,
   queueLabel,
+  queueReason,
   QUEUE_RUNNING as RUNNING,
 } from "../workspace";
 import { Markdown } from "./Markdown";
-import { Button, Chip, SameAiBadge, VendorDot, vendorName } from "./ui";
+import { QueueFixButton } from "./QueueFix";
+import {
+  Button,
+  Chip,
+  onTouchScreen,
+  SameAiBadge,
+  sendsOnEnter,
+  VendorDot,
+  vendorName,
+} from "./ui";
 
 const STEPS: Array<{ status: QueueStatus; label: string }> = [
   { status: "queued", label: "Queued" },
@@ -27,13 +39,11 @@ const STEPS: Array<{ status: QueueStatus; label: string }> = [
   { status: "pushed", label: "Pushed" },
 ];
 
-const BADGES: Partial<Record<QueueStatus, { label: string; className: string }>> = {
-  blocked: {
-    label: "Waiting on you",
-    className: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
-  },
-  parked: { label: "Parked", className: "bg-rose-500/10 text-rose-700 dark:text-rose-300" },
-  cancelled: { label: "Cancelled", className: "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400" },
+/** The badge on an opened task that waits or stopped. */
+const BADGES: Partial<Record<QueueStatus, string>> = {
+  blocked: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+  parked: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
+  cancelled: "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400",
 };
 
 /** Most diff lines drawn at once, so a huge change can't freeze the page. */
@@ -173,7 +183,12 @@ export function ProjectTasks({
               <ul className="divide-y divide-zinc-200 overflow-hidden rounded-xl border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
                 {group.map((item) => (
                   <li key={item.id}>
-                    <TaskRow item={item} onOpen={() => onOpen(item.id)} run={run} />
+                    <TaskRow
+                      item={item}
+                      onOpen={() => onOpen(item.id)}
+                      run={run}
+                      onError={setError}
+                    />
                   </li>
                 ))}
               </ul>
@@ -192,7 +207,7 @@ function rowLine(item: QueueItem): string {
   if (item.status === "ready")
     return `Tests and ${vendorName[item.reviewer]}'s ${same ? "same-AI " : ""}review passed`;
   if (item.status === "parked" || item.status === "blocked")
-    return firstLine(item.note) ?? "It stopped: open it to see why";
+    return queueReason(item) ?? firstLine(item.note) ?? "It stopped: open it to see why";
   if (item.status === "editing") return `${vendorName[item.doer]} is editing`;
   if (item.status === "testing") return "Running the tests";
   if (item.status === "reviewing")
@@ -207,14 +222,24 @@ function rowLine(item: QueueItem): string {
   return firstLine(item.note) ?? "Cancelled";
 }
 
-function TaskRow({ item, onOpen, run }: { item: QueueItem; onOpen: () => void; run: Run }) {
+function TaskRow({
+  item,
+  onOpen,
+  run,
+  onError,
+}: {
+  item: QueueItem;
+  onOpen: () => void;
+  run: Run;
+  onError: (error: string | undefined) => void;
+}) {
   const title = item.ask.split("\n")[0];
   return (
-    <div className="flex items-center gap-3 bg-white px-3 py-2.5 hover:bg-zinc-50 dark:bg-zinc-950 dark:hover:bg-zinc-900">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 bg-white px-3 py-2.5 hover:bg-zinc-50 dark:bg-zinc-950 dark:hover:bg-zinc-900">
       <button
         type="button"
         onClick={onOpen}
-        className="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-sky-500"
+        className="flex min-w-0 flex-[1_1_20rem] items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-sky-500"
       >
         <span
           className={`w-28 shrink-0 rounded-full px-2 py-0.5 text-center text-xs font-medium whitespace-nowrap ${pill(item.status)}`}
@@ -229,20 +254,23 @@ function TaskRow({ item, onOpen, run }: { item: QueueItem; onOpen: () => void; r
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium">{title}</span>
-          <span className="block truncate text-xs text-zinc-500 dark:text-zinc-400">
+          <span className="line-clamp-3 text-xs text-zinc-500 dark:text-zinc-400">
             {rowLine(item)}
           </span>
         </span>
       </button>
-      {item.status === "ready" && (
-        <Button
-          variant="primary"
-          className="h-8 shrink-0"
-          onClick={() => void run(() => api.queue.act(item.id, "merge"))}
-        >
-          Merge
-        </Button>
-      )}
+      <div className="ml-auto flex shrink-0 gap-2">
+        {item.status === "ready" && (
+          <Button
+            variant="primary"
+            className="h-8 shrink-0"
+            onClick={() => void run(() => api.queue.act(item.id, "merge"))}
+          >
+            Merge
+          </Button>
+        )}
+        <QueueFixButton item={item} onError={onError} />
+      </div>
     </div>
   );
 }
@@ -476,12 +504,33 @@ function AddTask({
       setAdding(false);
     }
   };
+  // A question changes nothing, so it's asked in a chat, where both AIs read the code and answer.
+  const question = looksLikeQuestion(ask);
+  const askInChat = async () => {
+    if (!ask.trim() || adding) return;
+    setAdding(true);
+    try {
+      const chat = await api.createTask(ask, doer || undefined, project);
+      setAsk("");
+      navigate({ page: "chats", id: chat.id });
+    } catch (error) {
+      onError(error instanceof Error ? error.message : "Couldn't start the chat");
+    } finally {
+      setAdding(false);
+    }
+  };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void add();
+    if (sendsOnEnter(e)) {
+      e.preventDefault();
+      void (question ? askInChat() : add());
+    }
   };
   return (
     <form
-      onSubmit={add}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void (question ? askInChat() : add());
+      }}
       className="rounded-xl border border-zinc-200 bg-white p-3 shadow-sm focus-within:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-900 dark:focus-within:border-zinc-600"
     >
       <label htmlFor="queue-ask" className="sr-only">
@@ -512,18 +561,31 @@ function AddTask({
             ))}
           </select>
         )}
-        <span className="hidden text-xs text-zinc-500 sm:inline dark:text-zinc-400">
-          ⌘/Ctrl + Enter to add
-        </span>
+        {!onTouchScreen() && (
+          <span className="hidden text-xs text-zinc-500 sm:inline dark:text-zinc-400">
+            {question ? "Enter to ask" : "Enter to add"}, Shift+Enter for a new line
+          </span>
+        )}
+        {question && (
+          <Button className="ml-auto" disabled={adding} onClick={() => void add()}>
+            Add to queue
+          </Button>
+        )}
         <Button
           type="submit"
           variant="primary"
-          className="ml-auto"
+          className={question ? "" : "ml-auto"}
           disabled={!ask.trim() || adding}
         >
-          {adding ? "Adding…" : "Add to queue"}
+          {adding ? "Starting…" : question ? "Ask in Chat" : "Add to queue"}
         </Button>
       </div>
+      {question && (
+        <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
+          This reads like a question. A chat answers it from the code without changing files; a
+          queued task is for changes.
+        </p>
+      )}
     </form>
   );
 }
@@ -562,7 +624,7 @@ function Stages({ status }: { status: QueueStatus }) {
 /** One task opened: its progress, checks, changes and every action it allows. */
 function ItemCard({ item }: { item: QueueItem }) {
   const [diffOpen, setDiffOpen] = useState(false);
-  const [error, run] = useRun();
+  const [error, run, onError] = useRun();
   const [uncommitted, setUncommitted] = useState(0);
   const last = item.attempts.at(-1);
   const badge = BADGES[item.status];
@@ -613,10 +675,8 @@ function ItemCard({ item }: { item: QueueItem }) {
           </p>
         </div>
         {badge && (
-          <span
-            className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badge.className}`}
-          >
-            {badge.label}
+          <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badge}`}>
+            {queueLabel[item.status]}
           </span>
         )}
       </div>
@@ -653,6 +713,10 @@ function ItemCard({ item }: { item: QueueItem }) {
         </p>
       )}
 
+      {item.status === "blocked" && item.wait?.kind === "uncommitted" && (
+        <UncommittedFiles count={item.wait.count} files={item.wait.files} />
+      )}
+
       {last && <AttemptSummary attempt={last} />}
 
       <div className="flex flex-wrap items-center gap-2">
@@ -676,8 +740,13 @@ function ItemCard({ item }: { item: QueueItem }) {
             </Button>
           </>
         )}
+        <QueueFixButton item={item} onError={onError} primary />
+        {item.status === "blocked" && item.wait?.kind === "uncommitted" && (
+          <Button onClick={act("retry")}>Check again</Button>
+        )}
         {(waiting || RUNNING.has(item.status)) && <Button onClick={act("cancel")}>Cancel</Button>}
-        {(item.status === "parked" || item.status === "cancelled" || item.status === "blocked") && (
+        {(item.status === "cancelled" ||
+          (item.status === "parked" && item.stop === "no-changes")) && (
           <Button onClick={act("retry")}>Start over</Button>
         )}
         {!waiting &&
@@ -808,5 +877,25 @@ function Diff({ id }: { id: string }) {
         </p>
       )}
     </section>
+  );
+}
+
+/** The files that keep a task waiting, and what starting from the last commit leaves out. */
+function UncommittedFiles({ count, files }: { count: number; files: string[] }) {
+  return (
+    <div className="space-y-2 rounded-lg bg-amber-500/10 p-3 text-sm">
+      <p>{count === 1 ? "This file isn't committed:" : `These ${count} files aren't committed:`}</p>
+      <ul className="space-y-0.5 font-mono text-xs break-all">
+        {files.map((file) => (
+          <li key={file}>{file}</li>
+        ))}
+        {count > files.length && <li>and {count - files.length} more</li>}
+      </ul>
+      <p className="text-zinc-600 dark:text-zinc-400">
+        Use last commit starts the task without {count === 1 ? "it" : "them"}, and leaves{" "}
+        {count === 1 ? "it" : "them"} as {count === 1 ? "it is" : "they are"}. Merging the task
+        later still needs {count === 1 ? "it" : "them"} committed or stashed.
+      </p>
+    </div>
   );
 }

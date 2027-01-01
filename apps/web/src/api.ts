@@ -170,7 +170,7 @@ export const api = {
         body: JSON.stringify({ project, ask, doer }),
       }),
     /** Cancel, try again, merge, or move a waiting task up or down. */
-    act: (id: string, action: "cancel" | "retry" | "merge" | "up" | "down") =>
+    act: (id: string, action: "cancel" | "retry" | "merge" | "up" | "down" | "from-last-commit") =>
       request<unknown>(`/queue/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
     discard: (id: string) =>
       request<{ ok: true }>(`/queue/${encodeURIComponent(id)}`, { method: "DELETE" }),

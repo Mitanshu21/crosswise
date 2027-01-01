@@ -137,6 +137,51 @@ describe("App", () => {
     expect(screen.getByText("Still wrong")).toBeTruthy();
   });
 
+  it("says why a chat ended without an answer, and asks the same thing again in one press", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify(task({ id: "t2", status: "working" })), { status: 201 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    renderWith([
+      task(
+        {
+          status: "failed",
+          project: "/code/app",
+          error: "The server stopped while this task was running.",
+        },
+        ["result"],
+      ),
+    ]);
+    expect(
+      screen.getByText(
+        "It stopped before an answer came back. The server stopped while this task was running.",
+      ),
+    ).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Ask again" }));
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/tasks",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          ask: "Summarize my open PRs",
+          doer: "anthropic",
+          project: "/code/app",
+        }),
+      }),
+    );
+    expect(location.hash).toBe("#/chats/t2");
+  });
+
+  it("says a stopped chat was stopped by the person, without repeating the server's words", () => {
+    renderWith([task({ status: "cancelled", error: "Cancelled by the person" }, ["result"])]);
+    expect(screen.getByText("You stopped it.")).toBeTruthy();
+    expect(screen.queryByText(/Cancelled by the person/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Ask again" })).toBeTruthy();
+  });
+
   it("sends the person's answer to an approval", async () => {
     const fetchMock = vi.fn(
       async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
@@ -308,6 +353,8 @@ describe("App", () => {
     const box = screen.getByLabelText("What should Crosswise do?");
     fireEvent.change(box, { target: { value: "नमस्ते" } });
     fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(box, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

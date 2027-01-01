@@ -2,7 +2,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../hooks";
 import type { TaskView, Vendor } from "../types";
-import { Button, VendorDot, vendorName } from "./ui";
+import { Button, onTouchScreen, sendsOnEnter, VendorDot, vendorName } from "./ui";
 
 /**
  * Where the person types a task. Ctrl/Cmd+K focuses it from anywhere. A chat can be about one of
@@ -80,8 +80,7 @@ export function Composer({
         }
         onChange={(e) => setAsk(e.target.value)}
         onKeyDown={(e) => {
-          // Enter while an input method is composing (Hindi, Japanese, ...) is not a send.
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+          if (sendsOnEnter(e)) {
             e.preventDefault();
             void submit();
           }
@@ -137,9 +136,11 @@ export function Composer({
           </fieldset>
         )}
         <div className="ml-auto flex items-center gap-3">
-          <kbd className="hidden text-xs text-zinc-500 sm:inline dark:text-zinc-400">
-            Enter to send
-          </kbd>
+          {!onTouchScreen() && (
+            <kbd className="hidden text-xs text-zinc-500 sm:inline dark:text-zinc-400">
+              Enter to send
+            </kbd>
+          )}
           <Button type="submit" variant="primary" disabled={!ask.trim() || busy}>
             {busy ? "Starting…" : "Start"}
           </Button>

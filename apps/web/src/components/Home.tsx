@@ -10,9 +10,11 @@ import {
   projectDot,
   projectState,
   queueLabel,
+  queueReason,
 } from "../workspace";
 import { describeAction } from "./ApprovalCard";
 import { Composer } from "./Composer";
+import { QueueFixButton } from "./QueueFix";
 import { Button, relativeTime, StatusBadge, taskTitle } from "./ui";
 
 const heading = "px-1 text-sm font-medium text-zinc-500 dark:text-zinc-400";
@@ -220,7 +222,8 @@ function InboxRow({
     const { item } = entry;
     pill = queueLabel[item.status];
     title = item.ask.split("\n")[0] ?? item.ask;
-    line = `${projectName(item.project)}${item.note ? ` · ${item.note.split("\n")[0]}` : ""}`;
+    const reason = queueReason(item) ?? item.note?.split("\n")[0];
+    line = `${projectName(item.project)}${reason ? ` · ${reason}` : ""}`;
     open = () => navigate({ page: "project", folder: item.project, tab: "tasks", task: item.id });
   }
   const merge = async (id: string) => {
@@ -235,11 +238,11 @@ function InboxRow({
     }
   };
   return (
-    <div className="flex items-center gap-3 px-3 py-2.5 hover:bg-zinc-50 dark:hover:bg-zinc-900">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5 hover:bg-zinc-50 dark:hover:bg-zinc-900">
       <button
         type="button"
         onClick={open}
-        className="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-sky-500"
+        className="flex min-w-0 flex-[1_1_20rem] items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-sky-500"
       >
         <span className="w-28 shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-center text-xs font-medium whitespace-nowrap text-amber-800 dark:text-amber-300">
           {pill}
@@ -250,18 +253,23 @@ function InboxRow({
           >
             {title}
           </span>
-          <span className="block truncate text-xs text-zinc-500 dark:text-zinc-400">{line}</span>
+          <span className="line-clamp-3 text-xs text-zinc-500 dark:text-zinc-400">{line}</span>
         </span>
       </button>
-      {entry.kind === "queue" && entry.item.status === "ready" && (
-        <Button
-          variant="primary"
-          className="h-8 shrink-0"
-          disabled={busy}
-          onClick={() => void merge(entry.item.id)}
-        >
-          Merge
-        </Button>
+      {entry.kind === "queue" && (
+        <div className="ml-auto flex shrink-0 gap-2">
+          <QueueFixButton item={entry.item} onError={onError} />
+          {entry.item.status === "ready" && (
+            <Button
+              variant="primary"
+              className="h-8 shrink-0"
+              disabled={busy}
+              onClick={() => void merge(entry.item.id)}
+            >
+              Merge
+            </Button>
+          )}
+        </div>
       )}
     </div>
   );
