@@ -249,3 +249,7 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | `apps/web`           | Vite + React app, with a 3D live view that loads only when opened.                                           |
 
 `apps/web/scripts/size.mjs` fails the build if a chunk passes its gzip budget.
+
+## License
+
+[MIT](LICENSE)
