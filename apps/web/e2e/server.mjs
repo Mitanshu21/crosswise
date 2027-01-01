@@ -58,6 +58,8 @@ function fresh() {
         ask: "Where is checkout?",
         result: "Checkout is in src/checkout.ts.",
         project: shop,
+        verdicts: [],
+        noReview: true,
       }),
     ],
     projects: [{ folder: shop, name: "shop", source: "app", addedAt: 1 }],
@@ -168,17 +170,30 @@ function api(req, res, url, data) {
       result: undefined,
       verdicts: [],
       ...(data.project ? { project: data.project } : {}),
+      ...(data.review === "auto" || data.review === "none" ? { noReview: true } : {}),
     });
     state.tasks.unshift(created);
     send("task", { kind: "task", task: created });
     return json(res, 201, created);
+  }
+  const check = /^\/tasks\/([^/]+)\/check$/.exec(path);
+  if (check && method === "POST") {
+    const found = state.tasks.find((t) => t.id === check[1]);
+    if (!found?.noReview) return json(res, 409, { error: "Only an unreviewed answer" });
+    delete found.noReview;
+    found.verdicts = [{ verdict: "pass", issues: [], confidence: 0.85 }];
+    found.usage = { inputTokens: 900, outputTokens: 60 };
+    send("task", { kind: "task", task: found });
+    return json(res, 202, { ok: true });
   }
   if (path === "/queue" && method === "POST") {
     const added = item({
       id: `q${state.queue.items.length}`,
       ask: data.ask,
       ...(data.doer ? { doer: data.doer } : {}),
-      ...(data.review === "none" ? { noReview: true } : {}),
+      ...((data.review ?? state.queue.settings[data.project]?.review) === "none"
+        ? { noReview: true }
+        : {}),
     });
     state.queue.items.push(added);
     send("queue", { kind: "queue", queue: state.queue });

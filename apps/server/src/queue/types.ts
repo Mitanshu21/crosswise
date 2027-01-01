@@ -23,6 +23,8 @@ export type QueueStatus =
 export interface QueueAttempt {
   /** What the doer said it did. */
   summary?: string;
+  /** Why the change was reviewed, or why not, such as "Review skipped: 4 lines in 1 file". */
+  reviewNote?: string;
   /** Exit code and the end of the test output, or why no tests ran. */
   tests?: { ok: boolean; output: string };
   verdict?: Verdict;
@@ -66,6 +68,8 @@ export interface QueueItem {
   fromLastCommit?: boolean;
   /** Set when the person chose no review: only the tests, if any, check the change. */
   noReview?: true;
+  /** Set when the project reviews every change, small ones too. */
+  alwaysReview?: true;
   doer: Vendor;
   reviewer: Vendor;
   /** The branch it was started from and the commit it started at. */
@@ -94,8 +98,13 @@ export interface ProjectSettings {
   setup?: string;
   /** Runs after each attempt; a task is ready only when it passes. */
   test?: string;
-  /** "same" has the AI that made a change review it too, in a fresh session. */
-  review?: "same";
+  /**
+   * When a change is reviewed. Left out, Auto: a small change the tests checked, or a
+   * documentation change, skips it. "always" reviews every change; "none" leaves the tests.
+   */
+  review?: "always" | "none";
+  /** "same" has the AI that made a change review it, in a fresh session, not the other AI. */
+  reviewer?: "same";
 }
 
 export interface QueueState {

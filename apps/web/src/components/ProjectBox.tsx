@@ -1,111 +1,91 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { folderName, openChat } from "../routes";
 import type { ReviewChoice, Vendor } from "../types";
 import { looksLikeQuestion } from "../workspace";
-import { Button, onTouchScreen, sendsOnEnter, vendorName } from "./ui";
+import { Button, onTouchScreen, sendsOnEnter } from "./ui";
 
-export type Mode = "ask" | "do";
+const AUTO = {
+  value: "auto" as const,
+  label: "Auto",
+  hint: "Reviews only big or risky changes. Answers wait for Double-check.",
+};
 
-/** Who does the work and who checks it, as one choice. */
-export interface Pick {
-  doer: Vendor;
-  review: ReviewChoice;
-}
-
-const other = (vendor: Vendor): Vendor => (vendor === "anthropic" ? "openai" : "anthropic");
-
-/** The choices there are: each AI that can do the work, with each review it can have. */
-export function picks(doers: readonly Vendor[], models: readonly Vendor[]): Pick[] {
-  return doers.flatMap((doer) => [
-    ...(models.includes(other(doer)) ? [{ doer, review: "other" as const }] : []),
-    { doer, review: "same" as const },
-    { doer, review: "none" as const },
-  ]);
-}
-
-export function pickLabel({ doer, review }: Pick): string {
-  const name = vendorName[doer];
-  if (review === "other") return `${name} does it, ${vendorName[other(doer)]} reviews`;
-  if (review === "same") return `${name} does it and reviews it`;
-  return `${name} does it, no review`;
-}
-
-const PICK_TITLE =
-  "Another AI catches the most. The same AI, in a fresh session, costs the same and catches less. No review saves those tokens: a task's tests still run, and an action that changes something is still checked and waits for you.";
-
-const key = (project: string) => `crosswise.pick:${project}`;
-const encode = (pick: Pick) => `${pick.doer}:${pick.review}`;
-
-/** The last pick for this project when it's still offered, or the project's default. */
-function startingPick(project: string, offered: Pick[], sameByDefault: boolean): Pick | undefined {
-  const saved = localStorage.getItem(key(project));
-  const found = offered.find((p) => encode(p) === saved);
-  if (found) return found;
-  const review = sameByDefault ? "same" : "other";
-  return offered.find((p) => p.review === review) ?? offered[0];
-}
+export const REVIEW_CHOICES: ReadonlyArray<{ value: ReviewChoice; label: string; hint: string }> = [
+  AUTO,
+  { value: "always", label: "Always", hint: "Reviews every change and every answer." },
+  {
+    value: "none",
+    label: "Off",
+    hint: "Only the tests check a change. Saves the review's tokens.",
+  },
+];
 
 /**
- * One box per project: a question is answered right here, a change becomes a task. It guesses
- * which from the words, and Ask or Do overrides the guess.
+ * One box per project: a question is answered right here, a change becomes a task. It decides
+ * from the words; an answer that should have been a change has Make this change. The one
+ * choice beside Send is when the work is reviewed; who reviews is the project's setting.
  */
 export function ProjectBox({
   project,
   doers,
   models,
-  sameByDefault,
-  draft,
+  startReview,
+  reviewer,
   onError,
 }: {
   project: string;
-  /** The AIs that can edit code here; none when the task queue is off. */
+  /** The AIs that can edit code here; none when coding tasks are off. */
   doers: readonly Vendor[];
-  /** The AIs that can answer and review. */
+  /** The AIs that can answer. */
   models: readonly Vendor[];
-  /** The project is set to have the same AI review its work. */
-  sameByDefault: boolean;
-  /** Words put in the box from an answer, as a task to do. */
-  draft?: { text: string; at: number } | undefined;
+  /** The project's own setting, where the choice starts. */
+  startReview: ReviewChoice;
+  /** Who reviews here, to name in the hints. */
+  reviewer: string;
   onError: (error: string | undefined) => void;
 }) {
   const [text, setText] = useState("");
-  const [chosen, setChosen] = useState<Mode>();
   const [busy, setBusy] = useState(false);
-  const canDo = doers.length > 0;
-  const guess: Mode = looksLikeQuestion(text) || !canDo ? "ask" : "do";
-  const mode: Mode = canDo ? (chosen ?? guess) : "ask";
-  const offered = picks(mode === "do" ? doers : models, models);
-  const [pickKey, setPickKey] = useState<string>();
-  const pick =
-    offered.find((p) => encode(p) === pickKey) ?? startingPick(project, offered, sameByDefault);
-
+  const [review, setReview] = useState<ReviewChoice>(startReview);
+  const [menu, setMenu] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => setReview(startReview), [startReview]);
   useEffect(() => {
-    if (!draft) return;
-    setText(draft.text);
-    setChosen("do");
-  }, [draft]);
+    if (!menu) return;
+    const close = (e: PointerEvent | KeyboardEvent) => {
+      if (
+        e instanceof KeyboardEvent
+          ? e.key === "Escape"
+          : !menuRef.current?.contains(e.target as Node)
+      )
+        setMenu(false);
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", close);
+    };
+  }, [menu]);
 
-  const choosePick = (value: string) => {
-    setPickKey(value);
-    localStorage.setItem(key(project), value);
-  };
+  const asks = looksLikeQuestion(text) || doers.length === 0;
+  const canSend = Boolean(text.trim()) && !busy && models.length > 0;
+  const chosen = REVIEW_CHOICES.find((c) => c.value === review) ?? AUTO;
 
   const send = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (!text.trim() || busy || !pick) return;
+    if (!canSend) return;
     setBusy(true);
     onError(undefined);
     try {
-      if (mode === "ask") {
-        const chat = await api.createTask(text, pick.doer, project, pick.review);
+      if (asks) {
+        const chat = await api.createTask(text, models[0], project, review);
         setText("");
-        setChosen(undefined);
         openChat({ id: chat.id, project });
       } else {
-        await api.queue.add(project, text, pick.doer, pick.review);
+        await api.queue.add(project, text, doers[0], review);
         setText("");
-        setChosen(undefined);
       }
     } catch (failure) {
       onError(failure instanceof Error ? failure.message : "That didn't go through");
@@ -115,6 +95,7 @@ export function ProjectBox({
   };
 
   const name = folderName(project);
+  const typed = Boolean(text.trim());
   return (
     <form
       onSubmit={(e) => void send(e)}
@@ -127,10 +108,7 @@ export function ProjectBox({
         id="project-box"
         rows={2}
         value={text}
-        onChange={(e) => {
-          setText(e.target.value);
-          if (!e.target.value.trim()) setChosen(undefined);
-        }}
+        onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (sendsOnEnter(e)) {
             e.preventDefault();
@@ -140,69 +118,59 @@ export function ProjectBox({
         placeholder={`Ask about ${name}, or describe a change`}
         className="w-full resize-none bg-transparent text-[15px] leading-6 outline-none placeholder:text-zinc-500 dark:placeholder:text-zinc-400"
       />
-      <div className="flex flex-wrap items-center gap-2">
-        <fieldset
-          aria-label="Ask or do"
-          className="flex rounded-lg border border-zinc-300 p-0.5 text-sm dark:border-zinc-700"
-        >
-          {(["ask", "do"] as const).map((m) => (
-            <button
-              key={m}
-              type="button"
-              aria-pressed={mode === m}
-              disabled={m === "do" && !canDo}
-              title={
-                m === "do" && !canDo
-                  ? "Coding tasks need Claude Code or Codex signed in on this computer. See Settings."
-                  : m === "ask"
-                    ? "Answer it from the code, changing nothing"
-                    : "Make the change as a task, in a folder of its own"
-              }
-              onClick={() => setChosen(m)}
-              className="rounded-md px-2.5 py-1 font-medium text-zinc-600 aria-pressed:bg-zinc-900 aria-pressed:text-white disabled:opacity-40 dark:text-zinc-300 dark:aria-pressed:bg-zinc-100 dark:aria-pressed:text-zinc-900"
-            >
-              {m === "ask" ? "Ask" : "Do"}
-            </button>
-          ))}
-        </fieldset>
-        {pick && (
-          <select
-            aria-label="Who does it and who reviews"
-            title={PICK_TITLE}
-            value={encode(pick)}
-            onChange={(e) => choosePick(e.target.value)}
-            className="max-w-full min-w-0 rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+      <div className="flex items-center gap-2">
+        <p className="min-w-0 flex-1 text-xs text-zinc-500 dark:text-zinc-400">
+          {models.length === 0
+            ? "No AI is set up. See Settings."
+            : typed
+              ? `${asks ? "Answers from the code, changing nothing." : "Makes the change as a task, then checks it."}${onTouchScreen() ? "" : " Enter sends."}`
+              : ""}
+        </p>
+        <div ref={menuRef} className="relative shrink-0">
+          <button
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={menu}
+            onClick={() => setMenu(!menu)}
+            title={`${chosen.hint} ${reviewer} reviews, as Project settings say.`}
+            className="rounded-full border border-zinc-300 px-2.5 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
-            {offered.map((p) => (
-              <option key={encode(p)} value={encode(p)}>
-                {pickLabel(p)}
-              </option>
-            ))}
-          </select>
-        )}
-        <Button
-          type="submit"
-          variant="primary"
-          className="ml-auto"
-          disabled={!text.trim() || busy || !pick}
-        >
-          {busy ? "Starting…" : mode === "ask" ? "Send" : "Add task"}
+            Review: {chosen.label}
+          </button>
+          {menu && (
+            <div
+              role="menu"
+              aria-label="When to review"
+              className="absolute top-full right-0 z-10 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-zinc-200 bg-white p-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+            >
+              {REVIEW_CHOICES.map((choice) => (
+                <button
+                  key={choice.value}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={choice.value === review}
+                  onClick={() => {
+                    setReview(choice.value);
+                    setMenu(false);
+                  }}
+                  className="block w-full rounded-lg px-3 py-2 text-left hover:bg-zinc-50 aria-checked:bg-zinc-100 dark:hover:bg-zinc-800 dark:aria-checked:bg-zinc-800"
+                >
+                  <span className="block text-sm font-medium">{choice.label}</span>
+                  <span className="block text-xs text-zinc-500 dark:text-zinc-400">
+                    {choice.hint}
+                  </span>
+                </button>
+              ))}
+              <p className="px-3 pt-1 pb-2 text-xs text-zinc-500 dark:text-zinc-400">
+                {reviewer} reviews. Change who in Project settings.
+              </p>
+            </div>
+          )}
+        </div>
+        <Button type="submit" variant="primary" className="shrink-0" disabled={!canSend}>
+          {busy ? "Sending…" : "Send"}
         </Button>
       </div>
-      {text.trim() && (
-        <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-          {mode === "ask"
-            ? "Answered here from the code; nothing changes."
-            : "Becomes a task: made in a folder of its own, then checked."}
-          {chosen === undefined && canDo && " Pick Ask or Do if that's not what you meant."}
-          {!onTouchScreen() && " Enter sends, Shift+Enter adds a line."}
-        </p>
-      )}
-      {!pick && (
-        <p role="alert" className="mt-2 text-xs text-rose-600 dark:text-rose-400">
-          No AI is set up. See Settings.
-        </p>
-      )}
     </form>
   );
 }

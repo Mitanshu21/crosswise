@@ -148,6 +148,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ ask, doer, project, review }),
     }),
+  /** Has an AI review an answer that wasn't reviewed; the result comes on the live stream. */
+  checkTask: (id: string) =>
+    request<{ ok: true }>(`/tasks/${encodeURIComponent(id)}/check`, { method: "POST" }),
   cancelTask: (id: string) =>
     request<{ ok: true }>(`/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   /** With `remember`, a yes also allows the same command in the same folder from now on. */
@@ -205,7 +208,10 @@ export const api = {
     /** `review: "other"` goes back to the other AI reviewing. */
     settings: (
       project: string,
-      settings: Omit<ProjectSettings, "review"> & { review?: "same" | "other" },
+      settings: Omit<ProjectSettings, "review" | "reviewer"> & {
+        review?: "auto" | "always" | "none";
+        reviewer?: "other" | "same";
+      },
     ) =>
       request<ProjectSettings>("/queue/settings", {
         method: "PUT",

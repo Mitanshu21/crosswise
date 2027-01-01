@@ -173,31 +173,70 @@ describe("TaskService", () => {
     expect(gpt.requests).toHaveLength(0);
   });
 
-  it("lets each chat pick who reviews, over the project's setting", async () => {
-    const claude = new ScriptedToolProvider("anthropic", [{ text: "a" }, { text: "b" }], [pass]);
+  it("double-checks an unreviewed answer on request, once, with what it rested on", async () => {
+    const claude = new ScriptedToolProvider("anthropic", [{ text: "Checkout is in cart.ts" }]);
     const gpt = new ScriptedToolProvider("openai", [], [pass]);
     const tasks = new TaskService({
       bus: new EventBus(),
       providers: { anthropic: claude, openai: gpt },
-      sameAiFor: () => true,
     });
-    expect(tasks.create("Q", "anthropic", { project: "/code/app", review: "other" }).reviewer).toBe(
-      "openai",
-    );
-    expect(tasks.create("Q", "anthropic", { review: "same" }).reviewer).toBe("anthropic");
+    const created = tasks.create("Where is checkout?", "anthropic", { review: "none" });
     await tasks.idle();
-    expect(claude.requests.filter((r) => r.system.includes(SAME_AI_REVIEW))).toHaveLength(1);
+    const checking = tasks.check(created.id);
+    expect(tasks.get(created.id)?.checking).toBe(true);
+    // A second press while it runs is refused, not run twice.
+    expect(() => tasks.check(created.id)).toThrow("being double-checked already");
+    const checked = await checking;
+    expect(checked).toMatchObject({ status: "done", result: "Checkout is in cart.ts" });
+    expect(checked.verdicts).toHaveLength(1);
+    expect(checked.noReview).toBeUndefined();
+    expect(checked.checking).toBeUndefined();
+    expect(gpt.requests).toHaveLength(1);
+    expect(gpt.requests[0]?.messages[0]?.content).toContain("Checkout is in cart.ts");
+    expect(checked.usage.inputTokens).toBeGreaterThan(0);
+    // Checked now, so it can't be checked again.
+    expect(() => tasks.check(created.id)).toThrow("wasn't reviewed can be double-checked");
+  });
+
+  it("says why a double-check couldn't finish, and lets it be tried again", async () => {
+    const claude = new ScriptedToolProvider("anthropic", [{ text: "An answer" }]);
+    const gpt = new ScriptedToolProvider("openai", [], []);
+    const tasks = new TaskService({
+      bus: new EventBus(),
+      providers: { anthropic: claude, openai: gpt },
+    });
+    const created = tasks.create("Q", "anthropic", { review: "none" });
+    await tasks.idle();
+    const failed = await tasks.check(created.id);
+    expect(failed.checkError).toBeTruthy();
+    expect(failed.noReview).toBe(true);
+    expect(failed.checking).toBeUndefined();
+    expect(() => tasks.check("nope")).toThrow("No such chat");
+  });
+
+  it("reviews an answer only when asked to always; on Auto it waits for Double-check", async () => {
+    const claude = new ScriptedToolProvider("anthropic", [{ text: "a" }, { text: "b" }]);
+    const gpt = new ScriptedToolProvider("openai", [], [pass]);
+    const tasks = new TaskService({
+      bus: new EventBus(),
+      providers: { anthropic: claude, openai: gpt },
+    });
+    expect(tasks.create("Q", "anthropic", { review: "auto" }).noReview).toBe(true);
+    expect(tasks.create("Q", "anthropic", { review: "always" }).noReview).toBeUndefined();
+    await tasks.idle();
     expect(gpt.requests).toHaveLength(1);
   });
 
-  it("refuses the other AI's review when only one AI is set up", () => {
+  it("has the project's choice of reviewer review its chats", async () => {
+    const claude = new ScriptedToolProvider("anthropic", [{ text: "a" }], [pass]);
     const tasks = new TaskService({
       bus: new EventBus(),
-      providers: { anthropic: new ScriptedToolProvider("anthropic", [{ text: "a" }]) },
+      providers: { anthropic: claude, openai: new ScriptedToolProvider("openai", []) },
+      sameAiFor: () => true,
     });
-    expect(() => tasks.create("Q", "anthropic", { review: "other" })).toThrow(
-      "GPT isn't set up here, so it can't review",
-    );
+    expect(tasks.create("Q", "anthropic", { project: "/code/app" }).reviewer).toBe("anthropic");
+    await tasks.idle();
+    expect(claude.requests.filter((r) => r.system.includes(SAME_AI_REVIEW))).toHaveLength(1);
   });
 
   it("fails a project chat plainly when its folder can't be read", async () => {

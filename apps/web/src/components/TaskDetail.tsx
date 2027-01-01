@@ -32,7 +32,7 @@ export function TaskDetail({ task }: { task: TaskView }) {
             <VendorDot vendor={task.doer} /> {vendorName[task.doer]} did it
           </span>
           {task.noReview ? (
-            <NoReviewBadge />
+            <NoReviewBadge answer />
           ) : (
             <>
               <span aria-hidden>·</span>
@@ -97,7 +97,20 @@ export function TaskDetail({ task }: { task: TaskView }) {
       {task.status === "done" && task.result && (
         <section className="space-y-2">
           <Answer text={task.result} />
-          {lastVerdict && <VerdictNote verdict={lastVerdict} rounds={task.verdicts.length} />}
+          {lastVerdict && lastVerdict.verdict !== "pass" ? (
+            <>
+              <p className="text-sm">
+                {sameAi ? "A fresh review" : vendorName[task.reviewer]} found problems with this
+                answer:
+              </p>
+              <Issues verdict={lastVerdict} />
+            </>
+          ) : (
+            lastVerdict && (
+              <VerdictNote verdict={lastVerdict} rounds={task.verdicts.length} sameAi={sameAi} />
+            )
+          )}
+          {task.noReview && <DoubleCheck task={task} />}
         </section>
       )}
 
@@ -146,7 +159,7 @@ function Stopped({ task }: { task: TaskView }) {
         task.ask,
         task.doer,
         task.project,
-        task.noReview ? "none" : undefined,
+        task.noReview ? "auto" : "always",
       );
       openChat(chat);
     } catch (e) {
@@ -181,12 +194,61 @@ function Answer({ text }: { text: string }) {
   );
 }
 
-function VerdictNote({ verdict, rounds }: { verdict: Verdict; rounds: number }) {
+function VerdictNote({
+  verdict,
+  rounds,
+  sameAi,
+}: {
+  verdict: Verdict;
+  rounds: number;
+  sameAi: boolean;
+}) {
   return (
     <p className="text-sm text-emerald-700 dark:text-emerald-400">
-      Checked by the other model{rounds > 1 ? " after one revision" : ""} ·{" "}
-      {Math.round(verdict.confidence * 100)}% confident
+      {sameAi ? "Checked in a fresh session" : "Checked by the other model"}
+      {rounds > 1 ? " after one revision" : ""} · {Math.round(verdict.confidence * 100)}% confident
     </p>
+  );
+}
+
+/** An answer no AI reviewed, to save tokens: one press has one review it now. */
+function DoubleCheck({ task }: { task: TaskView }) {
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string>();
+  const sameAi = task.doer === task.reviewer;
+  const busy = asking || Boolean(task.checking);
+  const check = async () => {
+    setAsking(true);
+    setError(undefined);
+    try {
+      await api.checkTask(task.id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't start the double-check");
+    } finally {
+      setAsking(false);
+    }
+  };
+  const problem = error ?? task.checkError;
+  return (
+    <div className="flex flex-wrap items-center gap-3 pt-1">
+      <Button disabled={busy} onClick={() => void check()}>
+        {busy
+          ? "Double-checking…"
+          : sameAi
+            ? "Double-check in a fresh session"
+            : `Double-check with ${vendorName[task.reviewer]}`}
+      </Button>
+      <span className="text-xs text-zinc-500 dark:text-zinc-400">
+        {busy
+          ? `${vendorName[task.reviewer]} is reading the answer and what it rested on.`
+          : "No AI reviewed this answer, to save tokens. One review now, if you want one."}
+      </span>
+      {problem && (
+        <p role="alert" className="w-full text-sm text-rose-600 dark:text-rose-400">
+          The double-check didn't finish: {problem}
+        </p>
+      )}
+    </div>
   );
 }
 

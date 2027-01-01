@@ -157,7 +157,7 @@ describe("/api/queue", () => {
     expect((await call("POST", "", { project, ask: "x", doer: "other" })).status).toBe(400);
     expect(await call("POST", "", { project, ask: "x", review: "maybe" })).toMatchObject({
       status: 400,
-      body: { error: "review must be other, same or none" },
+      body: { error: "review must be auto, always or none" },
     });
     const quick = await call("POST", "", { project, ask: "y", review: "none" });
     expect(quick.body).toMatchObject({ noReview: true });

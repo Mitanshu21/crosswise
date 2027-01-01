@@ -50,7 +50,8 @@ export function Composer({
     setBusy(true);
     setError(undefined);
     try {
-      const task = await api.createTask(ask, doer === "auto" ? undefined : doer, about);
+      // On Auto an answer skips the review to save its tokens; Double-check asks for one.
+      const task = await api.createTask(ask, doer === "auto" ? undefined : doer, about, "auto");
       setAsk("");
       onCreated(task);
     } catch (err) {

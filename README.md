@@ -10,7 +10,9 @@ reach it all from your phone over Tailscale.
 
 - **Two models check each other.** One model does the task, and the other vendor's model reviews
   it in a fresh context. It sees only the ask, the result and the evidence the result relied on.
-  If the reviewer still disagrees after one revision, you see both views and decide.
+  If the reviewer still disagrees after one revision, you see both views and decide. On **Auto**,
+  the review runs only where it's worth its tokens: big or risky changes, and answers you
+  double-check.
 - **Every write waits for you.** Commands, comments and anything else that changes something
   pause for your approval, with the other model's review of the proposed action beside it.
 - **Commands in your projects.** Agents can run tests, builds and dev servers in folders you list.
@@ -128,26 +130,40 @@ commits not pushed, with **Push**, and these tabs:
 - **Preview:** below.
 
 **The project box.** Ask about the project or describe a change in the one box at the top of
-**Tasks**. A question is answered right there, in the project: the answer opens in place, with
-**← Back** to the list. A change becomes a task in the queue. The box guesses which from your
-words, and **Ask** or **Do** beside it overrides the guess. **Make this a task** on any answer puts
-it back in the box as a change to make. Both models can read the project's code, list its files
-and search it, held to its folder; files that usually hold secrets, such as `.env` files and
-private keys, are never read or searched. You can also pick a project in the ask box on **Home**.
+**Tasks**, and press **Send**; there's nothing to choose. A question is answered right there, in
+the project: the answer opens in place, with **← Back** to the list. A change becomes a task in
+the queue. The box decides from your words, and says under it which it will do before you send.
+If an answer should have been a change, **Make this change** on it makes it a task in one press.
+Both models can read the project's code, list its files and search it, held to its folder; files
+that usually hold secrets, such as `.env` files and private keys, are never read or searched. You
+can also pick a project in the ask box on **Home**.
 
-**Who does it, and who reviews.** The picker beside the box sets both, for that one task or
-answer:
+**Who does it, and who reviews.** Claude does the work when it can here, otherwise GPT. A
+review is a second AI call that reads the whole diff or answer, so Crosswise reviews only where
+it's worth the tokens. **Review** beside **Send** sets when, for that message, and starts on the
+project's setting:
 
-| Choice                        | What it costs                     | What it catches                                                                                                 |
-| ----------------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Claude does it, GPT reviews   | A review's tokens on the other AI | The most: a second AI doesn't share the first one's blind spots                                                 |
-| Claude does it and reviews it | The same tokens, on one AI        | Less: the same AI in a fresh session, told to look for what's wrong. Marked **Same-AI review**                  |
-| Claude does it, no review     | No review tokens                  | Only the project's tests. Marked **Not reviewed**; with no test command set, nothing checks it before you merge |
+| Choice     | What's reviewed                                                            | What it costs                                    |
+| ---------- | -------------------------------------------------------------------------- | ------------------------------------------------ |
+| **Auto**   | Big or risky changes. Answers wait for **Double-check**                    | A review's tokens only where one is worth it     |
+| **Always** | Every change and every answer                                              | A review's tokens every time                     |
+| **Off**    | Nothing: only the tests check a change, and the task says **Not reviewed** | No review tokens; with no tests, no check at all |
 
-The same three are there with GPT doing the work, when it's set up here. No review is for small,
-easy changes where the tests are enough. In an answer, an action that would change something is
-still reviewed and still waits for your approval, whichever you pick. The picker starts on the project's **Who
-reviews changes** setting, then remembers your last pick for that project on this device.
+On **Auto**, a change skips the review when the tests passed and it's small: up to 20 lines in up
+to 3 files, or documentation (`.md`, `docs/`, the license or changelog) up to 200 lines. A change
+is always reviewed when it's bigger, has no tests to check it, deletes a file, changes a file that
+isn't text, or touches dependency lists, CI, secrets files, or a path about sign-in, sessions,
+tokens, payments, billing, permissions or migrations. A change that fails its tests goes back to
+the AI with their output instead of a review. Each task says which, and why, such as "Review
+skipped: 4 lines in 1 file, tests passed", and shows the tokens it used.
+
+An answer on **Auto** isn't reviewed, to save tokens. **Double-check** on it has the reviewer read
+the answer and what it rested on, once, and says whether it agrees or what it found wrong. An
+action that would change something is always reviewed and waits for your approval.
+
+The reviewer is the other AI: two different models share fewer blind spots, so one catches more
+of what the other missed. **Project settings** can make it the same AI in a fresh session, which
+catches less and is marked **Same-AI review**, and set the project's own starting choice.
 
 **Preview.** Shows a dev server an agent started, such as `npm run dev`, live in the app, at full
 width or a phone's. Crosswise notices the local address the command prints, like
@@ -180,7 +196,8 @@ For each task:
    you allowed for good in that project, or its test and setup commands, run; anything else is
    refused. Each command shows in **Terminal**.
 3. **Crosswise checks.** It commits the change, runs the project's test command, and the other
-   vendor's model reviews the real diff with the test output.
+   vendor's model reviews the real diff with the test output, when the review choice calls for one
+   (see **Who does it, and who reviews** above).
 4. **One more try.** If the tests fail or the reviewer objects, the agent gets one more try with
    the reasons. Failing again stops the task, with its folder kept for you to look at.
 5. **You merge.** A ready task merges into the branch it started from, in your project folder, on
@@ -200,8 +217,7 @@ changed with lines added and removed, the test result, the review and the diff. 
 commits yet waits for its first one. Pause and resume the queue beside the project page on a wide
 screen, or in **Settings**.
 
-**Who reviews changes** is in each project's settings too: the other AI, as it should be, or the
-same AI in a fresh session, as above. It sets where the picker starts for that project.
+**Review of changes**, in each project's settings, is described above.
 
 Set each project's test command, and a setup command such as `pnpm install` for a fresh folder,
 in **Project settings**. Both run without asking, in every task folder, so set only commands you

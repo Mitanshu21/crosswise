@@ -292,6 +292,7 @@ describe("workspace", () => {
     expect(calls.find((c) => c.url === "/api/tasks")?.body).toEqual({
       ask: "Where is checkout?",
       project: "/home/mit/shop",
+      review: "auto",
     });
     await settle();
     // A chat about a project opens in that project.
@@ -342,7 +343,6 @@ describe("workspace", () => {
 
     const box = screen.getByLabelText("Ask about shop, or describe a change");
     fireEvent.change(box, { target: { value: "How is it tested?" } });
-    expect(screen.getByRole("button", { name: "Ask" }).getAttribute("aria-pressed")).toBe("true");
     await act(async () => {
       fireEvent.keyDown(box, { key: "Enter" });
     });
@@ -350,7 +350,7 @@ describe("workspace", () => {
       ask: "How is it tested?",
       doer: "anthropic",
       project: "/home/mit/shop",
-      review: "other",
+      review: "auto",
     });
     // The answer opens here, in the project, never on the Chats page.
     expect(location.hash).toBe(`${shop}/tasks/a/n1`);
@@ -635,6 +635,7 @@ describe("why a task waits or stopped", () => {
       ask: "Add a dark mode toggle",
       doer: "anthropic",
       project: "/home/mit/shop",
+      review: "auto",
     });
     // Asked now, so the stopped task goes, and the answer opens in the project.
     expect(calls.some((c) => c.url === "/api/queue/n" && c.method === "DELETE")).toBe(true);

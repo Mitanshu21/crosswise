@@ -96,9 +96,16 @@ export function Chip({
 }
 
 /** Marks work nobody reviewed, as the person chose, so it's never taken for checked work. */
-export function NoReviewBadge() {
+export function NoReviewBadge({ answer = false, note }: { answer?: boolean; note?: string }) {
   return (
-    <span title="You chose no review: no AI checked this. A task's tests still ran.">
+    <span
+      title={
+        note ??
+        (answer
+          ? "No AI reviewed this answer, to save tokens. Double-check asks for one review."
+          : "No AI reviewed this change. Its tests still ran.")
+      }
+    >
       <Chip tone="amber">Not reviewed</Chip>
     </span>
   );

@@ -326,6 +326,23 @@ describe("HTTP API", () => {
     expect((await fetch(`${base}/nothing`)).status).toBe(404);
   });
 
+  it("double-checks an answer on request, and refuses one that can't be", async () => {
+    const { base, tasks } = await start();
+    const created = (await (await post(`${base}/tasks`, { ask: "x", review: "none" })).json()) as {
+      id: string;
+    };
+    await tasks.idle();
+    const started = await post(`${base}/tasks/${created.id}/check`, {});
+    expect(started.status).toBe(202);
+    await expect.poll(() => tasks.get(created.id)?.verdicts.length).toBe(1);
+    const again = await post(`${base}/tasks/${created.id}/check`, {});
+    expect(again.status).toBe(409);
+    expect(((await again.json()) as { error: string }).error).toContain(
+      "wasn't reviewed can be double-checked",
+    );
+    expect((await post(`${base}/tasks/nope/check`, {})).status).toBe(409);
+  });
+
   it("reports the phone checks behind the token, and only when they're set up", async () => {
     const phone = async () => ({ checks: [{ step: "token" as const, ok: true }], phones: [] });
     const { base } = await start({ token: "s3cret", phone });
