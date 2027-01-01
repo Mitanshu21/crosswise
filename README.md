@@ -1,102 +1,144 @@
 # Crosswise
 
-A self-hosted proactive assistant where Claude and GPT check each other's work, with a live 3D view of the agents that are running.
+A self-hosted assistant where Claude and GPT check each other's work. Agents can run commands in
+your projects after your approval, you watch them in a live terminal and preview, and you can
+reach it all from your phone over Tailscale.
 
 > Early work in progress. Crosswise is a working name.
 
-## How it works
+## What it does
 
-- **One model does the task, the other vendor's model reviews it** in a fresh context: it sees only the ask, the result and the evidence the result relied on.
-- **One revise round.** If the reviewer still disagrees after the doer revises, you see both views and decide.
-- **Every write waits for you.** Sends, posts, payments and deletes pause for your approval.
-- **Live view.** Every agent state change goes out as an event; the task board and the 3D view draw from the same stream.
+- **Two models check each other.** One model does the task, and the other vendor's model reviews
+  it in a fresh context. It sees only the ask, the result and the evidence the result relied on.
+  If the reviewer still disagrees after one revision, you see both views and decide.
+- **Every write waits for you.** Commands, comments and anything else that changes something
+  pause for your approval, with the other model's review of the proposed action beside it.
+- **Commands in your projects.** Agents can run tests, builds and dev servers in folders you list.
+- **Live terminal and preview.** Watch each command's output as it runs, and open a dev server an
+  agent started right inside the app, at desktop or phone width.
+- **Phone access over Tailscale.** Reach Crosswise from your phone on your own tailnet only,
+  never the public internet.
+- **Live view.** A task board and a 3D view of the agents that are running and what each is doing.
+- **Notes and a morning brief.** Tell it how you like things done, and get a daily brief from GitHub.
 
-## Develop
+## How I use it
 
-Requires Node 22+ and pnpm 10.
+I run Crosswise on my Mac with my Claude Code and Codex sign-ins, so it needs no API keys, and
+open it from my phone over Tailscale. From the phone I start tasks, approve the commands the agents
+want to run, and check the result in the terminal and preview.
+
+## Quick start
+
+You need Node 22.19 or newer, pnpm 10 and git.
 
 ```sh
+git clone https://github.com/Mitanshu21/crosswise.git
+cd crosswise
 pnpm install
-pnpm check   # lint, typecheck, tests, build
+pnpm build
 ```
 
-## Run it
+Crosswise needs both vendors: Claude for one side of every check and GPT for the other. Pick one
+way to reach each.
 
-Crosswise needs both vendors: Claude for one side of every check and GPT for the other.
-
-```sh
-pnpm install && pnpm build
-ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-export OPENAI_API_KEY=...
-node apps/server/dist/main.js        # the app and API on http://127.0.0.1:8787
-```
-
-On your own machine, either side can use the CLI you're signed in to instead of an API key:
+**With your own sign-ins.** On your own machine, either side can use the CLI you're signed in to
+instead of an API key. This needs `claude` (Claude Code) and `codex` (after `codex login`) on the
+`PATH`.
 
 ```sh
 CROSSWISE_CLAUDE_CODE=1 CROSSWISE_CODEX=1 node apps/server/dist/main.js
 ```
 
-This needs `claude` (Claude Code) and `codex` (after `codex login`) on the `PATH`. Calls count
-against your plans' limits and start a process each. The CLI gets none of its own tools and runs
-none of your settings, hooks or plugins: it gets Crosswise's tools only, through a Model Context
-Protocol server on 127.0.0.1 that needs a fresh token each time, so every write still waits for
-your approval here. Usage is known only when the CLI finishes, so the token budget can't stop a
-run partway. It is for personal local use only: Anthropic doesn't allow apps to offer claude.ai login to other people,
-so anyone else needs API keys.
+**With API keys.**
+
+```sh
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+export OPENAI_API_KEY=...
+node apps/server/dist/main.js
+```
+
+Then open `http://127.0.0.1:8787`. You can mix the two, such as Claude Code with an OpenAI key.
+
+To let agents run commands, list your project folders, and set a token:
+
+```sh
+CROSSWISE_TOKEN=$(openssl rand -hex 24) CROSSWISE_PROJECTS=/path/to/project \
+CROSSWISE_CLAUDE_CODE=1 CROSSWISE_CODEX=1 node apps/server/dist/main.js
+```
+
+## Using it
+
+**Tasks.** Type what you want done. The doer works on it, the reviewer checks it, and the board
+shows both. Every model call counts against your token budget for the task.
+
+**Approvals.** When an agent wants to do something that changes anything, the task stops and
+shows the action with the other model's review. Nothing runs until you approve it.
+
+**Commands.** With `CROSSWISE_PROJECTS` set, agents can run commands in those folders, such as
+tests, a build or a dev server. **Always allow here** lets that exact command, with that tool,
+run in that folder without asking again. It is offered only for a short list of plain build and
+test commands, such as `pnpm test`, `npm run dev`, `cargo test`, `make` and `git status`;
+everything else always asks. You can see and remove these under **Notes**.
+
+**Terminal.** Lists every command with its live output, and stops a running one. It shows output
+only: nothing typed there reaches the command.
+
+**Preview.** Shows a dev server an agent started, such as `npm run dev`, live in the app, at full
+width or a phone's. Crosswise notices the local address the command prints, like
+`http://localhost:5173/`, and shows it through its own port, `CROSSWISE_PREVIEW_PORT`.
+
+**Notes.** Tell Crosswise about yourself and how you like things done. Every new task reads them,
+and only you can change them: nothing a model reads or writes can.
+
+**Morning brief.** With the GitHub tools on, **Brief me now** starts a brief, and
+`CROSSWISE_BRIEF_AT` starts one every day. Each brief is a real run of both models.
+
+## Your own sign-ins
+
+Calls through Claude Code or Codex count against your plans' limits and start a process each. The
+CLI gets none of its own tools and runs none of your settings, hooks or plugins: it gets
+Crosswise's tools only, through a Model Context Protocol server on 127.0.0.1 that needs a fresh
+token each time, so every write still waits for your approval here. Usage is known only when the
+CLI finishes, so the token budget can't stop a run partway. It is for personal local use only:
+Anthropic doesn't allow apps to offer claude.ai login to other people, so anyone else needs API
+keys.
+
+## Storage
 
 Tasks live in memory unless `CROSSWISE_DATABASE_URL` points at Postgres; the table is created on
-first start. Use one server per database. Database tests run when `CROSSWISE_TEST_DATABASE_URL` points at a scratch database.
+first start. Use one server per database. Notes and morning briefs are kept there too; without a
+database a restart forgets briefs already run. Database tests run when
+`CROSSWISE_TEST_DATABASE_URL` points at a scratch database.
 
-With the GitHub tools on, **Brief me now** in the app starts a morning brief, and
-`CROSSWISE_BRIEF_AT` starts one every day; each brief is a real run of both models. One that
-started in the two hours before the set time counts as that day's, and only one runs at a time.
-Without a database a restart forgets briefs already run.
+## Security notes
 
-Open **Notes** in the app to tell Crosswise about yourself and how you like things done. Every
-new task reads them, they're kept in the database when there is one, and only you can change
-them: nothing a model reads or writes can.
+- **Commands run as you**, with your permissions, so an approved command can do anything you can.
+  Settings whose names look like secrets (`*_KEY`, `*_TOKEN`, `*_PASSWORD`, `*_URL` and similar)
+  are left out of their environment so they aren't picked up by accident, but a command that goes
+  looking can still find them.
+- **A command you allowed for good** runs whatever the folder's scripts and Makefile say at that
+  time, including changes an agent made, and only in a folder with its own `package.json`,
+  `Cargo.toml`, `go.mod` or `Makefile`, so it never picks one up from a folder above.
+- **Processes.** Commands run with `/bin/sh` in their own process group. Stopping a command, or
+  its task, stops that group; a program that moved itself out of the group keeps running. A server
+  an agent started keeps running until it is stopped or Crosswise exits; if Crosswise crashes, you
+  stop it yourself.
+- **Terminal limits.** Crosswise keeps the last 512,000 characters of each command's output and
+  the 50 most recent finished commands; the terminal opens with the last 256,000 characters. After
+  a dropped connection it picks up where it left off, and on a slow link it skips older output to
+  stay current, marking the gap.
+- **The preview is another origin**, so its pages can't read your token or call the Crosswise API.
+  It forwards only to ports a running command printed, passes WebSockets for live reload, and,
+  with `CROSSWISE_TOKEN` set, lets in only a browser the app sent there. It exists only with
+  `CROSSWISE_PROJECTS`, speaks plain HTTP, and needs its port free and reachable wherever the app
+  is opened. Every dev server shares its origin, so service workers are off there.
+- **Commands only work while Crosswise listens on localhost**, and need `CROSSWISE_TOKEN` when
+  `CROSSWISE_ALLOWED_HOSTS` is set.
+- **Behind a reverse proxy**, list its host name in `CROSSWISE_ALLOWED_HOSTS` and have it pass the
+  browser's Host through (`proxy_set_header Host $host;` in nginx): a browser's Origin must match
+  the Host the server sees, port included.
 
-`CROSSWISE_PROJECTS` lets agents run commands in those folders, such as tests, a build or a dev
-server. Each command waits for your approval, with the other model's review beside it. **Always
-allow here** lets that exact command, with that tool, run in that folder without asking again. It
-is offered only for a short list of plain build and test commands, such as `pnpm test`,
-`npm run dev`, `cargo test`, `make` and `git status`; everything else always asks. A command
-allowed this way runs whatever the folder's scripts and Makefile say at that time, including
-changes an agent made, and only in a folder with its own `package.json`, `Cargo.toml`, `go.mod` or
-`Makefile`, so it never picks one up from a folder above. You can see and remove these under
-**Notes**.
-
-Commands run as you, with your permissions, so an approved command can do anything you can.
-Settings whose names look like secrets (`*_KEY`, `*_TOKEN`, `*_PASSWORD`, `*_URL` and similar) are
-left out of their environment so they aren't picked up by accident, but a command that goes looking
-can still find them. They run with `/bin/sh` in their own process group. Stopping a command, or its
-task, stops that group; a program that moved itself out of the group keeps running. A server an
-agent started keeps running until it is stopped or Crosswise exits; if Crosswise crashes, you
-stop it yourself. **Terminal** in the app lists every command with its live output, and stops a
-running one. It shows output only: nothing typed there reaches the command. Crosswise keeps the
-last 512,000 characters of each command's output and the 50 most recent finished commands; the
-terminal opens with the last 256,000 characters. After a dropped connection it picks up where it
-left off, and on a slow link it skips older output to stay current, marking the gap.
-
-**Preview** shows a dev server an agent started, such as `npm run dev`, live in the app, at full
-width or a phone's. Crosswise notices the local address the command prints, like
-`http://localhost:5173/`, and shows that server through its own port, `CROSSWISE_PREVIEW_PORT`
-(the app's port plus one). That makes the preview another origin, so its pages can't read your
-token or call the Crosswise API. It forwards only to ports a running command printed, passes
-WebSockets for live reload, and, with `CROSSWISE_TOKEN` set, lets in only a browser the app sent
-there. It exists only with `CROSSWISE_PROJECTS`, speaks plain HTTP, and needs its port free and
-reachable wherever the app is opened. Every dev server shares its origin, so service workers are
-off there.
-
-Commands only work while Crosswise listens on localhost, need `CROSSWISE_TOKEN`
-when `CROSSWISE_ALLOWED_HOSTS` is set.
-
-Behind a reverse proxy, list its host name in `CROSSWISE_ALLOWED_HOSTS` and have it pass the
-browser's Host through (`proxy_set_header Host $host;` in nginx): a browser's Origin must match
-the Host the server sees, port included.
-
-### On your phone, over Tailscale
+## On your phone, over Tailscale
 
 Crosswise stays on this machine, and [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
 makes it reachable from your other devices on your tailnet only, over HTTPS. Never use Funnel for
@@ -122,7 +164,7 @@ than one name, comma-separated. `tailscale serve reset` turns off everything Ser
 request with `X-Forwarded-Host` or `X-Forwarded-Proto` as one through Serve, so put no other proxy
 in front of it then.
 
-#### If your phone can't open the link
+### If your phone can't open the link
 
 First, on the computer:
 
@@ -159,8 +201,17 @@ It needs the `tailscale` command on the `PATH`, and the address when Crosswise s
 Tailscale first. A firewall on the computer may ask to let `node` accept connections.
 `CROSSWISE_TAILSCALE_IP=0` turns it off.
 
+## Develop
+
+```sh
+pnpm install
+pnpm check   # lint, build, typecheck, tests
+```
+
 To work on the app with hot reload, run `pnpm --filter @crosswise/web dev` beside the server and
 open `http://localhost:5173`; it sends `/api` calls to the server.
+
+## Configuration
 
 | Variable                            | Default                           | What it does                                                                                                                                                          |
 | ----------------------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
