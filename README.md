@@ -85,8 +85,10 @@ CROSSWISE_PROJECTS=/path/to/project pnpm start
 
 ## Using it
 
-**Tasks.** Type what you want done. The doer works on it, the reviewer checks it, and the board
-shows both. Every model call counts against your token budget for the task.
+**Tasks.** Type what you want done and press Enter; Shift+Enter starts a new line. On a phone,
+Enter adds a line and the button sends. The doer works on it, the reviewer checks it, and the board
+shows both. Every model call counts against your token budget for the task. A chat that ends
+without an answer says why and has **Ask again**.
 
 **Approvals.** When an agent wants to do something that changes anything, the task stops and
 shows the action with the other model's review. Nothing runs until you approve it.
@@ -140,7 +142,11 @@ For each task:
 
 1. **Its own folder.** Crosswise makes a git worktree and branch for it, under
    `~/.crosswise/worktrees`, from the commit your project is on. It waits while your project has
-   uncommitted changes, and starts by itself once they're committed.
+   uncommitted changes, and starts by itself once they're committed. The task shows how many
+   files and which ones, and says when they keep changing, as when an editor, a dev server or
+   another agent is writing there. **Use last commit** starts it now from your last commit
+   without those files, and leaves them as they are; merging it later still needs them committed
+   or stashed. Crosswise never commits your files for you.
 2. **The agent edits.** Claude Code gets only its file tools and Codex only its patch tool, both
    held to that folder, with no shell and no web. Commands go through Crosswise, and only ones
    you allowed for good in that project, or its test and setup commands, run; anything else is
@@ -154,7 +160,10 @@ For each task:
    to `origin`, never forced.
 
 Add and follow tasks on the project's **Tasks** tab. Each row shows where the task is and one line
-about it; a ready task can be merged from the row. Open a task to see its stages, how many files it
+about it; a task that waits or stopped says why, with the fix one press away, and a ready task can
+be merged from the row. A task that reads like a question, such as "what tech stack are we
+using?", is offered as a chat about the project instead, since a queued task is for changes; **Add
+to queue** still queues it. A task that made no changes offers the same. Open a task to see its stages, how many files it
 changed with lines added and removed, the test result, the review and the diff. A project with no
 commits yet waits for its first one. Pause and resume the queue beside the project page on a wide
 screen, or in **Settings**.
@@ -297,6 +306,10 @@ Tailscale first. A firewall on the computer may ask to let `node` accept connect
 pnpm install
 pnpm check   # lint, build, typecheck, tests
 ```
+
+`pnpm --filter @crosswise/web e2e` runs the app in a real browser, at a desktop and a phone size,
+against a stand-in server with fixed data, so no model is called. It needs Chromium from
+`pnpm --filter @crosswise/web exec playwright install chromium`; CI runs it on every change.
 
 To work on the app with hot reload, run `pnpm --filter @crosswise/web dev` beside the server and
 open `http://localhost:5173`; it sends `/api` calls to the server.

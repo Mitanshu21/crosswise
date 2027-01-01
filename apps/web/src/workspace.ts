@@ -18,6 +18,56 @@ export const queueLabel: Record<QueueStatus, string> = {
   pushed: "Pushed",
 };
 
+const files = (n: number) => `${n} uncommitted ${n === 1 ? "file" : "files"}`;
+
+/**
+ * The pill on a task's row: for a task that waits or stopped, what it waits on or why it stopped,
+ * never a bare "Waiting on you".
+ */
+export function queuePill(item: QueueItem): string {
+  if (item.status === "blocked" && item.wait) {
+    return {
+      uncommitted: "Uncommitted files",
+      "no-commits": "No commits yet",
+      "no-branch": "No branch",
+    }[item.wait.kind];
+  }
+  if (item.status === "parked" && item.stop) {
+    return {
+      "no-changes": "No changes",
+      "still-wrong": "Still wrong",
+      setup: "Setup failed",
+      limit: "Limit reached",
+      error: "Stopped",
+    }[item.stop];
+  }
+  return queueLabel[item.status];
+}
+
+/** The line under a waiting or stopped task's title: the reason, then what to do, in a few words. */
+export function queueReason(item: QueueItem): string | undefined {
+  const firstLine = item.note?.split("\n").find(Boolean);
+  if (item.status === "blocked") {
+    const { wait } = item;
+    if (wait?.kind === "uncommitted") {
+      return wait.changing
+        ? `${files(wait.count)}, still changing: another app may be editing`
+        : `${files(wait.count)}: commit ${wait.count === 1 ? "it" : "them"}, or start from the last commit`;
+    }
+    if (wait?.kind === "no-commits") return "Make a first commit, and it starts";
+    if (wait?.kind === "no-branch") return "Check out a branch, and it starts";
+    return firstLine;
+  }
+  if (item.status === "parked") {
+    if (item.stop === "no-changes") return "It made no changes. To ask about the code, use Chat";
+    if (item.stop === "still-wrong") return "Still not right after one send-back";
+    if (item.stop === "setup") return "The setup command failed: check Project settings";
+    if (item.stop === "limit") return "It spent its token limit";
+    return firstLine;
+  }
+  return undefined;
+}
+
 export type ProjectState = "needs" | "working" | "idle" | "missing";
 
 /** The dot's look for each state, the same in the sidebar and on Home. */
@@ -82,3 +132,21 @@ export const within = (path: string, folder: string) =>
   path === folder || path.startsWith(folder.endsWith("/") ? folder : `${folder}/`);
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+const QUESTION =
+  /^(what|what's|whats|which|why|where|who|when|how|is|are|does|did|was|were|explain|describe|tell me|show me|list|summari[sz]e|walk me through)\b/i;
+/** A polite ask to do something, like "Can you add dark mode?", is a task, not a question. */
+const ASKS_TO_DO = /^((can|could|would|will) you|please|pls)\b/i;
+const CHANGE_WORDS =
+  /\b(add|fix|make|change|update|remove|delete|create|implement|refactor|rename|write|build|move|replace|upgrade|set up)\b/i;
+
+/**
+ * True when a queue task reads like a question about the code, which a chat answers without
+ * changing files: a queued task that changes nothing just stops.
+ */
+export function looksLikeQuestion(text: string): boolean {
+  const ask = text.trim();
+  if (!ask || ASKS_TO_DO.test(ask)) return false;
+  if (QUESTION.test(ask)) return true;
+  return ask.endsWith("?") && !CHANGE_WORDS.test(ask);
+}

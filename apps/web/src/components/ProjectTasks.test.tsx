@@ -212,6 +212,126 @@ describe("ProjectTasks", () => {
     expect(calls.filter((c) => c.url === "/api/queue" && c.method === "POST")).toHaveLength(2);
   });
 
+  it("adds a task on Enter, but not on Shift+Enter or while a word is being composed", async () => {
+    const { calls } = setup(queue(), () => item({}));
+    const box = screen.getByLabelText("A coding task for app");
+    const posts = () => calls.filter((c) => c.url === "/api/queue" && c.method === "POST").length;
+    fireEvent.change(box, { target: { value: "Add a toggle" } });
+    for (const key of [
+      { key: "Enter", shiftKey: true },
+      { key: "Enter", isComposing: true },
+      // Safari marks the Enter that confirms an input method's word only by this key code.
+      { key: "Enter", keyCode: 229 },
+    ]) {
+      await act(async () => {
+        fireEvent.keyDown(box, key);
+      });
+    }
+    expect(posts()).toBe(0);
+    await act(async () => {
+      fireEvent.keyDown(box, { key: "Enter" });
+    });
+    expect(posts()).toBe(1);
+  });
+
+  it("on a touch screen, keeps Enter for a new line and sends with the button", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)" }));
+    const { calls } = setup(queue(), () => item({}));
+    const box = screen.getByLabelText("A coding task for app");
+    fireEvent.change(box, { target: { value: "Add a toggle" } });
+    const enter = fireEvent.keyDown(box, { key: "Enter" });
+    expect(enter).toBe(true); // not prevented, so the keyboard adds its line
+    expect(calls.some((c) => c.url === "/api/queue")).toBe(false);
+    expect(screen.queryByText(/Enter to add/)).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Add to queue" }));
+    });
+    expect(calls.filter((c) => c.url === "/api/queue")).toHaveLength(1);
+  });
+
+  it("says what a waiting task waits on, lists the files, and offers both ways on", async () => {
+    const files = Array.from({ length: 20 }, (_, i) => `src/f${i}.ts`);
+    const waiting = item({
+      status: "blocked",
+      note: "31 files in app aren't committed.",
+      wait: { kind: "uncommitted", count: 31, files, changing: true },
+    });
+    const list = setup(queue({ items: [waiting] }));
+    expect(screen.queryByText("Waiting on you")).toBeNull();
+    expect(screen.getByText("Uncommitted files")).toBeTruthy();
+    expect(
+      screen.getByText("31 uncommitted files, still changing: another app may be editing"),
+    ).toBeTruthy();
+    const use = screen.getByRole("button", { name: "Use last commit" });
+    expect(use.getAttribute("title")).toBe(
+      "Start from your last commit. Your 31 uncommitted files aren't included, and stay as they are.",
+    );
+    await act(async () => {
+      fireEvent.click(use);
+    });
+    expect(list.calls.some((c) => c.url === "/api/queue/q1/from-last-commit")).toBe(true);
+    list.view.unmount();
+
+    const opened = setup(queue({ items: [waiting] }), undefined, "q1");
+    expect(screen.queryByText("Waiting on you")).toBeNull();
+    expect(screen.getByText("Uncommitted files")).toBeTruthy();
+    expect(screen.getByText("These 31 files aren't committed:")).toBeTruthy();
+    expect(screen.getByText("src/f19.ts")).toBeTruthy();
+    expect(screen.getByText("and 11 more")).toBeTruthy();
+    expect(
+      screen.getByText(/Merging the task later\s+still needs them committed or stashed/),
+    ).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    });
+    expect(opened.calls.some((c) => c.url === "/api/queue/q1/retry")).toBe(true);
+  });
+
+  it("turns a question into a chat, and still queues it if asked", async () => {
+    location.hash = "#/";
+    const { calls } = setup(queue(), (url) =>
+      url === "/api/tasks"
+        ? json(
+            {
+              id: "c7",
+              ask: "x",
+              status: "working",
+              doer: "anthropic",
+              reviewer: "openai",
+              verdicts: [],
+              usage: { inputTokens: 0, outputTokens: 0 },
+              createdAt: 1,
+              updatedAt: 1,
+            },
+            201,
+          )
+        : item({}),
+    );
+    const box = screen.getByLabelText("A coding task for app");
+    fireEvent.change(box, { target: { value: "what tech stack we're using" } });
+    expect(screen.getByText(/This reads like a question/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Ask in Chat" })).toBeTruthy();
+    await act(async () => {
+      fireEvent.keyDown(box, { key: "Enter" });
+    });
+    expect(calls.find((c) => c.url === "/api/tasks")?.body).toEqual({
+      ask: "what tech stack we're using",
+      project: "/code/app",
+    });
+    expect(calls.some((c) => c.url === "/api/queue")).toBe(false);
+    expect(location.hash).toBe("#/chats/c7");
+
+    fireEvent.change(box, { target: { value: "which files handle login?" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Add to queue" }));
+    });
+    expect(calls.find((c) => c.url === "/api/queue")?.body).toMatchObject({
+      ask: "which files handle login?",
+    });
+    fireEvent.change(box, { target: { value: "Add a dark mode toggle" } });
+    expect(screen.queryByText(/This reads like a question/)).toBeNull();
+  });
+
   it("merges from the row, and shows what went wrong", async () => {
     const { calls } = setup(
       queue({ items: [item({ status: "ready", base: { branch: "main", sha: "s" } })] }),
@@ -278,7 +398,7 @@ describe("ProjectTasks", () => {
     expect(calls.find((c) => c.method === "DELETE")?.url).toBe("/api/queue/q1");
   });
 
-  it("moves, cancels and starts over tasks", async () => {
+  it("moves, cancels and tries stopped tasks again", async () => {
     const { calls, view } = setup(queue({ items: [item({ id: "w" })] }), undefined, "w");
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Move up" }));
@@ -291,7 +411,7 @@ describe("ProjectTasks", () => {
       "p",
     );
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Start over" }));
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     });
     expect(calls.map((c) => c.url)).toEqual(
       expect.arrayContaining(["/api/queue/w/up", "/api/queue/w/cancel"]),

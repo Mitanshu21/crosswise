@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import type { TaskStatus, TaskView, Vendor } from "../types";
 
 export const vendorName: Record<Vendor, string> = { anthropic: "Claude", openai: "GPT" };
@@ -93,4 +93,19 @@ export function Chip({
       {children}
     </span>
   );
+}
+
+/** A touch screen's keyboard has no Shift+Enter, so there Enter adds a line and the button sends. */
+export const onTouchScreen = (): boolean =>
+  typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+
+/**
+ * True for the Enter that sends a box: not Shift+Enter, which adds a line, and not the Enter that
+ * confirms a word being typed with an input method (Hindi, Japanese, ...), which Safari marks only
+ * with key code 229. Cmd or Ctrl+Enter sends everywhere, a touch screen too.
+ */
+export function sendsOnEnter(e: KeyboardEvent<HTMLTextAreaElement>): boolean {
+  if (e.key !== "Enter" || e.shiftKey || e.altKey) return false;
+  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return false;
+  return e.metaKey || e.ctrlKey || !onTouchScreen();
 }

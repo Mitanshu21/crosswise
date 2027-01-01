@@ -5,7 +5,14 @@ import { App } from "./App";
 import { StoreContext } from "./hooks";
 import { createStore } from "./store";
 import type { ApprovalView, ProjectGit, ProjectInfo, QueueItem, QueueView } from "./types";
-import { inbox, projectCounts, projectState } from "./workspace";
+import {
+  inbox,
+  looksLikeQuestion,
+  projectCounts,
+  projectState,
+  queuePill,
+  queueReason,
+} from "./workspace";
 
 afterEach(() => {
   cleanup();
@@ -433,6 +440,112 @@ describe("workspace", () => {
     const sidebar = screen.getAllByRole("navigation", { name: "Projects" })[0] as HTMLElement;
     expect(within(sidebar).queryByText("shop")).toBeNull();
     expect(within(sidebar).getByText("blog")).toBeTruthy();
+  });
+});
+
+describe("why a task waits or stopped", () => {
+  it("tells a question about the code from a change to make", () => {
+    for (const ask of [
+      "what tech stack we're using",
+      "Which files handle login?",
+      "How does the queue pick a reviewer",
+      "explain the build setup",
+      "Does it use Redux?",
+      "the login page is slow?",
+    ])
+      expect([ask, looksLikeQuestion(ask)]).toEqual([ask, true]);
+    for (const ask of [
+      "Add a dark mode toggle",
+      "Can you add dark mode?",
+      "Please fix the login bug",
+      "Fix the failing test?",
+      "Do a refactor of the store",
+      "",
+    ])
+      expect([ask, looksLikeQuestion(ask)]).toEqual([ask, false]);
+  });
+
+  it("names the reason and the next step, never a bare Waiting on you", () => {
+    const files = Array.from({ length: 20 }, (_, i) => `src/f${i}.ts`);
+    const waiting = item({
+      status: "blocked",
+      wait: { kind: "uncommitted", count: 31, files, changing: true },
+    });
+    expect(queuePill(waiting)).toBe("Uncommitted files");
+    expect(queueReason(waiting)).toBe(
+      "31 uncommitted files, still changing: another app may be editing",
+    );
+    const one = item({ status: "blocked", wait: { kind: "uncommitted", count: 1, files: ["a"] } });
+    expect(queueReason(one)).toBe("1 uncommitted file: commit it, or start from the last commit");
+    expect(queuePill(item({ status: "blocked", wait: { kind: "no-commits" } }))).toBe(
+      "No commits yet",
+    );
+    expect(queuePill(item({ status: "parked", stop: "no-changes" }))).toBe("No changes");
+    expect(
+      queueReason(item({ status: "parked", stop: "setup", note: "The setup command failed:\nx" })),
+    ).toBe("The setup command failed: check Project settings");
+    // Saved before tasks said why: the note still shows.
+    const old = item({ status: "blocked", note: "shop has 2 uncommitted files." });
+    expect(queuePill(old)).toBe("Waiting on you");
+    expect(queueReason(old)).toBe("shop has 2 uncommitted files.");
+  });
+
+  it("shows on Home why each task waits, with the fix one press away", async () => {
+    const waiting = item({
+      id: "w",
+      status: "blocked",
+      updatedAt: 2,
+      wait: { kind: "uncommitted", count: 31, files: ["a.ts"], changing: true },
+    });
+    const empty = item({
+      id: "n",
+      ask: "what tech stack we're using",
+      status: "parked",
+      stop: "no-changes",
+      updatedAt: 1,
+    });
+    const { calls } = start({
+      items: [waiting, empty],
+      answer: (url, init) =>
+        url === "/api/tasks" && init?.method === "POST"
+          ? json(
+              {
+                id: "c1",
+                ask: "x",
+                status: "working",
+                doer: "anthropic",
+                reviewer: "openai",
+                verdicts: [],
+                usage: { inputTokens: 0, outputTokens: 0 },
+                createdAt: 1,
+                updatedAt: 1,
+              },
+              201,
+            )
+          : undefined,
+    });
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    expect(within(needs).queryByText("Waiting on you")).toBeNull();
+    expect(within(needs).getByText("Uncommitted files")).toBeTruthy();
+    expect(
+      within(needs).getByText(
+        "shop · 31 uncommitted files, still changing: another app may be editing",
+      ),
+    ).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(within(needs).getByRole("button", { name: "Use last commit" }));
+    });
+    expect(
+      calls.some((c) => c.url === "/api/queue/w/from-last-commit" && c.method === "POST"),
+    ).toBe(true);
+    await act(async () => {
+      fireEvent.click(within(needs).getByRole("button", { name: "Ask in Chat" }));
+    });
+    expect(calls.find((c) => c.url === "/api/tasks")?.body).toEqual({
+      ask: "what tech stack we're using",
+      project: "/home/mit/shop",
+    });
+    expect(location.hash).toBe("#/chats/c1");
   });
 });
 

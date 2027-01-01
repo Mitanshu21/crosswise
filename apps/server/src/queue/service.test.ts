@@ -183,6 +183,7 @@ describe("QueueService", () => {
     const item = await until(service, id, ["ready", "parked"]);
     expect(item.status).toBe("parked");
     expect(item.note).toContain("after one send-back");
+    expect(item.stop).toBe("still-wrong");
     expect(item.attempts.map((a) => a.tests?.ok)).toEqual([false, false]);
     expect(agent.requests[1]?.prompt).toContain("The tests failed");
     expect(existsSync(item.folder as string)).toBe(true);
@@ -225,6 +226,7 @@ describe("QueueService", () => {
     const item = await until(service, id, ["ready", "parked"]);
     expect(item.status).toBe("parked");
     expect(item.note).toContain("made no changes");
+    expect(item.stop).toBe("no-changes");
     expect(item.attempts[0]?.summary).toBe("Nothing to do: it already says hello.");
     expect(reviewers.openai.requests).toHaveLength(0);
   });
@@ -287,11 +289,61 @@ describe("QueueService", () => {
     writeFileSync(join(folder, "draft.md"), "work in progress\n");
     const { id } = service.add(folder, "Add c.txt");
     const blocked = await until(service, id, ["blocked"]);
-    expect(blocked.note).toContain("1 uncommitted file. Commit or stash it, and");
+    expect(blocked.wait).toEqual({ kind: "uncommitted", count: 1, files: ["draft.md"] });
+    expect(blocked.note).toBe(
+      "1 file in app isn't committed. Commit or stash it, or start from the last commit without it.",
+    );
     expect(agent.requests).toHaveLength(0);
     sh(folder, "add", ".");
     sh(folder, "commit", "-q", "-m", "Draft");
     expect((await until(service, id, ["ready"])).base?.sha).toBe(sh(folder, "rev-parse", "HEAD"));
+  });
+
+  it("keeps the count current, and says when the files keep changing", async () => {
+    const agent = new FakeAgent("anthropic", writes("c.txt", "c\n"));
+    const { service, project: folder } = await setup({ anthropic: agent });
+    writeFileSync(join(folder, "a.md"), "1\n");
+    const { id } = service.add(folder, "Add c.txt");
+    await until(service, id, ["blocked"]);
+    // Something else keeps writing: more files, then the same file again.
+    writeFileSync(join(folder, "b.md"), "2\n");
+    const more = async (check: (item: QueueItem) => boolean) => {
+      for (let i = 0; i < 200; i++) {
+        const item = service.get(id);
+        if (item && check(item)) return item;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error(`never: ${JSON.stringify(service.get(id)?.wait)}`);
+    };
+    const changing = await more((i) => i.wait?.kind === "uncommitted" && i.wait.count === 2);
+    expect(changing.wait).toMatchObject({ changing: true, files: ["a.md", "b.md"] });
+    expect(changing.note).toContain(
+      "They keep changing, so another app, such as an editor, a dev server or another agent, may be writing there.",
+    );
+    // Left alone, it stops saying so.
+    const settled = await more((i) => i.wait?.kind === "uncommitted" && !i.wait.changing);
+    expect(settled.note).toBe(
+      "2 files in app aren't committed. Commit or stash them, or start from the last commit without them.",
+    );
+    expect(agent.requests).toHaveLength(0);
+  });
+
+  it("starts from the last commit on request, leaving uncommitted files out and untouched", async () => {
+    const agent = new FakeAgent("anthropic", writes("c.txt", "c\n"));
+    const { service, project: folder } = await setup({ anthropic: agent });
+    writeFileSync(join(folder, "draft.md"), "work in progress\n");
+    const { id } = service.add(folder, "Add c.txt");
+    await until(service, id, ["blocked"]);
+    service.startFromLastCommit(id);
+    const ready = await until(service, id, ["ready", "parked"]);
+    expect(ready).toMatchObject({ status: "ready", fromLastCommit: true });
+    expect(ready.wait).toBeUndefined();
+    expect(ready.base?.sha).toBe(sh(folder, "rev-parse", "HEAD"));
+    expect(existsSync(join(ready.folder as string, "draft.md"))).toBe(false);
+    expect(readFileSync(join(folder, "draft.md"), "utf8")).toBe("work in progress\n");
+    // Merging still waits for them to be committed or stashed.
+    await expect(service.merge(id)).rejects.toThrow(/Commit or stash/);
+    expect(() => service.startFromLastCommit(id)).toThrow("Only a task waiting on uncommitted");
   });
 
   it("waits for a first commit in a folder just made with git init", async () => {
@@ -307,6 +359,8 @@ describe("QueueService", () => {
     expect(blocked.note).toBe(
       "app has no commits yet. Make a first commit, and the task starts by itself.",
     );
+    expect(blocked.wait).toEqual({ kind: "no-commits" });
+    expect(() => service.startFromLastCommit(id)).toThrow("Only a task waiting on uncommitted");
     expect(agent.requests).toHaveLength(0);
     writeFileSync(join(folder, "README.md"), "# App\n");
     sh(folder, "add", ".");

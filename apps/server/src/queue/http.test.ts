@@ -160,6 +160,10 @@ describe("/api/queue", () => {
     const { body } = await call("POST", "", { project, ask: "Add d.txt" });
     await until(call, body.id, "ready");
     expect(await call("POST", `/${body.id}/cancel`)).toMatchObject({ status: 409 });
+    expect(await call("POST", `/${body.id}/from-last-commit`)).toMatchObject({
+      status: 409,
+      body: { error: "Only a task waiting on uncommitted files can start without them" },
+    });
     expect((await call("POST", `/${body.id}/explode`)).status).toBe(404);
     expect((await fetch(base)).status).toBe(401);
   });

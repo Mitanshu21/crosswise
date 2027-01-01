@@ -9,10 +9,12 @@ import {
   projectCounts,
   projectDot,
   projectState,
-  queueLabel,
+  queuePill,
+  queueReason,
 } from "../workspace";
 import { describeAction } from "./ApprovalCard";
 import { Composer } from "./Composer";
+import { QueueFixButton } from "./QueueFix";
 import { Button, relativeTime, StatusBadge, taskTitle } from "./ui";
 
 const heading = "px-1 text-sm font-medium text-zinc-500 dark:text-zinc-400";
@@ -215,9 +217,10 @@ function InboxRow({
     open = () => navigate({ page: "chats", id: approval.taskId });
   } else {
     const { item } = entry;
-    pill = queueLabel[item.status];
+    pill = queuePill(item);
     title = item.ask.split("\n")[0] ?? item.ask;
-    line = `${projectName(item.project)}${item.note ? ` · ${item.note.split("\n")[0]}` : ""}`;
+    const reason = queueReason(item) ?? item.note?.split("\n")[0];
+    line = `${projectName(item.project)}${reason ? ` · ${reason}` : ""}`;
     open = () => navigate({ page: "project", folder: item.project, tab: "tasks", task: item.id });
   }
   const merge = async (id: string) => {
@@ -250,6 +253,7 @@ function InboxRow({
           <span className="block truncate text-xs text-zinc-500 dark:text-zinc-400">{line}</span>
         </span>
       </button>
+      {entry.kind === "queue" && <QueueFixButton item={entry.item} onError={onError} />}
       {entry.kind === "queue" && entry.item.status === "ready" && (
         <Button
           variant="primary"

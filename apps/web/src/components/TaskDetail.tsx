@@ -108,16 +108,46 @@ export function TaskDetail({ task }: { task: TaskView }) {
         </section>
       )}
 
-      {(task.status === "failed" || task.status === "cancelled") && (
-        <p className="rounded-xl bg-zinc-100 p-4 text-sm text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
-          {task.status === "cancelled" ? "Stopped." : "This task failed."} {task.error}
-        </p>
-      )}
+      {(task.status === "failed" || task.status === "cancelled") && <Stopped task={task} />}
 
       <footer className="text-xs text-zinc-500 dark:text-zinc-400">
         {(task.usage.inputTokens + task.usage.outputTokens).toLocaleString()} tokens used
       </footer>
     </article>
+  );
+}
+
+/** A chat that ended without an answer: why, and asking the same thing again in one press. */
+function Stopped({ task }: { task: TaskView }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const again = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const chat = await api.createTask(task.ask, task.doer, task.project);
+      navigate({ page: "chats", id: chat.id });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't start the chat");
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="space-y-3 rounded-xl bg-zinc-100 p-4 text-sm text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
+      <p>
+        {task.status === "cancelled"
+          ? "You stopped it."
+          : `It stopped before an answer came back.${task.error ? ` ${task.error}` : ""}`}
+      </p>
+      <Button disabled={busy} onClick={() => void again()}>
+        {busy ? "Starting…" : "Ask again"}
+      </Button>
+      {error && (
+        <p role="alert" className="text-rose-600 dark:text-rose-400">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 
