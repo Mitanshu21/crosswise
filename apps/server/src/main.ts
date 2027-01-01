@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EventBus } from "@crosswise/core";
 import { githubTools, REPO_PATTERN } from "@crosswise/github";
@@ -8,6 +10,13 @@ import {
   DEFAULT_OPENAI_MODEL,
   OpenAIProvider,
 } from "@crosswise/providers";
+import {
+  CommandRules,
+  commandPolicy,
+  fileRuleStore,
+  ProcessManager,
+  shellTools,
+} from "@crosswise/shell";
 import {
   checkTimeZone,
   parseClockTime,
@@ -46,6 +55,41 @@ if ((claudeCode || codex) && env.CROSSWISE_GITHUB_TOKEN) {
   );
 }
 
+// Commands run on this computer, so they are only offered while nothing else can reach the server.
+const projectFolders = (env.CROSSWISE_PROJECTS ?? "")
+  .split(",")
+  .map((folder) => folder.trim())
+  .filter(Boolean);
+if (env.CROSSWISE_PROJECTS !== undefined && projectFolders.length === 0) {
+  fail("CROSSWISE_PROJECTS is set but names no folder: give absolute paths, comma-separated.");
+}
+if (projectFolders.length > 0 && !loopback) {
+  fail("CROSSWISE_PROJECTS runs commands, so CROSSWISE_HOST must be 127.0.0.1, ::1 or localhost.");
+}
+if (projectFolders.length > 0 && env.CROSSWISE_ALLOWED_HOSTS?.trim() && !env.CROSSWISE_TOKEN) {
+  fail(
+    "CROSSWISE_PROJECTS runs commands, so set CROSSWISE_TOKEN when CROSSWISE_ALLOWED_HOSTS lets other names reach the server.",
+  );
+}
+if (projectFolders.length > 0 && (claudeCode || codex)) {
+  fail(
+    "CROSSWISE_CLAUDE_CODE and CROSSWISE_CODEX can't run commands yet: unset them or CROSSWISE_PROJECTS.",
+  );
+}
+let processes: ProcessManager | undefined;
+let rules: CommandRules | undefined;
+if (projectFolders.length > 0) {
+  try {
+    processes = await ProcessManager.create({ projects: projectFolders });
+    const rulesFile =
+      env.CROSSWISE_RULES_FILE ?? join(homedir(), ".crosswise", "command-rules.json");
+    rules = new CommandRules(fileRuleStore(rulesFile));
+    await rules.load();
+  } catch (error) {
+    fail(`Could not set up commands: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
 let providers: ConstructorParameters<typeof TaskService>[0]["providers"];
 try {
   const claude = env.CROSSWISE_ANTHROPIC_MODEL ? { model: env.CROSSWISE_ANTHROPIC_MODEL } : {};
@@ -82,9 +126,10 @@ if (env.CROSSWISE_GITHUB_REPOS !== undefined) {
     fail("CROSSWISE_GITHUB_REPOS is set, but CROSSWISE_GITHUB_TOKEN isn't.");
   }
 }
-const tools = env.CROSSWISE_GITHUB_TOKEN
+const github = env.CROSSWISE_GITHUB_TOKEN
   ? githubTools({ token: env.CROSSWISE_GITHUB_TOKEN, repos: githubRepos })
   : [];
+const tools = [...github, ...(processes ? shellTools(processes) : [])];
 
 const notes = new Notes(store ? { store } : {});
 try {
@@ -97,7 +142,7 @@ const briefAt = env.CROSSWISE_BRIEF_AT?.trim();
 const briefTime = briefAt === undefined ? undefined : parseClockTime(briefAt);
 if (briefAt !== undefined && !briefTime)
   fail("CROSSWISE_BRIEF_AT must be a 24-hour time such as 08:30.");
-if (briefTime && tools.length === 0) {
+if (briefTime && github.length === 0) {
   fail(
     "The morning brief reads GitHub: set CROSSWISE_GITHUB_TOKEN too, or unset CROSSWISE_BRIEF_AT.",
   );
@@ -117,6 +162,7 @@ const tasks = new TaskService({
   onChange: (change) => http?.broadcast(change),
   tools,
   notes: () => notes.get().text,
+  ...(processes && rules ? { policy: commandPolicy(processes, rules) } : {}),
   ...(store ? { store } : {}),
 });
 try {
@@ -153,13 +199,15 @@ http = createHttpServer({
   allowedHostnames,
   notes,
   features: {
-    github: tools.length > 0,
+    github: github.length > 0,
+    ...(processes ? { projects: processes.projects } : {}),
     brief: briefTime && briefAt ? { at: briefAt, timeZone } : null,
   },
-  ...(tools.length > 0
+  ...(github.length > 0
     ? { startBrief: () => startBrief(tasks), briefRunning: () => runningBrief(tasks) }
     : {}),
   ...(site ? { site } : {}),
+  ...(rules ? { rules } : {}),
   ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
 });
 http.server.on("error", (error) =>
@@ -171,10 +219,11 @@ http.server.listen(port, host, () => {
   const app = site
     ? `Crosswise on ${where}`
     : `Crosswise API on ${where} (no web app: run pnpm build to serve it here)`;
-  const github = tools.length
+  const githubNote = github.length
     ? `; GitHub tools on${githubRepos.length ? ` for ${githubRepos.join(", ")}` : ""}`
     : "";
-  console.log(app + github);
+  const commandsNote = processes ? `; commands in ${processes.projects.join(", ")}` : "";
+  console.log(app + githubNote + commandsNote);
   if (briefTime) {
     const schedule = scheduleBriefs({ tasks, time: briefTime, timeZone });
     briefs = schedule;
@@ -192,6 +241,11 @@ async function shutdown(signal: string): Promise<void> {
   console.log(`Stopping (${signal})`);
   briefs?.stop();
   http?.server.close();
+  // A command that ignores even SIGKILL's wait for its output must not keep the server up.
+  await Promise.race([
+    processes?.stopAll().catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, 5000).unref()),
+  ]);
   http?.server.closeAllConnections();
   const flushed = await Promise.race([
     tasks.flush().then(() => true),

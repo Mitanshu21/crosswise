@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { EventBus, Vendor } from "@crosswise/core";
+import type { CommandRules } from "@crosswise/shell";
 import { MAX_NOTES, type Notes, NotesConflictError } from "./notes.js";
 import type { StaticSite } from "./static.js";
 import type { TaskChange, TaskService, TaskView } from "./tasks.js";
@@ -26,8 +27,17 @@ export interface HttpOptions {
   startBrief?: () => TaskView;
   /** The brief still running, if any; a second one isn't started while it is. */
   briefRunning?: () => TaskView | undefined;
+  /** The commands the person allowed for good, listed and removed at /api/command-rules. */
+  rules?: CommandRules;
   /** What this server can do, shown by /api/health so the app can offer it. */
-  features?: { github: boolean; brief: { at: string; timeZone: string } | null };
+  features?: Features;
+}
+
+export interface Features {
+  github: boolean;
+  brief: { at: string; timeZone: string } | null;
+  /** The folders commands run in, when commands are on. */
+  projects?: readonly string[];
 }
 
 const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"];
@@ -155,13 +165,29 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
       }
     }
 
+    if (resource === "command-rules" && options.rules) {
+      if (method === "GET" && !id) return json(res, 200, options.rules.list());
+      if (method === "DELETE" && id && !action) {
+        if (!(await options.rules.remove(id))) throw new HttpError(404, "No such rule");
+        return json(res, 200, { ok: true });
+      }
+    }
+
     if (resource === "approvals") {
       if (method === "GET" && !id) return json(res, 200, tasks.approvals());
       if (method === "POST" && id && !action) {
         const body = await readJson(req);
         if (typeof body.approved !== "boolean")
           throw new HttpError(400, "approved must be a boolean");
-        if (!tasks.answer(id, body.approved)) throw new HttpError(404, "No such approval waiting");
+        if (body.remember !== undefined && typeof body.remember !== "boolean")
+          throw new HttpError(400, "remember must be a boolean");
+        let answered: boolean;
+        try {
+          answered = await tasks.answer(id, body.approved, body.remember === true);
+        } catch (error) {
+          throw new HttpError(400, error instanceof Error ? error.message : String(error));
+        }
+        if (!answered) throw new HttpError(404, "No such approval waiting");
         return json(res, 200, { ok: true });
       }
     }

@@ -127,6 +127,79 @@ describe("App", () => {
     expect(screen.getByText(/Second opinion unavailable: GPT timed out/)).toBeTruthy();
   });
 
+  it("shows a command with its folder, and Always allow here remembers it", async () => {
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    renderWith(
+      [task({ status: "needs_you", verdicts: [] }, ["result"])],
+      [
+        {
+          id: "ap3",
+          taskId: "t1",
+          tool: "run_command",
+          input: { command: "pnpm test", cwd: "web" },
+          verdict: { verdict: "pass", issues: [], confidence: 0.8 },
+          standing: { folder: "/Users/mit/app/web" },
+          createdAt: 0,
+        },
+      ],
+    );
+    expect(
+      screen.getByRole("heading", { name: "Run this command in /Users/mit/app/web?" }),
+    ).toBeTruthy();
+    expect(screen.getByText("pnpm test")).toBeTruthy();
+    expect(screen.getByText(/doing whatever this folder's scripts say at that time/)).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Always allow here" }));
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/approvals/ap3",
+      expect.objectContaining({ body: JSON.stringify({ approved: true, remember: true }) }),
+    );
+  });
+
+  it("warns when a command has characters that don't show", () => {
+    renderWith(
+      [task({ status: "needs_you", verdicts: [] }, ["result"])],
+      [
+        {
+          id: "ap5",
+          taskId: "t1",
+          tool: "run_command",
+          input: { command: "ls \u202e# txt.exe" },
+          verdict: null,
+          standing: { folder: "/app", risk: "it uses shell syntax" },
+          createdAt: 0,
+        },
+      ],
+    );
+    expect(screen.getByRole("alert").textContent).toBe(
+      "This command has hidden characters, so it may not be what it looks like.",
+    );
+  });
+
+  it("says why a risky command always asks, and doesn't offer to allow it for good", () => {
+    renderWith(
+      [task({ status: "needs_you", verdicts: [] }, ["result"])],
+      [
+        {
+          id: "ap4",
+          taskId: "t1",
+          tool: "start_process",
+          input: { command: "rm -rf dist && pnpm dev" },
+          verdict: null,
+          standing: { folder: "/app", risk: "it deletes files" },
+          createdAt: 0,
+        },
+      ],
+    );
+    expect(screen.getByRole("heading", { name: "Start this process in /app?" })).toBeTruthy();
+    expect(screen.getByText("This command always asks, because it deletes files.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Always allow here" })).toBeNull();
+  });
+
   it("offers a brief when GitHub is on, starts one and opens it", async () => {
     const brief = task(
       { id: "b1", ask: "Write my morning brief from GitHub.", origin: "brief", status: "working" },

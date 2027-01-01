@@ -39,6 +39,16 @@ export interface NotesView {
 export interface Features {
   github: boolean;
   brief: { at: string; timeZone: string } | null;
+  /** The folders commands run in, when commands are on. */
+  projects?: string[];
+}
+
+export interface CommandRule {
+  id: string;
+  tool: string;
+  cwd: string;
+  command: string;
+  createdAt: number;
 }
 
 export const api = {
@@ -52,11 +62,15 @@ export const api = {
     request<TaskView>("/tasks", { method: "POST", body: JSON.stringify({ ask, doer }) }),
   cancelTask: (id: string) =>
     request<{ ok: true }>(`/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
-  answer: (id: string, approved: boolean) =>
+  /** With `remember`, a yes also allows the same command in the same folder from now on. */
+  answer: (id: string, approved: boolean, remember = false) =>
     request<{ ok: true }>(`/approvals/${encodeURIComponent(id)}`, {
       method: "POST",
-      body: JSON.stringify({ approved }),
+      body: JSON.stringify(remember ? { approved, remember } : { approved }),
     }),
+  commandRules: () => request<CommandRule[]>("/command-rules"),
+  removeCommandRule: (id: string) =>
+    request<{ ok: true }>(`/command-rules/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 const parse = <T>(event: Event) => JSON.parse((event as MessageEvent<string>).data) as T;

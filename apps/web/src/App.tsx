@@ -1,5 +1,6 @@
 import { type FormEvent, useContext, useEffect, useState } from "react";
 import { api, type Features, saveToken } from "./api";
+import { CommandRulesPanel } from "./components/CommandRulesPanel";
 import { Composer } from "./components/Composer";
 import { LiveAgents } from "./components/LiveAgents";
 import { LiveView } from "./components/LiveView";
@@ -192,6 +193,9 @@ export function App() {
           {notesOpened && !forbidden && !authRequired && (
             <div hidden={view !== "notes"}>
               <NotesPanel />
+              {features?.projects && (
+                <CommandRulesPanel projects={features.projects} active={view === "notes"} />
+              )}
             </div>
           )}
         </div>

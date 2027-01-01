@@ -1,7 +1,11 @@
+import { mkdtemp, rm } from "node:fs/promises";
 import { request } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { EventBus } from "@crosswise/core";
 import { ScriptedToolProvider } from "@crosswise/core/testing";
+import { CommandRules, fileRuleStore } from "@crosswise/shell";
 import { afterEach, describe, expect, it } from "vitest";
 import { runningBrief, startBrief } from "./brief.js";
 import { createHttpServer } from "./http.js";
@@ -31,6 +35,7 @@ async function start(
     token?: string;
     maxBufferedBytes?: number;
     notes?: Notes;
+    rules?: CommandRules;
     withBrief?: boolean;
     /** The doer never answers, so tasks stay running. */
     slowDoer?: boolean;
@@ -198,6 +203,75 @@ describe("HTTP API", () => {
     expect((await fetch(`${base}/tasks/nope`)).status).toBe(404);
   });
 
+  it("lists the commands allowed for good and removes one", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "crosswise-rules-"));
+    try {
+      const rules = new CommandRules(fileRuleStore(join(dir, "rules.json")), {
+        newId: () => "r1",
+        now: () => 1,
+      });
+      await rules.add("run_command", "/repo", "pnpm test");
+      const { base } = await start({ rules });
+      expect(await (await fetch(`${base}/command-rules`)).json()).toEqual([
+        { id: "r1", tool: "run_command", cwd: "/repo", command: "pnpm test", createdAt: 1 },
+      ]);
+      const remove = () => fetch(`${base}/command-rules/r1`, { method: "DELETE" });
+      expect((await remove()).status).toBe(200);
+      expect((await remove()).status).toBe(404);
+      expect(rules.list()).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("answers 404 for command rules when commands are off", async () => {
+    const { base } = await start();
+    expect((await fetch(`${base}/command-rules`)).status).toBe(404);
+  });
+
+  it("refuses to remember a yes for a tool that isn't a command, and leaves it waiting", async () => {
+    const bus = new EventBus();
+    const send = {
+      name: "send",
+      description: "Sends",
+      inputSchema: { type: "object" },
+      readOnly: false,
+      run: async () => "sent",
+    };
+    const tasks = new TaskService({
+      bus,
+      providers: {
+        anthropic: new ScriptedToolProvider("anthropic", [
+          { toolCalls: [{ id: "c1", name: "send", input: {} }] },
+          { text: "Sent" },
+        ]),
+        openai: new ScriptedToolProvider("openai", [], [pass, pass]),
+      },
+      tools: [send],
+    });
+    const http = createHttpServer({ bus, tasks });
+    await new Promise<void>((resolve) => http.server.listen(0, "127.0.0.1", resolve));
+    servers.push({
+      close: () => {
+        http.server.closeAllConnections();
+        http.server.close();
+      },
+    });
+    const { port } = http.server.address() as AddressInfo;
+    tasks.create("Send it", "anthropic");
+    for (let i = 0; i < 200 && tasks.approvals().length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 2));
+    }
+    const id = tasks.approvals()[0]?.id;
+    const url = `http://127.0.0.1:${port}/api/approvals/${id}`;
+    const refused = await post(url, { approved: true, remember: true });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({ error: "Only commands can be allowed for good" });
+    expect(tasks.approvals()).toHaveLength(1);
+    expect((await post(url, { approved: true })).status).toBe(200);
+    await tasks.idle();
+  });
+
   it("validates input", async () => {
     const { base } = await start();
     expect((await post(`${base}/tasks`, { ask: " " })).status).toBe(400);
@@ -209,6 +283,7 @@ describe("HTTP API", () => {
     expect(big.status).toBe(413);
     expect((await post(`${base}/approvals/x`, { approved: "yes" })).status).toBe(400);
     expect((await post(`${base}/approvals/x`, { approved: true })).status).toBe(404);
+    expect((await post(`${base}/approvals/x`, { approved: true, remember: "y" })).status).toBe(400);
     expect((await fetch(`${base}/nothing`)).status).toBe(404);
   });
 
