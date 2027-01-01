@@ -11,7 +11,6 @@ import {
 import { useStore } from "../hooks";
 import { layout } from "../scene/layout";
 import { type AgentLive, isActive } from "../store";
-import type { TaskView } from "../types";
 import { taskTitle, VendorDot, vendorName } from "./ui";
 
 const AgentScene = lazy(() => import("../scene/AgentScene"));
@@ -68,6 +67,7 @@ class SceneBoundary extends Component<
 export function LiveView({ onOpenTask }: { onOpenTask: (taskId: string) => void }) {
   const agents = useStore((s) => s.agents);
   const tasks = useStore((s) => s.tasks);
+  const queued = useStore((s) => s.queue?.items);
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const dark = useMediaQuery("(prefers-color-scheme: dark)");
   const webgl = useMemo(supportsWebGL, []);
@@ -75,7 +75,14 @@ export function LiveView({ onOpenTask }: { onOpenTask: (taskId: string) => void 
   const labels = useRef(new Map<string, HTMLElement>());
 
   const active = useMemo(() => Object.values(agents).filter(isActive), [agents]);
-  const tasksById = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
+  const titles = useMemo(
+    () =>
+      new Map([
+        ...tasks.map((t): [string, string] => [t.id, taskTitle(t)]),
+        ...(queued ?? []).map((q): [string, string] => [q.id, `Queue: ${q.ask.split("\n")[0]}`]),
+      ]),
+    [tasks, queued],
+  );
   const placed = useMemo(() => {
     const order = new Map(tasks.map((t) => [t.id, t.createdAt]));
     return layout(active, order);
@@ -87,7 +94,7 @@ export function LiveView({ onOpenTask }: { onOpenTask: (taskId: string) => void 
     return extra && !first.includes(extra) ? [...first, extra] : first;
   }, [placed, active, hovered]);
   const labelKey = labelled.map((a) => a.agentId).join(" ");
-  const groups = useMemo(() => groupByTask(active, tasksById), [active, tasksById]);
+  const groups = useMemo(() => groupByTask(active, titles), [active, titles]);
 
   const list = <AgentList groups={groups} onOpenTask={onOpenTask} />;
   const notice = (text: string) => (
@@ -160,12 +167,12 @@ interface Group {
   agents: AgentLive[];
 }
 
-function groupByTask(active: readonly AgentLive[], tasks: ReadonlyMap<string, TaskView>): Group[] {
+function groupByTask(active: readonly AgentLive[], titles: ReadonlyMap<string, string>): Group[] {
   const groups = new Map<string, Group>();
   for (const agent of active) {
     let group = groups.get(agent.taskId);
     if (!group) {
-      group = { taskId: agent.taskId, ask: titleOf(tasks.get(agent.taskId)), agents: [] };
+      group = { taskId: agent.taskId, ask: titles.get(agent.taskId) ?? "Task", agents: [] };
       groups.set(agent.taskId, group);
     }
     group.agents.push(agent);
@@ -241,5 +248,3 @@ function Legend() {
     </ul>
   );
 }
-
-const titleOf = (task: TaskView | undefined) => (task ? taskTitle(task) : "Task");

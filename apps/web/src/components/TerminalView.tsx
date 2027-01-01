@@ -1,4 +1,4 @@
-import { Component, lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { Component, lazy, type ReactNode, Suspense, useEffect, useMemo, useState } from "react";
 import { api, type ProcessView } from "../api";
 import { useStore } from "../hooks";
 import { Button, taskTitle } from "./ui";
@@ -38,8 +38,16 @@ function StatusDot({ process: p }: { process: ProcessView }) {
 }
 
 /** Every command an agent ran, with its live output in a terminal. */
-export function TerminalView({ onOpenTask }: { onOpenTask: (taskId: string) => void }) {
-  const processes = useStore((s) => s.processes);
+export function TerminalView({
+  onOpenTask,
+  show,
+}: {
+  onOpenTask: (taskId: string) => void;
+  /** Keeps only some commands, such as those of one project. */
+  show?: (process: ProcessView) => boolean;
+}) {
+  const all = useStore((s) => s.processes);
+  const processes = useMemo(() => (show ? all.filter(show) : all), [all, show]);
   const tasks = useStore((s) => s.tasks);
   const [picked, setPicked] = useState<string>();
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());

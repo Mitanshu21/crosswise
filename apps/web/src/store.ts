@@ -1,5 +1,13 @@
 import type { ProcessView } from "./api";
-import type { AgentEvent, ApprovalView, TaskView, Vendor } from "./types";
+import type {
+  AgentEvent,
+  ApprovalView,
+  ProjectGit,
+  ProjectInfo,
+  QueueView,
+  TaskView,
+  Vendor,
+} from "./types";
 
 export type AgentLiveState = "thinking" | "tool" | "waiting" | "done" | "error";
 
@@ -33,6 +41,12 @@ export interface State {
   agents: Record<string, AgentLive>;
   /** Commands agents started, running first. */
   processes: ProcessView[];
+  /** The task queue, when the server has one. */
+  queue?: QueueView;
+  /** The project folders, when the server has any or can add them. */
+  projects: ProjectInfo[];
+  /** Each project's branch and what isn't committed or pushed, read now and then. */
+  projectGit: Record<string, ProjectGit>;
 }
 
 export type Action =
@@ -40,8 +54,18 @@ export type Action =
   | { type: "auth-required" }
   | { type: "forbidden" }
   | { type: "gap" }
-  | { type: "snapshot"; tasks: TaskView[]; approvals: ApprovalView[]; processes?: ProcessView[] }
+  | {
+      type: "snapshot";
+      tasks: TaskView[];
+      approvals: ApprovalView[];
+      processes?: ProcessView[];
+      queue?: QueueView;
+      projects?: ProjectInfo[];
+    }
   | { type: "processes"; processes: ProcessView[] }
+  | { type: "projects"; projects: ProjectInfo[] }
+  | { type: "project-git"; git: ProjectGit[] }
+  | { type: "queue"; queue: QueueView }
   | { type: "task"; task: TaskView }
   | { type: "approvals"; approvals: ApprovalView[] }
   | { type: "agent"; event: AgentEvent };
@@ -55,13 +79,22 @@ export const initialState: State = {
   approvals: [],
   agents: {},
   processes: [],
+  projects: [],
+  projectGit: {},
 };
 
 const running = (task: TaskView) => task.status === "working" || task.status === "needs_you";
 
-/** Keeps only agents whose task is still running, so a lost "done" event can't strand one. */
-function pruneAgents(agents: State["agents"], tasks: readonly TaskView[]): State["agents"] {
+const QUEUE_RUNNING = new Set(["editing", "testing", "reviewing"]);
+
+/** Keeps only agents whose task or queued task is still running, so a lost "done" event can't strand one. */
+function pruneAgents(
+  agents: State["agents"],
+  tasks: readonly TaskView[],
+  queue: QueueView | undefined,
+): State["agents"] {
   const live = new Set(tasks.filter(running).map((t) => t.id));
+  for (const item of queue?.items ?? []) if (QUEUE_RUNNING.has(item.status)) live.add(item.id);
   return Object.fromEntries(Object.entries(agents).filter(([, agent]) => live.has(agent.taskId)));
 }
 
@@ -85,16 +118,33 @@ export function reduce(state: State, action: Action): State {
     case "gap":
       // Events were missed; what each agent is doing can no longer be trusted.
       return { ...state, agents: {} };
-    case "snapshot":
+    case "snapshot": {
+      const queue = action.queue ?? state.queue;
       return {
         ...state,
         tasks: action.tasks,
         approvals: action.approvals,
-        agents: pruneAgents(state.agents, action.tasks),
+        agents: pruneAgents(state.agents, action.tasks, queue),
         processes: action.processes ?? state.processes,
+        projects: action.projects ?? state.projects,
+        ...(queue ? { queue } : {}),
       };
+    }
     case "processes":
       return { ...state, processes: action.processes };
+    case "projects":
+      return { ...state, projects: action.projects };
+    case "project-git":
+      return {
+        ...state,
+        projectGit: Object.fromEntries(action.git.map((git) => [git.folder, git])),
+      };
+    case "queue":
+      return {
+        ...state,
+        queue: action.queue,
+        agents: pruneAgents(state.agents, state.tasks, action.queue),
+      };
     case "task": {
       const at = state.tasks.findIndex((t) => t.id === action.task.id);
       if (at === -1) return { ...state, tasks: [action.task, ...state.tasks] };
@@ -102,7 +152,9 @@ export function reduce(state: State, action: Action): State {
       if ((state.tasks[at]?.updatedAt ?? 0) > action.task.updatedAt) return state;
       const tasks = state.tasks.slice();
       tasks[at] = action.task;
-      const agents = running(action.task) ? state.agents : pruneAgents(state.agents, tasks);
+      const agents = running(action.task)
+        ? state.agents
+        : pruneAgents(state.agents, tasks, state.queue);
       return { ...state, tasks, agents };
     }
     case "approvals":

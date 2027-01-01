@@ -30,6 +30,7 @@ import { Notes } from "./notes.js";
 import type { TailnetAccess } from "./origin.js";
 import { PgTaskStore } from "./pg-store.js";
 import { createPreview, type Preview } from "./preview.js";
+import { Projects } from "./projects.js";
 import { QueueService } from "./queue/service.js";
 import { fileQueueStore } from "./queue/store.js";
 import { createStaticSite } from "./static.js";
@@ -72,9 +73,13 @@ if (projectFolders.length > 0 && env.CROSSWISE_ALLOWED_HOSTS?.trim() && !env.CRO
     "CROSSWISE_PROJECTS runs commands, so set CROSSWISE_TOKEN when CROSSWISE_ALLOWED_HOSTS lets other names reach the server.",
   );
 }
+// Projects can also be added in the app, when commands can run: nothing but this computer and the
+// tailnet, behind a token where other names may reach it.
+const commandsOn = loopback && !(env.CROSSWISE_ALLOWED_HOSTS?.trim() && !env.CROSSWISE_TOKEN);
+const canAddProjects = commandsOn && env.CROSSWISE_ADD_PROJECTS !== "0";
 let processes: ProcessManager | undefined;
 let rules: CommandRules | undefined;
-if (projectFolders.length > 0) {
+if (projectFolders.length > 0 || canAddProjects) {
   try {
     processes = await ProcessManager.create({ projects: projectFolders });
     const rulesFile =
@@ -207,6 +212,27 @@ if (env.CROSSWISE_QUEUE !== "0" && processes && rules && (claudeCode || codex)) 
   }
 }
 
+// After the queue has loaded, so tasks of added projects come back with them.
+let projects: Projects | undefined;
+if (processes && rules) {
+  const home = join(homedir(), ".crosswise");
+  try {
+    projects = await Projects.open({
+      processes,
+      rules,
+      ...(queue ? { queue } : {}),
+      startup: [...processes.projects],
+      file: env.CROSSWISE_PROJECTS_FILE ?? join(home, "projects.json"),
+      home: homedir(),
+      canAdd: canAddProjects,
+      reserved: [home, env.CROSSWISE_WORKTREES ?? join(home, "worktrees")],
+      onChange: (list) => http?.broadcast({ kind: "projects", projects: list }),
+    });
+  } catch (error) {
+    fail(`Could not load the projects: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
 /** Host names in the form `URL.hostname` gives: lowercase, IPv6 in brackets. */
 const toHostname = (name: string) =>
   new URL(`http://${name.includes(":") && !name.startsWith("[") ? `[${name}]` : name}`).hostname;
@@ -325,12 +351,23 @@ if (processes) {
     ...(tailnet ? { tailnet } : {}),
     ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
   });
-  preview.server.on("error", (error) =>
-    fail(
-      `Could not listen on ${host}:${previewPort} for the preview (set CROSSWISE_PREVIEW_PORT to another port): ${error instanceof Error ? error.message : error}`,
-    ),
-  );
-  preview.server.listen(previewPort, host);
+  const server = preview.server;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(previewPort, host, () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+  } catch (error) {
+    const reason = `Could not listen on ${host}:${previewPort} for the preview (set CROSSWISE_PREVIEW_PORT to another port): ${error instanceof Error ? error.message : error}`;
+    // Asked for, it must work. Otherwise Crosswise starts as it did before projects could be
+    // added in the app, without the preview.
+    if (projectFolders.length > 0 || env.CROSSWISE_PREVIEW_PORT !== undefined) fail(reason);
+    console.warn(`${reason}. Starting without the preview.`);
+    preview = undefined;
+  }
 }
 http = createHttpServer({
   bus,
@@ -340,9 +377,9 @@ http = createHttpServer({
   features: {
     github: github.length > 0,
     ...(queue ? { queue: true } : {}),
-    ...(processes
+    ...(processes ? { projects: processes.projects } : {}),
+    ...(preview
       ? {
-          projects: processes.projects,
           preview: {
             port: previewPort,
             reserved: [port, previewPort],
@@ -364,6 +401,7 @@ http = createHttpServer({
   ...(preview ? { preview } : {}),
   ...(tailnet ? { tailnet } : {}),
   ...(queue ? { queue } : {}),
+  ...(projects ? { projects } : {}),
   ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
 });
 http.server.on("error", (error) =>
@@ -408,7 +446,11 @@ http.server.listen(port, host, () => {
   const githubNote = github.length
     ? `; GitHub tools on${githubRepos.length ? ` for ${githubRepos.join(", ")}` : ""}`
     : "";
-  const commandsNote = processes ? `; commands in ${processes.projects.join(", ")}` : "";
+  const commandsNote = !processes
+    ? ""
+    : processes.projects.length
+      ? `; commands in ${processes.projects.join(", ")}`
+      : "; add project folders in the app";
   const queueNote = queue ? "; task queue on" : "";
   console.log(app + githubNote + commandsNote + queueNote);
   if (tailnetHosts.length) {

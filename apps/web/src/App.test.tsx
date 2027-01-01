@@ -9,7 +9,11 @@ import type { ApprovalView, TaskView } from "./types";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  location.hash = "";
 });
+
+/** Lets the browser tell the app that the address after # changed. */
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
 const task = (patch: Partial<TaskView> = {}, omit: Array<keyof TaskView> = []): TaskView => {
   const value: TaskView = {
@@ -29,7 +33,9 @@ const task = (patch: Partial<TaskView> = {}, omit: Array<keyof TaskView> = []): 
   return value;
 };
 
-function renderWith(tasks: TaskView[], approvals: ApprovalView[] = []) {
+/** Opens the app on `hash`, or on the first chat when there is one. */
+function renderWith(tasks: TaskView[], approvals: ApprovalView[] = [], hash?: string) {
+  location.hash = hash ?? (tasks[0] ? `#/chats/${tasks[0].id}` : "#/");
   const store = createStore();
   store.dispatch({ type: "snapshot", tasks, approvals });
   render(
@@ -41,8 +47,8 @@ function renderWith(tasks: TaskView[], approvals: ApprovalView[] = []) {
 }
 
 describe("App", () => {
-  it("shows the empty state with no tasks", () => {
-    renderWith([]);
+  it("shows the empty state with no chats", () => {
+    renderWith([], [], "#/chats");
     expect(screen.getByText("Two models, one answer you can trust")).toBeTruthy();
   });
 
@@ -216,14 +222,13 @@ describe("App", () => {
         : new Response(JSON.stringify(brief), { status: 201 }),
     );
     vi.stubGlobal("fetch", fetchMock);
-    const store = renderWith([]);
+    const store = renderWith([], [], "#/chats");
     await act(async () => store.dispatch({ type: "connection", connected: true }));
-    expect(screen.getByText("Every day at 08:30 (Asia/Kolkata)")).toBeTruthy();
-    // Phones get it in the header, since the sidebar is hidden there.
-    expect(screen.getByRole("button", { name: "Brief" })).toBeTruthy();
+    expect(screen.getByText("Brief every day at 08:30 (Asia/Kolkata)")).toBeTruthy();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Brief me now" }));
     });
+    await settle();
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/brief",
       expect.objectContaining({ method: "POST" }),
@@ -239,7 +244,7 @@ describe("App", () => {
           new Response(JSON.stringify({ ok: true, features: { github: false, brief: null } })),
       ),
     );
-    const store = renderWith([]);
+    const store = renderWith([], [], "#/chats");
     await act(async () => store.dispatch({ type: "connection", connected: true }));
     expect(screen.queryByRole("button", { name: "Brief me now" })).toBeNull();
   });
@@ -271,6 +276,7 @@ describe("App", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Start" }));
     });
+    await settle();
     expect(screen.getByRole("heading", { level: 1, name: "Fresh ask" })).toBeTruthy();
     act(() => store.dispatch({ type: "auth-required" }));
     expect(screen.getByText("Enter your access token")).toBeTruthy();

@@ -72,3 +72,25 @@ export const relativeTime = (at: number, now = Date.now()) => {
 /** How a task is named in lists and headings: a brief by what it is, others by their ask. */
 export const taskTitle = (task: Pick<TaskView, "ask" | "origin">) =>
   task.origin === "brief" ? "Morning brief" : task.ask;
+
+export function Chip({
+  children,
+  tone = "zinc",
+}: {
+  children: ReactNode;
+  tone?: "zinc" | "amber" | "sky" | "green";
+}) {
+  const tones = {
+    zinc: "bg-zinc-500/10 text-zinc-700 dark:text-zinc-300",
+    amber: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+    sky: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
+    green: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  };
+  return (
+    <span
+      className={`rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${tones[tone]}`}
+    >
+      {children}
+    </span>
+  );
+}

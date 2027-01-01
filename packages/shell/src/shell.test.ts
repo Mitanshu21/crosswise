@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -80,7 +80,25 @@ describe("ProcessManager", () => {
   it("refuses a project folder that is relative or missing", async () => {
     await expect(ProcessManager.create({ projects: ["app"] })).rejects.toThrow(/absolute/);
     await expect(ProcessManager.create({ projects: [join(root, "nope")] })).rejects.toThrow();
-    await expect(ProcessManager.create({ projects: [] })).rejects.toThrow(/at least one/);
+  });
+
+  it("starts with no projects, takes new ones, refuses overlaps and frees idle ones", async () => {
+    const m = await ProcessManager.create({ projects: [] });
+    managers.push(m);
+    await expect(m.resolveCwd()).rejects.toThrow(/no project folders yet/);
+    const app = join(root, "app");
+    const real = await m.addProject(app);
+    expect(m.projects).toEqual([real]);
+    await expect(m.addProject(app)).rejects.toThrow(/already a project/);
+    mkdirSync(join(app, "inner"), { recursive: true });
+    await expect(m.addProject(join(app, "inner"))).rejects.toThrow(/overlaps/);
+    await expect(m.addProject(root)).rejects.toThrow(/overlaps/);
+    const p = m.start("sleep 30", await m.resolveCwd());
+    expect(() => m.removeProject(real)).toThrow(/Stop the 1 running/);
+    await m.stop(p.id);
+    m.removeProject(real);
+    expect(m.projects).toEqual([]);
+    expect(() => m.removeProject(real)).toThrow(/isn't a project/);
   });
 
   it("stops the whole process group, including what the command started", async () => {

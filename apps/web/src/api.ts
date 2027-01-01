@@ -1,5 +1,18 @@
 import type { Store } from "./store";
-import type { AgentEvent, ApprovalView, TaskChange, TaskView, Vendor } from "./types";
+import type {
+  AgentEvent,
+  ApprovalView,
+  ProjectChanges,
+  ProjectGit,
+  ProjectInfo,
+  ProjectSettings,
+  QueueGit,
+  QueueItem,
+  QueueView,
+  TaskChange,
+  TaskView,
+  Vendor,
+} from "./types";
 
 const TOKEN_KEY = "crosswise.token";
 
@@ -53,6 +66,10 @@ export interface Features {
   tailnet?: { url: string; ip?: string };
   /** The folders commands run in, when commands are on. */
   projects?: string[];
+  /** True when the task queue is on. */
+  queue?: boolean;
+  /** True when project folders can be added and removed in the app. */
+  addProjects?: boolean;
   /** Where the dev server preview listens, and Crosswise's own ports it never shows. */
   preview?: {
     port: number;
@@ -125,6 +142,49 @@ export const api = {
       body: JSON.stringify({ port }),
     }),
   commandRules: () => request<CommandRule[]>("/command-rules"),
+  projects: {
+    list: () => request<ProjectInfo[]>("/projects"),
+    candidates: () => request<string[]>("/projects/candidates"),
+    add: (folder: string) =>
+      request<ProjectInfo>("/projects", {
+        method: "POST",
+        body: JSON.stringify({ folder, confirm: true }),
+      }),
+    remove: (folder: string) =>
+      request<{ ok: true }>("/projects/remove", {
+        method: "POST",
+        body: JSON.stringify({ folder }),
+      }),
+    git: () => request<ProjectGit[]>("/projects/git"),
+    changes: (folder: string) =>
+      request<ProjectChanges>(`/projects/changes?folder=${encodeURIComponent(folder)}`),
+    push: (folder: string) =>
+      request<{ ok: true }>("/projects/push", { method: "POST", body: JSON.stringify({ folder }) }),
+  },
+  queue: {
+    add: (project: string, ask: string, doer?: Vendor) =>
+      request<QueueItem>("/queue", {
+        method: "POST",
+        body: JSON.stringify({ project, ask, doer }),
+      }),
+    /** Cancel, try again, merge, or move a waiting task up or down. */
+    act: (id: string, action: "cancel" | "retry" | "merge" | "up" | "down") =>
+      request<unknown>(`/queue/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
+    discard: (id: string) =>
+      request<{ ok: true }>(`/queue/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    diff: (id: string) =>
+      request<{ text: string; cut: boolean }>(`/queue/${encodeURIComponent(id)}/diff`),
+    git: () => request<QueueGit>("/queue/git"),
+    pause: () => request<{ ok: true }>("/queue/pause", { method: "POST" }),
+    resume: () => request<{ ok: true }>("/queue/resume", { method: "POST" }),
+    push: (project: string) =>
+      request<{ ok: true }>("/queue/push", { method: "POST", body: JSON.stringify({ project }) }),
+    settings: (project: string, settings: ProjectSettings) =>
+      request<ProjectSettings>("/queue/settings", {
+        method: "PUT",
+        body: JSON.stringify({ project, ...settings }),
+      }),
+  },
   removeCommandRule: (id: string) =>
     request<{ ok: true }>(`/command-rules/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
@@ -239,12 +299,29 @@ export function connect(store: Store): () => void {
     };
     es.addEventListener("gap", () => store.dispatch({ type: "gap" }));
     es.addEventListener("snapshot", (e) => {
-      const { tasks, approvals, processes } = parse<{
+      const { tasks, approvals, processes, queue, projects } = parse<{
         tasks: TaskView[];
         approvals: ApprovalView[];
         processes?: ProcessView[];
+        queue?: QueueView;
+        projects?: ProjectInfo[];
       }>(e);
-      store.dispatch({ type: "snapshot", tasks, approvals, processes: processes ?? [] });
+      store.dispatch({
+        type: "snapshot",
+        tasks,
+        approvals,
+        processes: processes ?? [],
+        ...(queue ? { queue } : {}),
+        ...(projects ? { projects } : {}),
+      });
+    });
+    es.addEventListener("projects", (e) => {
+      const { projects } = parse<{ projects: ProjectInfo[] }>(e);
+      store.dispatch({ type: "projects", projects });
+    });
+    es.addEventListener("queue", (e) => {
+      const { queue } = parse<{ queue: QueueView }>(e);
+      store.dispatch({ type: "queue", queue });
     });
     es.addEventListener("processes", (e) => {
       const { processes } = parse<{ processes: ProcessView[] }>(e);

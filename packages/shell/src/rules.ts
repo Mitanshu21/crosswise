@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 /** A command the person allowed to run in one folder without asking each time. */
@@ -110,9 +111,15 @@ export function fileRuleStore(path: string): RuleStore {
     },
     async save(rules) {
       await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      const temporary = `${path}.${process.pid}.tmp`;
-      await writeFile(temporary, `${JSON.stringify(rules, null, 2)}\n`, { mode: 0o600 });
-      await rename(temporary, path);
+      // A name of its own for each write, so no other writer of this file can write into it.
+      const temporary = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+      try {
+        await writeFile(temporary, `${JSON.stringify(rules, null, 2)}\n`, { mode: 0o600 });
+        await rename(temporary, path);
+      } catch (error) {
+        await unlink(temporary).catch(() => {});
+        throw error;
+      }
     },
   };
 }
