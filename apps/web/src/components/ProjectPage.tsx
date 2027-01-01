@@ -94,7 +94,14 @@ export function ProjectPage({
               <ProjectChanges folder={folder} />
             ) : current === "terminal" ? (
               <div className="h-[70vh]">
-                <TerminalView show={show} onOpenTask={(id) => navigate({ page: "chats", id })} />
+                <TerminalView
+                  show={show}
+                  onOpenTask={(id) =>
+                    queueIds?.some((i) => i.id === id)
+                      ? go("tasks", id)
+                      : navigate({ page: "chats", id })
+                  }
+                />
               </div>
             ) : features?.preview ? (
               <PreviewView

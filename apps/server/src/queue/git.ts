@@ -44,6 +44,8 @@ export function git(
   const env: NodeJS.ProcessEnv = {
     ...scrubEnv(process.env),
     GIT_TERMINAL_PROMPT: "0",
+    // Reading the status often must not hold the lock the person's own git commands need.
+    GIT_OPTIONAL_LOCKS: "0",
     LC_ALL: "C",
   };
   for (const name of ["SSH_AUTH_SOCK", "GIT_SSH_COMMAND", "GIT_ASKPASS"]) {

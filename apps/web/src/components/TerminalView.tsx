@@ -49,6 +49,7 @@ export function TerminalView({
   const all = useStore((s) => s.processes);
   const processes = useMemo(() => (show ? all.filter(show) : all), [all, show]);
   const tasks = useStore((s) => s.tasks);
+  const queued = useStore((s) => s.queue?.items);
   const [picked, setPicked] = useState<string>();
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string>();
@@ -85,7 +86,11 @@ export function TerminalView({
     }
   }
 
-  const task = current?.taskId ? tasks.find((t) => t.id === current.taskId) : undefined;
+  // A queued task's folder is named by its id, so its own title says more.
+  const queuedTitle = ({ taskId }: ProcessView) =>
+    queued?.find((i) => i.id === taskId)?.ask.split("\n")[0];
+  const chat = current?.taskId ? tasks.find((t) => t.id === current.taskId) : undefined;
+  const by = chat ? taskTitle(chat) : current && queuedTitle(current);
   const plain = (
     <p className="p-4 text-sm text-zinc-400">
       The terminal couldn't load. Reload the page to try again.
@@ -111,7 +116,7 @@ export function TerminalView({
               <span className="min-w-0 flex-1">
                 <code className="block truncate font-mono text-[13px]">{p.command}</code>
                 <span className="block truncate text-xs text-zinc-500 dark:text-zinc-400">
-                  {outcome(p)} · {folderName(p.cwd)}
+                  {outcome(p)} · {queuedTitle(p) ?? folderName(p.cwd)}
                 </span>
               </span>
             </button>
@@ -137,21 +142,21 @@ export function TerminalView({
                 {stopping.has(current.id) ? "Stopping…" : "Stop"}
               </Button>
             )}
-            <p className="w-full truncate text-xs text-zinc-500 dark:text-zinc-400">
-              {outcome(current)} in {current.cwd}
-              {task && (
-                <>
-                  {" · "}
-                  <button
-                    type="button"
-                    className="underline underline-offset-2"
-                    onClick={() => onOpenTask(task.id)}
-                  >
-                    {taskTitle(task)}
-                  </button>
-                </>
+            <div className="flex w-full gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+              {/* First, as a queued task's long folder path would push it out of view. */}
+              {current.taskId && by && (
+                <button
+                  type="button"
+                  className="max-w-[60%] shrink-0 truncate underline underline-offset-2"
+                  onClick={() => onOpenTask(current.taskId as string)}
+                >
+                  {by}
+                </button>
               )}
-            </p>
+              <p className="min-w-0 truncate" title={current.cwd}>
+                {outcome(current)} in {current.cwd}
+              </p>
+            </div>
           </header>
           {error && (
             <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">

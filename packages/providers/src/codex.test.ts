@@ -11,12 +11,17 @@ afterAll(() => rmSync(dir, { recursive: true }));
 
 let count = 0;
 /** A stand-in for the CLI; `body` runs with `input`, `args`, `say` and `done` in scope. */
-function cli(body: string) {
+const HELP = "  --json\n      --no-subagents\n          Never start sub-agents";
+function cli(body: string, help = HELP) {
   const command = join(dir, `codex-${count++}`);
   writeFileSync(
     command,
     `#!${process.execPath}
 const args = process.argv.slice(2);
+if (args.at(-1) === "--help") {
+  console.log(${JSON.stringify(help)});
+  process.exit();
+}
 const input = require("node:fs").readFileSync(0, "utf8");
 const emit = (event) => console.log(JSON.stringify(event));
 const say = (text) => emit({ type: "item.completed", item: { type: "agent_message", text } });
@@ -124,6 +129,19 @@ say(JSON.stringify({ out, args })); done();`);
       expect(args.join(" ")).not.toMatch(/danger-full-access|dangerously|--full-auto/);
       expect(usage).toEqual({ inputTokens: 10, outputTokens: 7 });
       expect(refused).toEqual([]);
+    });
+
+    it("leaves out an option this Codex doesn't have, with sub-agents still off", async () => {
+      const body = `
+if (args.includes("--no-subagents")) {
+  console.error("error: unexpected argument '--no-subagents' found");
+  process.exit(2);
+}
+say(JSON.stringify(args)); done();`;
+      for (const help of ["  --json\n  --no-subagents-log <FILE>", ""]) {
+        const args: string[] = JSON.parse((await cli(body, help).code(code)).text);
+        expect(args[args.indexOf("multi_agent") - 1]).toBe("--disable");
+      }
     });
 
     it("offers Crosswise's tools through the bridge", async () => {

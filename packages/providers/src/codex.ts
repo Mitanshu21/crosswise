@@ -96,7 +96,10 @@ export class CodexProvider extends CliProvider {
   ): Promise<CodeResult> {
     const { cwd, system, prompt, timeoutMs, signal } = request;
     const args = ["exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules"];
-    args.push("--skip-git-repo-check", "-s", "workspace-write", "-C", cwd, "--no-subagents");
+    args.push("--skip-git-repo-check", "-s", "workspace-write", "-C", cwd);
+    // Older versions stop at an option they don't know; there, the multi_agent feature, always
+    // off below, is what allows sub-agents.
+    if (await this.supports("exec", "--no-subagents")) args.push("--no-subagents");
     args.push(...FEATURES_OFF, ...EDIT_CONFIG, "-c", `instructions=${JSON.stringify(system)}`);
     if (tools) bridgeArgs(args, tools);
     args.push("-m", this.model, "-");

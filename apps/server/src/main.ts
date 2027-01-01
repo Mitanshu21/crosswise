@@ -330,7 +330,8 @@ if (
 const frames = processes
   ? [
       ...allowedHostnames
-        .filter((name) => !tailnetHosts.includes(name))
+        // Browsers take no IPv6 address in a content security policy, and warn about one.
+        .filter((name) => !tailnetHosts.includes(name) && !name.startsWith("["))
         .map((name) => `http://${name}:${previewPort}`),
       ...tailnetHosts.map((name) => `https://${name}:${tailnetPreviewPort}`),
     ]

@@ -181,7 +181,7 @@ export function App() {
         <aside className="hidden min-h-0 border-r border-zinc-200 md:block dark:border-zinc-800">
           {sidebar()}
         </aside>
-        <main className="flex min-h-0 flex-col">
+        <main className="flex min-h-0 min-w-0 flex-col">
           <header className="flex items-center gap-3 border-b border-zinc-200 px-3 py-2 md:hidden dark:border-zinc-800">
             <button
               type="button"

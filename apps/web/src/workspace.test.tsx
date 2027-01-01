@@ -193,6 +193,35 @@ describe("workspace", () => {
     expect(location.hash).toBe(`#/p/${encodeURIComponent("/home/mit/shop")}/changes`);
   });
 
+  it("opens the queued task from its command in the project's terminal", async () => {
+    vi.stubGlobal("ResizeObserver", undefined);
+    const { store } = start({
+      items: [item({ status: "ready" })],
+      hash: "#/p/%2Fhome%2Fmit%2Fshop/terminal",
+    });
+    await act(async () =>
+      store.dispatch({
+        type: "processes",
+        processes: [
+          {
+            id: "p1",
+            command: "npm test",
+            cwd: "/trees/q1",
+            taskId: "q1",
+            status: "exited",
+            exitCode: 0,
+            signal: null,
+            startedAt: 1,
+            ports: [],
+          },
+        ],
+      }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Add a dark mode toggle" }));
+    expect(location.hash).toBe("#/p/%2Fhome%2Fmit%2Fshop/tasks/q1");
+    await settle();
+  });
+
   it("keeps the app up when a page fails to draw, and recovers on the next page", async () => {
     const { store } = start({
       hash: `#/p/${encodeURIComponent("/home/mit/shop")}/changes`,

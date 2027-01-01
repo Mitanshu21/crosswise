@@ -3,6 +3,7 @@ import { api } from "../api";
 import { useStore } from "../hooks";
 import type { TaskView, Verdict } from "../types";
 import { ApprovalCard } from "./ApprovalCard";
+import { Markdown } from "./Markdown";
 import { Button, StatusBadge, taskTitle, VendorDot, vendorName } from "./ui";
 
 export function TaskDetail({ task }: { task: TaskView }) {
@@ -107,8 +108,8 @@ export function TaskDetail({ task }: { task: TaskView }) {
 
 function Answer({ text }: { text: string }) {
   return (
-    <div className="rounded-2xl border border-zinc-200 bg-white p-4 text-[15px] leading-7 whitespace-pre-wrap [overflow-wrap:anywhere] dark:border-zinc-800 dark:bg-zinc-900">
-      {text}
+    <div className="rounded-2xl border border-zinc-200 bg-white p-4 text-[15px] leading-7 [overflow-wrap:anywhere] dark:border-zinc-800 dark:bg-zinc-900">
+      <Markdown text={text} />
     </div>
   );
 }

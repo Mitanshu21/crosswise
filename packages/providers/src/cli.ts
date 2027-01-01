@@ -36,6 +36,12 @@ const PASSED_ENV = [
   "NODE_EXTRA_CA_CERTS",
 ];
 
+function cliEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...extra };
+  for (const name of PASSED_ENV) if (process.env[name]) env[name] = process.env[name];
+  return env;
+}
+
 export interface CliProviderOptions {
   model?: string;
   /** The CLI to run; defaults to the vendor's own command on the PATH. */
@@ -108,9 +114,22 @@ export abstract class CliProvider implements ToolCallingProvider, CodingAgent {
     }
   }
 
+  /** True when `command` lists `option` in its help, as CLI versions differ in what they accept. */
+  protected supports(command: string, option: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      const child = execFile(
+        this.command,
+        [command, "--help"],
+        { cwd: tmpdir(), env: cliEnv(), timeout: 10_000 },
+        // A CLI that can't even print its help says why when it's run for real.
+        (error, stdout) => resolve(!error && stdout.split(/[\s,=]+/).includes(option)),
+      );
+      child.stdin?.on("error", () => {});
+      child.stdin?.end();
+    });
+  }
+
   protected run<T>({ args, messages, env, signal, parse, timeoutMs, cwd }: CliRun<T>): Promise<T> {
-    const passed: NodeJS.ProcessEnv = { ...env };
-    for (const name of PASSED_ENV) if (process.env[name]) passed[name] = process.env[name];
     return new Promise((resolve, reject) => {
       const child = execFile(
         this.command,
@@ -118,7 +137,7 @@ export abstract class CliProvider implements ToolCallingProvider, CodingAgent {
         // Away from any project unless given one, so nothing else there reaches the model.
         {
           cwd: cwd ?? tmpdir(),
-          env: passed,
+          env: cliEnv(env),
           // A long coding run reports every tool result it saw.
           maxBuffer: 64 * 1024 * 1024,
           timeout: timeoutMs ?? 600_000,
