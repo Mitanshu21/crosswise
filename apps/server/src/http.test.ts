@@ -1,3 +1,4 @@
+import { mkdtempSync, rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { request } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -6,7 +7,8 @@ import { join } from "node:path";
 import { EventBus } from "@crosswise/core";
 import { ScriptedToolProvider } from "@crosswise/core/testing";
 import { CommandRules, fileRuleStore } from "@crosswise/shell";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { aiSetup } from "./ai.js";
 import { runningBrief, startBrief } from "./brief.js";
 import { createHttpServer, type HttpOptions } from "./http.js";
 import { MAX_NOTES, Notes } from "./notes.js";
@@ -75,6 +77,8 @@ async function start(
     /** The doer never answers, so tasks stay running. */
     slowDoer?: boolean;
     phone?: NonNullable<HttpOptions["phone"]>;
+    ai?: NonNullable<HttpOptions["ai"]>;
+    restart?: NonNullable<HttpOptions["restart"]>;
   } = {},
 ) {
   const bus = new EventBus();
@@ -341,6 +345,81 @@ describe("HTTP API", () => {
       "wasn't reviewed can be double-checked",
     );
     expect((await post(`${base}/tasks/nope/check`, {})).status).toBe(409);
+  });
+
+  it("shows the AIs and saves a change only from this computer, with its own mistakes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "crosswise-http-ai-"));
+    const ai = aiSetup({
+      dir,
+      env: {},
+      canRestart: true,
+      now: { claude: { route: "subscription", program: () => undefined }, gpt: { route: "off" } },
+    });
+    const { base } = await start({ ai });
+    const view = (await (await fetch(`${base}/ai`)).json()) as { sides: unknown[] };
+    expect(view).toMatchObject({ canRestart: true, here: true });
+    expect(view.sides[0]).toMatchObject({
+      id: "claude",
+      route: "subscription",
+      check: { ok: false },
+    });
+    const put = (body: unknown, headers: Record<string, string> = {}) =>
+      fetch(`${base}/ai`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      });
+    expect(await (await put({ claude: { route: "off" } })).json()).toEqual({
+      error: "Keep at least one AI on: Crosswise needs one to work.",
+    });
+    const saved = await put({ gpt: { route: "subscription" } });
+    expect(saved.status).toBe(200);
+    expect(((await saved.json()) as { sides: unknown[] }).sides[1]).toMatchObject({
+      id: "gpt",
+      next: "subscription",
+    });
+    // Through tailscale serve it's another device, even with this computer's host name.
+    const elsewhere = await put({ gpt: { route: "off" } }, { "x-forwarded-host": "mac.ts.net" });
+    expect(elsewhere.status).toBe(403);
+    expect(await elsewhere.json()).toEqual({
+      error: "Change your AIs on the computer that runs Crosswise",
+    });
+    expect((await fetch(`${base}/ai`, { headers: { "x-forwarded-proto": "https" } })).status).toBe(
+      200,
+    );
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("restarts on request from this computer, after answering, and only under pnpm start", async () => {
+    const restart = vi.fn();
+    const { base } = await start({ restart });
+    expect((await post(`${base}/restart`, {}, { "x-forwarded-host": "mac.ts.net" })).status).toBe(
+      403,
+    );
+    const answer = await post(`${base}/restart`, {});
+    expect(answer.status).toBe(202);
+    expect(await answer.json()).toEqual({ restarting: true });
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(1));
+    const without = await start();
+    const refused = await post(`${without.base}/restart`, {});
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as { error: string }).error).toContain(
+      "wasn't started with pnpm start",
+    );
+  });
+
+  it("asks for an AI to be set up before a task, when there's none", async () => {
+    const bus = new EventBus();
+    const tasks = new TaskService({ bus, providers: {} });
+    const http = createHttpServer({ bus, tasks });
+    await new Promise<void>((resolve) => http.server.listen(0, "127.0.0.1", resolve));
+    servers.push({ close: () => http.server.close() });
+    const { port } = http.server.address() as AddressInfo;
+    const answer = await post(`http://127.0.0.1:${port}/api/tasks`, { ask: "Hi" });
+    expect(answer.status).toBe(409);
+    expect(await answer.json()).toEqual({
+      error: "No AI is set up yet. Pick Claude, GPT or both in Settings.",
+    });
   });
 
   it("reports the phone checks behind the token, and only when they're set up", async () => {

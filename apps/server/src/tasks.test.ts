@@ -106,8 +106,11 @@ describe("TaskService", () => {
   });
 
   it("with only one AI, has it review its own work in a fresh, stricter session", async () => {
-    expect(() => new TaskService({ bus: new EventBus(), providers: {} })).toThrow(
-      "Set up Claude, GPT or both",
+    // With none, it runs, so the app can set one up, and an ask says what to do.
+    const none = new TaskService({ bus: new EventBus(), providers: {} });
+    expect(none.models()).toEqual([]);
+    expect(() => none.create("Hello")).toThrow(
+      "No AI is set up yet. Pick Claude, GPT or both in Settings.",
     );
     const claude = new ScriptedToolProvider(
       "anthropic",

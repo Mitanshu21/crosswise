@@ -150,7 +150,11 @@ describe("NotesPanel", () => {
   });
 
   it("keeps unsaved edits when you leave Settings and come back", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(reply({ text: "Saved text", updatedAt: 1 }));
+    const fetchMock = vi.fn(async (url: string) =>
+      url === "/api/notes"
+        ? reply({ text: "Saved text", updatedAt: 1 })
+        : reply({ error: "Not found" }, 404),
+    );
     vi.stubGlobal("fetch", fetchMock);
     render(
       <StoreContext.Provider value={createStore()}>
@@ -170,7 +174,7 @@ describe("NotesPanel", () => {
     expect((screen.getByLabelText("Your notes") as HTMLTextAreaElement).value).toBe(
       "Unsaved draft",
     );
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/notes")).toHaveLength(1);
     location.hash = "";
   });
 });

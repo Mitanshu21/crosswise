@@ -59,3 +59,19 @@ function hostnameOf(host: string | undefined): string {
     return "";
   }
 }
+
+/**
+ * A request from a browser on this computer itself: to a loopback name, from a loopback address,
+ * and not passed on by `tailscale serve`. Steps that change this computer's setup, such as which
+ * AIs it uses or a restart, are taken only from here.
+ */
+export function fromThisComputer(req: IncomingMessage): boolean {
+  const { headers } = req;
+  if (headers["x-forwarded-host"] !== undefined || headers["x-forwarded-proto"] !== undefined) {
+    return false;
+  }
+  if (headers["x-forwarded-for"] !== undefined || headers.forwarded !== undefined) return false;
+  const address = req.socket.remoteAddress ?? "";
+  const loopback = address === "::1" || /^(::ffff:)?127\./.test(address);
+  return loopback && ["127.0.0.1", "localhost", "[::1]"].includes(hostnameOf(headers.host));
+}

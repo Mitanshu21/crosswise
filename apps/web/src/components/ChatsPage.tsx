@@ -8,7 +8,7 @@ import { TaskDetail } from "./TaskDetail";
 import { TaskList } from "./TaskList";
 import { Button } from "./ui";
 
-/** Chats with both models: the list, the open one, and the box to start another. */
+/** Chats: the list, the open one, and the box to start another. */
 export function ChatsPage({
   id,
   features,
@@ -88,11 +88,13 @@ export function ChatsPage({
           ) : (
             <div className="mx-auto mt-24 max-w-md text-center">
               <h2 className="text-2xl font-semibold tracking-tight">
-                Two models, one answer you can trust
+                Ask, then check what matters
               </h2>
               <p className="mt-3 text-zinc-500 dark:text-zinc-400">
-                One model does the work and the other checks it. Anything that sends or changes
-                something waits for you.
+                {features?.models?.length === 1
+                  ? "Double-check on an answer has the same AI review it in a fresh session."
+                  : "Double-check on an answer has the other AI review it."}{" "}
+                Anything that sends or changes something waits for you.
               </p>
             </div>
           )}

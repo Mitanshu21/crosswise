@@ -1,6 +1,6 @@
 # Crosswise
 
-A self-hosted assistant where Claude and GPT check each other's work. Agents can run commands in
+A self-hosted assistant for Claude, GPT or both, where with both they check each other's work. Agents can run commands in
 your projects after your approval, you watch them in a live terminal and preview, and you can
 reach it all from your phone over Tailscale.
 
@@ -8,8 +8,8 @@ reach it all from your phone over Tailscale.
 
 ## What it does
 
-- **Two models check each other.** One model does the task, and the other vendor's model reviews
-  it in a fresh context. It sees only the ask, the result and the evidence the result relied on.
+- **Two models check each other.** With both AIs set up, one model does the task, and the other
+  vendor's model reviews it in a fresh context. With one, it reviews its own work in a fresh session. It sees only the ask, the result and the evidence the result relied on.
   If the reviewer still disagrees after one revision, you see both views and decide. On **Auto**,
   the review runs only where it's worth its tokens: big or risky changes, and answers you
   double-check.
@@ -37,10 +37,7 @@ want to run, and check the result in the terminal and preview.
 ## Quick start
 
 **Node 22.19 or newer** (check with `node -v`; with nvm, `nvm install` in the folder reads
-`.nvmrc`), pnpm 10 and git. Then sign in to Claude, GPT or both: either the CLI, `claude` (Claude
-Code, run it once to sign in) and `codex` (after `codex login`), or an API key. On a Mac, the
-Codex inside the ChatGPT app is found too. With both, each checks the other's work, which is what
-Crosswise is for.
+`.nvmrc`), pnpm 10 and git.
 
 ```sh
 git clone https://github.com/Mitanshu21/crosswise.git
@@ -50,9 +47,29 @@ pnpm start
 
 Then open `http://127.0.0.1:8787`. `pnpm start` is also how you start it every time: it installs
 and builds only when something changed, then says how it reaches each model and starts the server.
-It uses what you set first, then an API key, then the CLI you're signed in to, and says plainly
-what's missing if it finds no way to one of them. For Claude, an `ant auth login` sign-in counts
-too:
+
+**Your AIs.** You need Claude, GPT or both, and you pick them in the app, under **Settings, Your
+AIs**. Nobody needs both subscriptions. For each one, choose how Crosswise reaches it:
+
+- **Subscription:** your Claude Pro or Max plan through Claude Code, or your ChatGPT plan through
+  Codex, signed in on this computer (`claude auth login`, `codex login`). On a Mac, the Codex
+  inside the ChatGPT app is found too. Only these can make code changes in the task queue. The
+  CLI sign-ins are for personal use on your own computer.
+- **API key:** an Anthropic or OpenAI key, paid per use. It can answer and review, but not edit
+  code.
+- **Off.**
+
+Each AI is checked live: a subscription by the CLI's own sign-in status, a key by asking its API
+for the list of models, which costs nothing. When one doesn't work, Settings says why and the
+command that fixes it. **Save and restart** saves your choice and restarts Crosswise in a few
+seconds to use it; commands running in Terminal stop, and a running task starts again. Changes are
+made only on the computer that runs Crosswise, never from your phone. The choice is kept in
+`~/.crosswise/start.json` and keys in `~/.crosswise/keys.json`, readable by you alone.
+
+With nothing chosen, `pnpm start` uses what it finds: an API key in the environment, then a CLI
+you're signed in to, or an `ant auth login` sign-in for Claude. With nothing at all, it still
+starts, and Home asks you to set up an AI. What you set in the environment, such as
+`ANTHROPIC_API_KEY` or `CROSSWISE_ONE_AI`, wins over the app, and Settings says so:
 
 ```sh
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
@@ -60,14 +77,11 @@ export OPENAI_API_KEY=...
 pnpm start
 ```
 
-You can mix the two, such as Claude Code with an OpenAI key. The CLI sign-ins are for personal
-use on your own computer.
-
 **With only one AI.** If `pnpm start` finds only one, it still runs: that AI reviews its own work
 in a fresh session that sees the ask, the result and its evidence, never how the work was
 reached; for a code change it gets the diff and the test results but not the editor's own summary.
 Its reviewer is told to look for what's wrong. It still catches less than a second AI, since a model shares blind spots with its own kind,
-so every such task says **Same-AI review**, and `pnpm start` says how to add the other.
+so every such task says **Same-AI review**, and Settings shows how to add the other.
 
 To use it from your phone, with Tailscale on this computer:
 
@@ -380,7 +394,7 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | `CROSSWISE_ANTHROPIC_MODEL`         | `claude-opus-5-6`                 | Claude model                                                                                                                                                          |
 | `CROSSWISE_CLAUDE_CODE`             | none                              | `1` runs Claude through your signed-in Claude Code CLI, for personal local use only                                                                                   |
 | `CROSSWISE_CODEX`                   | none                              | `1` runs GPT through your signed-in Codex CLI, for personal local use only                                                                                            |
-| `CROSSWISE_ONE_AI`                  | none                              | `claude` or `gpt` uses only that AI, which then reviews its own work in a fresh session; `pnpm start` sets it when it finds only one                                  |
+| `CROSSWISE_ONE_AI`                  | none                              | `claude` or `gpt` uses only that AI, which reviews its own work in a fresh session; `none` starts with none; `pnpm start` sets it from Settings                       |
 | `CROSSWISE_HOST` / `CROSSWISE_PORT` | `127.0.0.1` / `8787`              | Where the API listens                                                                                                                                                 |
 | `CROSSWISE_TOKEN`                   | none                              | Bearer token for every `/api` call; required off localhost                                                                                                            |
 | `CROSSWISE_ALLOWED_HOSTS`           | none                              | Extra host names the API answers to, comma-separated (for a LAN name or reverse proxy)                                                                                |

@@ -95,6 +95,7 @@ function start({
           ok: true,
           features: { github: false, brief: null, queue: true, addProjects },
         });
+      if (url === "/api/notes") return json({ text: "", updatedAt: 0 });
       if (url === "/api/projects/git") return json(git);
       if (url.startsWith("/api/projects/changes")) return json({ files: [], more: false });
       return json({ ok: true });

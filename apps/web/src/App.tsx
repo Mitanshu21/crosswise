@@ -9,7 +9,7 @@ import {
   useEffect,
   useState,
 } from "react";
-import { api, type Features, onTailnetAddress, saveToken } from "./api";
+import { api, type Features, onTailnetAddress, RESTARTED, saveToken } from "./api";
 import { AddProject } from "./components/AddProject";
 import { ChatsPage } from "./components/ChatsPage";
 import { Home, NeedsYouPage } from "./components/Home";
@@ -83,14 +83,19 @@ export function App() {
   useEffect(() => {
     if (!connected) return;
     let live = true;
-    api
-      .health()
-      .then((health) => {
-        if (live) setFeatures(health.features);
-      })
-      .catch(() => {});
+    const read = () =>
+      api
+        .health()
+        .then((health) => {
+          if (live) setFeatures(health.features);
+        })
+        .catch(() => {});
+    void read();
+    // A restart from Settings can change the AIs, even before the stream notices it dropped.
+    window.addEventListener(RESTARTED, read);
     return () => {
       live = false;
+      window.removeEventListener(RESTARTED, read);
     };
   }, [connected, projects]);
 

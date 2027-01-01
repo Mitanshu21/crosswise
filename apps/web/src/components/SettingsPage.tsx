@@ -1,9 +1,10 @@
 import type { Features } from "../api";
+import { AiSettings } from "./AiSettings";
 import { CommandRulesPanel } from "./CommandRulesPanel";
 import { NotesPanel } from "./NotesPanel";
 import { QueueControls } from "./ProjectTasks";
 
-/** Notes both models read, the queue's switch, and the commands allowed for good. */
+/** Your AIs, the notes they read, the queue's switch, and the commands allowed for good. */
 export function SettingsPage({
   features,
   active,
@@ -15,6 +16,7 @@ export function SettingsPage({
   return (
     <div className="mx-auto max-w-3xl space-y-10 px-4 py-6 md:px-8">
       <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
+      <AiSettings />
       {features?.queue && (
         <section aria-label="Queue" className="space-y-3">
           <h2 className="text-sm font-medium">Coding queue</h2>

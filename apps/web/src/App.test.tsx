@@ -50,7 +50,7 @@ function renderWith(tasks: TaskView[], approvals: ApprovalView[] = [], hash?: st
 describe("App", () => {
   it("shows the empty state with no chats", () => {
     renderWith([], [], "#/chats");
-    expect(screen.getByText("Two models, one answer you can trust")).toBeTruthy();
+    expect(screen.getByText("Ask, then check what matters")).toBeTruthy();
   });
 
   it("says so when it can't reach the computer for a while, and not on a normal start", () => {
@@ -101,7 +101,7 @@ describe("App", () => {
     );
     expect(screen.queryByRole("group", { name: "Who does the work" })).toBeNull();
     expect(screen.getByLabelText("What should Crosswise do?").getAttribute("placeholder")).toBe(
-      "Ask anything. GPT checks its own answer in a fresh session.",
+      "Ask anything.",
     );
     cleanup();
     render(
@@ -110,6 +110,21 @@ describe("App", () => {
       </StoreContext.Provider>,
     );
     expect(screen.getByRole("group", { name: "Who does the work" })).toBeTruthy();
+  });
+
+  it("with no AI set up, sends nothing and points to Settings", () => {
+    render(
+      <StoreContext.Provider value={createStore()}>
+        <Composer onCreated={() => {}} models={[]} />
+      </StoreContext.Provider>,
+    );
+    fireEvent.change(screen.getByLabelText("What should Crosswise do?"), {
+      target: { value: "Hello" },
+    });
+    expect(screen.getByRole("button", { name: "Start" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("group", { name: "Who does the work" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Set up your AIs" }));
+    expect(location.hash).toBe("#/settings");
   });
 
   it("shows both versions when the models disagree", () => {

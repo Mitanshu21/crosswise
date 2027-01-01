@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../hooks";
+import { navigate } from "../routes";
 import type { TaskView, Vendor } from "../types";
 import { Button, onTouchScreen, sendsOnEnter, VendorDot, vendorName } from "./ui";
 
@@ -15,13 +16,10 @@ export function Composer({
 }: {
   onCreated: (task: TaskView) => void;
   project?: string;
-  /** The AIs set up. With one, there's no one to pick, and it checks its own answer. */
+  /** The AIs set up. With one, there's no one to pick; with none, it points to Settings. */
   models?: readonly Vendor[];
 }) {
-  const only = models.length === 1 ? models[0] : undefined;
-  const check = only
-    ? `${vendorName[only]} checks its own answer in a fresh session.`
-    : "Claude and GPT check each other's answer.";
+  const none = models.length === 0;
   const projects = useStore((s) => s.projects);
   const present = projects.filter((p) => !p.missing);
   const [picked, setPicked] = useState("");
@@ -74,11 +72,7 @@ export function Composer({
         ref={input}
         value={ask}
         rows={2}
-        placeholder={
-          aboutName
-            ? `Ask about ${aboutName}. It can read its code. ${check}`
-            : `Ask anything. ${check}`
-        }
+        placeholder={aboutName ? `Ask about ${aboutName}. It can read its code.` : "Ask anything."}
         onChange={(e) => setAsk(e.target.value)}
         onKeyDown={(e) => {
           if (sendsOnEnter(e)) {
@@ -104,7 +98,7 @@ export function Composer({
             ))}
           </select>
         )}
-        {!only && (
+        {models.length > 1 && (
           <fieldset className="flex items-center gap-1 text-xs" aria-label="Who does the work">
             {(["auto", "anthropic", "openai"] as const).map((option) => (
               <label
@@ -142,11 +136,23 @@ export function Composer({
               Enter to send
             </kbd>
           )}
-          <Button type="submit" variant="primary" disabled={!ask.trim() || busy}>
+          <Button type="submit" variant="primary" disabled={!ask.trim() || busy || none}>
             {busy ? "Starting…" : "Start"}
           </Button>
         </div>
       </div>
+      {none && (
+        <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-300">
+          No AI is set up yet.{" "}
+          <button
+            type="button"
+            onClick={() => navigate({ page: "settings" })}
+            className="font-medium underline underline-offset-2"
+          >
+            Set up your AIs
+          </button>
+        </p>
+      )}
       {error && (
         <p role="alert" className="mt-2 text-sm text-rose-600 dark:text-rose-400">
           {error}
