@@ -270,7 +270,7 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
 
     if (resource === "projects" && options.projects) {
       try {
-        return await projectsRoute(options.projects, req, res, method, parts.slice(1));
+        return await projectsRoute(options.projects, req, res, url, method, parts.slice(1));
       } catch (error) {
         if (error instanceof ProjectError) throw new HttpError(error.status, error.message);
         throw error;
@@ -499,6 +499,7 @@ async function projectsRoute(
   projects: Projects,
   req: IncomingMessage,
   res: ServerResponse,
+  url: URL,
   method: string,
   parts: string[],
 ): Promise<void> {
@@ -507,6 +508,12 @@ async function projectsRoute(
   if (!action && method === "GET") return json(res, 200, projects.list());
   if (action === "candidates" && method === "GET")
     return json(res, 200, await projects.candidates());
+  if (action === "git" && method === "GET") return json(res, 200, await projects.git());
+  if (action === "changes" && method === "GET") {
+    const folder = url.searchParams.get("folder");
+    if (!folder) throw new HttpError(400, "folder is needed");
+    return json(res, 200, await projects.changes(folder));
+  }
   const folder = async () => {
     const body = await readJson(req);
     if (typeof body.folder !== "string") throw new HttpError(400, "folder must be a string");
@@ -522,7 +529,11 @@ async function projectsRoute(
     await projects.remove((await folder()).folder as string);
     return json(res, 200, { ok: true });
   }
-  if (action && action !== "candidates" && action !== "remove")
+  if (action === "push" && method === "POST") {
+    await projects.push((await folder()).folder as string);
+    return json(res, 200, { ok: true });
+  }
+  if (action && !["candidates", "git", "changes", "remove", "push"].includes(action))
     throw new HttpError(404, "Not found");
   throw new HttpError(405, "Method not allowed");
 }

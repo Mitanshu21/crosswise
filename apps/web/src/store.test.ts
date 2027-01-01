@@ -157,6 +157,24 @@ describe("reduce: keeping live agents honest", () => {
 });
 
 describe("createStore", () => {
+  it("keeps each project's git status by folder, replacing the last read", () => {
+    let state = reduce(initialState, {
+      type: "project-git",
+      git: [
+        { folder: "/a", branch: "main", uncommitted: 1, origin: true },
+        { folder: "/b", uncommitted: 0, origin: false },
+      ],
+    });
+    expect(Object.keys(state.projectGit)).toEqual(["/a", "/b"]);
+    state = reduce(state, {
+      type: "project-git",
+      git: [{ folder: "/a", branch: "main", uncommitted: 0, unpushed: 2, origin: true }],
+    });
+    expect(state.projectGit).toEqual({
+      "/a": { folder: "/a", branch: "main", uncommitted: 0, unpushed: 2, origin: true },
+    });
+  });
+
   it("notifies listeners only when the state changes", () => {
     const store = createStore();
     const listener = vi.fn();

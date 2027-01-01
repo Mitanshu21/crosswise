@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
+import { basename } from "node:path";
 import { scrubEnv } from "@crosswise/shell";
+import type { ProjectGit } from "./types.js";
 
 export class GitError extends Error {
   override readonly name = "GitError";
@@ -95,19 +97,33 @@ export async function repoHead(
   return { root, ...(branch ? { branch } : {}), sha };
 }
 
+/** The checked-out branch, also before its first commit; undefined when HEAD is detached. */
+export async function currentBranch(cwd: string): Promise<string | undefined> {
+  try {
+    return (await git(cwd, ["symbolic-ref", "--short", "-q", "HEAD"])).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Paths with changes not yet committed, untracked ones included, ignored ones not. */
 export async function uncommitted(cwd: string): Promise<string[]> {
+  return (await changedFiles(cwd)).map((file) => file.path);
+}
+
+/** Each uncommitted file with git's two-letter status, like " M" or "??". */
+export async function changedFiles(cwd: string): Promise<Array<{ status: string; path: string }>> {
   const out = await git(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
-  const paths: string[] = [];
+  const files: Array<{ status: string; path: string }> = [];
   const entries = out.split("\0");
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i] as string;
     if (!entry) continue;
-    paths.push(entry.slice(3));
+    files.push({ status: entry.slice(0, 2), path: entry.slice(3) });
     // A rename or copy is followed by its old path.
     if (entry[0] === "R" || entry[0] === "C") i++;
   }
-  return paths;
+  return files;
 }
 
 export async function diffStat(cwd: string, from: string, to: string): Promise<DiffStat> {
@@ -152,21 +168,76 @@ export async function commitAll(cwd: string, message: string): Promise<string | 
   return (await git(cwd, ["rev-parse", "HEAD"])).trim();
 }
 
-/** Commits on `branch` not yet on its upstream; undefined when it has no upstream. */
-export async function unpushed(cwd: string, branch: string): Promise<number | undefined> {
-  let upstream: string;
+/** The branch's upstream, or origin's branch of the same name when none is set. */
+async function upstreamOf(cwd: string, branch: string): Promise<string | undefined> {
   try {
-    upstream = (
+    return (
       await git(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${branch}@{u}`])
     ).trim();
   } catch {
     // No upstream set, as on a branch made here: compare with origin's branch of the same name.
-    upstream = `refs/remotes/origin/${branch}`;
-    if (!(await gitTest(cwd, ["rev-parse", "--verify", "-q", upstream]))) return undefined;
+    const upstream = `refs/remotes/origin/${branch}`;
+    return (await gitTest(cwd, ["rev-parse", "--verify", "-q", upstream])) ? upstream : undefined;
   }
+}
+
+/** Commits on the branch that its upstream doesn't have, newest first, at most `limit`. */
+export async function unpushedCommits(
+  cwd: string,
+  branch: string,
+  limit = 50,
+): Promise<Array<{ sha: string; subject: string }> | undefined> {
+  const upstream = await upstreamOf(cwd, branch);
+  if (!upstream) return undefined;
+  const out = await git(cwd, [
+    "log",
+    `--max-count=${limit}`,
+    "--format=%h%x09%s",
+    `${upstream}..${branch}`,
+    "--",
+  ]);
+  return out
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [sha = "", ...rest] = line.split("\t");
+      return { sha, subject: rest.join("\t") };
+    });
+}
+
+/** Commits on `branch` not yet on its upstream; undefined when it has no upstream. */
+export async function unpushed(cwd: string, branch: string): Promise<number | undefined> {
+  const upstream = await upstreamOf(cwd, branch);
+  if (!upstream) return undefined;
   try {
     return Number((await git(cwd, ["rev-list", "--count", `${upstream}..${branch}`])).trim());
   } catch {
     return undefined;
   }
+}
+
+/** A project's branch, files not committed, commits not pushed, and whether it has an origin. */
+export async function projectGit(folder: string): Promise<ProjectGit> {
+  try {
+    const branch = await currentBranch(folder);
+    const count = (await uncommitted(folder)).length;
+    const ahead = branch ? await unpushed(folder, branch) : undefined;
+    return {
+      folder,
+      ...(branch ? { branch } : {}),
+      uncommitted: count,
+      ...(ahead !== undefined ? { unpushed: ahead } : {}),
+      origin: await gitTest(folder, ["config", "--get", "remote.origin.url"]),
+    };
+  } catch {
+    return { folder, uncommitted: 0, origin: false };
+  }
+}
+
+/** Sends the checked-out branch to origin under the same name, never forced. */
+export async function pushBranch(folder: string): Promise<string> {
+  const branch = await currentBranch(folder);
+  if (!branch) throw new GitError(["push"], 1, `${basename(folder)} isn't on a branch`);
+  await git(folder, ["push", "-q", "origin", `${branch}:${branch}`], { timeoutMs: 120_000 });
+  return branch;
 }

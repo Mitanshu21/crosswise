@@ -149,7 +149,7 @@ describe("NotesPanel", () => {
     expect(screen.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false);
   });
 
-  it("keeps unsaved edits when you leave the notes and come back", async () => {
+  it("keeps unsaved edits when you leave Settings and come back", async () => {
     const fetchMock = vi.fn().mockResolvedValue(reply({ text: "Saved text", updatedAt: 1 }));
     vi.stubGlobal("fetch", fetchMock);
     render(
@@ -157,38 +157,20 @@ describe("NotesPanel", () => {
         <App />
       </StoreContext.Provider>,
     );
-    const [notes] = screen.getAllByRole("button", { name: "Notes" });
-    await act(async () => {
-      notes?.click();
-    });
+    const go = async (name: string) => {
+      fireEvent.click(screen.getByRole("button", { name }));
+      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    };
+    await go("Settings");
     const box = (await screen.findByDisplayValue("Saved text")) as HTMLTextAreaElement;
     fireEvent.change(box, { target: { value: "Unsaved draft" } });
-    await act(async () => {
-      notes?.click();
-    });
+    await go("Home");
     expect(screen.getByLabelText("What should Crosswise do?")).toBeTruthy();
-    await act(async () => {
-      notes?.click();
-    });
+    await go("Settings");
     expect((screen.getByLabelText("Your notes") as HTMLTextAreaElement).value).toBe(
       "Unsaved draft",
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("opens from the app and hides the task box while open", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply({ text: "", updatedAt: 0 })));
-    render(
-      <StoreContext.Provider value={createStore()}>
-        <App />
-      </StoreContext.Provider>,
-    );
-    expect(screen.getByLabelText("What should Crosswise do?")).toBeTruthy();
-    const [notes] = screen.getAllByRole("button", { name: "Notes" });
-    await act(async () => {
-      notes?.click();
-    });
-    expect(screen.getByRole("heading", { name: "Your notes" })).toBeTruthy();
-    expect(screen.queryByLabelText("What should Crosswise do?")).toBeNull();
+    location.hash = "";
   });
 });

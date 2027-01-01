@@ -3,6 +3,9 @@ import type { State, Store } from "./store";
 
 export const StoreContext = createContext<Store | null>(null);
 
+/** Reads every project's git status again now, for example right after a push. */
+export const GitRefreshContext = createContext<() => void>(() => {});
+
 /** Restarts the live stream, for example after the person enters an access token. */
 export const ReconnectContext = createContext<() => void>(() => {});
 

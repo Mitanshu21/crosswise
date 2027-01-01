@@ -1,5 +1,7 @@
 export type { AgentEvent, Vendor, Verdict } from "@crosswise/core";
+export type { ProjectChanges, ProjectInfo } from "@crosswise/server/projects";
 export type {
+  ProjectGit,
   ProjectSettings,
   QueueAttempt,
   QueueGit,

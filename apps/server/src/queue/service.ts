@@ -28,13 +28,13 @@ import {
   GitError,
   git,
   gitTest,
+  projectGit,
+  pushBranch,
   repoHead,
   uncommitted,
-  unpushed,
 } from "./git.js";
 import type { QueueStore } from "./store.js";
 import type {
-  ProjectGit,
   ProjectSettings,
   QueueAttempt,
   QueueGit,
@@ -401,10 +401,9 @@ export class QueueService {
     if (!this.#projects.has(project))
       throw new QueueError(400, "That isn't one of the project folders");
     await this.#lock(project, async () => {
-      const { branch } = await repoHead(project);
-      if (!branch) throw new QueueError(409, `${basename(project)} isn't on a branch`);
+      let branch: string;
       try {
-        await git(project, ["push", "-q", "origin", `${branch}:${branch}`], { timeoutMs: 120_000 });
+        branch = await pushBranch(project);
       } catch (error) {
         if (error instanceof GitError)
           throw new QueueError(
@@ -426,24 +425,7 @@ export class QueueService {
 
   /** What git says now about each project and each task folder. */
   async gitStatus(): Promise<QueueGit> {
-    const projects = await Promise.all(
-      [...this.#projects.keys()].map(async (folder): Promise<ProjectGit> => {
-        try {
-          const { branch } = await repoHead(folder);
-          const count = (await uncommitted(folder)).length;
-          const ahead = branch ? await unpushed(folder, branch) : undefined;
-          return {
-            folder,
-            ...(branch ? { branch } : {}),
-            uncommitted: count,
-            ...(ahead !== undefined ? { unpushed: ahead } : {}),
-            origin: await gitTest(folder, ["config", "--get", "remote.origin.url"]),
-          };
-        } catch {
-          return { folder, uncommitted: 0, origin: false };
-        }
-      }),
-    );
+    const projects = await Promise.all([...this.#projects.keys()].map(projectGit));
     const items: QueueGit["items"] = {};
     for (const item of this.#state.items) {
       if (!item.folder || FINISHED.has(item.status)) continue;
@@ -558,6 +540,8 @@ export class QueueService {
     try {
       const ready = await this.#lock(item.project, () => this.#prepare(item, signal));
       if (!ready) return;
+      // Cancelled or stopping while its folder was made: don't start the agent.
+      signal.throwIfAborted();
       this.#emit(item, { type: "agent.started", role: "doer" });
       while (item.attempts.length < 2) {
         const outcome = await this.#attempt(item, signal);
@@ -604,6 +588,15 @@ export class QueueService {
       for (const key of ["base", "branch", "head", "change"] as const) delete item[key];
     }
     const dirty = await uncommitted(item.project);
+    // A folder just made with git init has nothing to branch from yet.
+    if (!(await gitTest(item.project, ["rev-parse", "--verify", "-q", "HEAD"]))) {
+      this.#set(
+        item,
+        "blocked",
+        `${basename(item.project)} has no commits yet. Make a first commit, and the task starts by itself.`,
+      );
+      return false;
+    }
     const head = await repoHead(item.project);
     if (dirty.length > 0) {
       this.#set(

@@ -163,6 +163,31 @@ describe("Projects", () => {
     expect(await projects.candidates()).toEqual([site]);
   });
 
+  it("reads every project's git status, sharing a read already under way", async () => {
+    const folders = ["a", "b", "c", "d", "e", "f"].map((name) => repo("code", name));
+    const { projects } = await setup();
+    for (const folder of folders) await projects.add(folder);
+    const first = projects.git();
+    expect(projects.git()).toBe(first);
+    const status = await first;
+    expect(status.map((s) => s.folder)).toEqual(folders);
+    expect(status.every((s) => s.uncommitted === 0 && s.origin === false)).toBe(true);
+    // Once done, the next call reads git again.
+    expect(projects.git()).not.toBe(first);
+  });
+
+  it("refuses git work on a folder that isn't a project, or isn't there", async () => {
+    const app = repo("code", "app");
+    const { projects } = await setup();
+    await expect(projects.changes(app)).rejects.toMatchObject({ status: 404 });
+    await projects.add(app);
+    expect(await projects.changes(app)).toEqual({ files: [], more: false });
+    rmSync(app, { recursive: true });
+    const reopened = await setup({ processes: await ProcessManager.create({ projects: [] }) });
+    await expect(reopened.projects.changes(app)).rejects.toMatchObject({ status: 409 });
+    await expect(reopened.projects.push(app)).rejects.toMatchObject({ status: 409 });
+  });
+
   it("can be kept to the startup folders", async () => {
     repo("code", "app");
     const { projects } = await setup({ canAdd: false });

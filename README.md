@@ -20,7 +20,9 @@ reach it all from your phone over Tailscale.
   and the other model before you merge it.
 - **Phone access over Tailscale.** Reach Crosswise from your phone on your own tailnet only,
   never the public internet.
-- **Live view.** A task board and a 3D view of the agents that are running and what each is doing.
+- **A workspace for your projects.** Home shows what needs you across every project; each project
+  has its tasks, changes, terminal and preview.
+- **Live view.** A 3D view of the agents that are running and what each is doing.
 - **Notes and a morning brief.** Tell it how you like things done, and get a daily brief from GitHub.
 
 ## How I use it
@@ -76,10 +78,10 @@ shows both. Every model call counts against your token budget for the task.
 **Approvals.** When an agent wants to do something that changes anything, the task stops and
 shows the action with the other model's review. Nothing runs until you approve it.
 
-**Projects.** Your project folders come from `CROSSWISE_PROJECTS` and from the ones you add while
-Crosswise runs, at `/api/projects`. An added folder must be the top folder of a git project
-inside your home folder, not a hidden one or one inside another project; `/api/projects/candidates`
-lists the git projects it finds there, so you can pick one instead of typing a path. Removing an
+**Projects.** Your project folders come from `CROSSWISE_PROJECTS` and from the ones you add in the
+app with **Add project**, which lists the git projects it finds in your home folder and asks once
+before adding one. An added folder must be the top folder of a git project inside your home
+folder, not a hidden one or one inside another project. Removing an
 added project waits until nothing runs in it and its queued tasks are merged or discarded, and it
 also removes the commands you allowed there. Adding is on when Crosswise listens on this machine
 only; `CROSSWISE_ADD_PROJECTS=0` turns it off.
@@ -88,19 +90,27 @@ only; `CROSSWISE_ADD_PROJECTS=0` turns it off.
 tests, a build or a dev server. **Always allow here** lets that exact command, with that tool,
 run in that folder without asking again. It is offered only for a short list of plain build and
 test commands, such as `pnpm test`, `npm run dev`, `cargo test`, `make` and `git status`;
-everything else always asks. You can see and remove these under **Notes**.
+everything else always asks. You can see and remove these under **Settings**.
 
-**Terminal.** Lists every command with its live output, and stops a running one. It shows output
-only: nothing typed there reaches the command.
+**The workspace.** **Home** lists what needs you, approvals and coding tasks to merge or look at,
+then your projects and recent chats. Each project's page shows its branch, files not committed and
+commits not pushed, with **Push**, and these tabs:
+
+- **Tasks:** its coding queue as a plain list: needs you, working, up next, done. Open a task to
+  see its progress, checks and changes.
+- **Changes:** the files not committed and the commits `origin` doesn't have.
+- **Terminal:** every command run in it, with live output, and a way to stop one. It shows output
+  only: nothing typed there reaches the command.
+- **Preview:** below.
 
 **Preview.** Shows a dev server an agent started, such as `npm run dev`, live in the app, at full
 width or a phone's. Crosswise notices the local address the command prints, like
 `http://localhost:5173/`, and shows it through its own port, `CROSSWISE_PREVIEW_PORT`.
 
-**Notes.** Tell Crosswise about yourself and how you like things done. Every new task reads them,
-and only you can change them: nothing a model reads or writes can.
+**Notes.** In **Settings**, tell Crosswise about yourself and how you like things done. Every new
+task reads them, and only you can change them: nothing a model reads or writes can.
 
-**Morning brief.** With the GitHub tools on, **Brief me now** starts a brief, and
+**Morning brief.** With the GitHub tools on, **Brief me now** in **Chats** starts a brief, and
 `CROSSWISE_BRIEF_AT` starts one every day. Each brief is a real run of both models.
 
 ## Task queue
@@ -127,16 +137,16 @@ For each task:
    your tap, when that branch is checked out with nothing uncommitted. **Push** sends that branch
    to `origin`, never forced.
 
-Open **Queue** in the app to add tasks and follow them. Each task shows where it is (queued,
-editing, testing, reviewing, ready, merged, pushed), how many files it changed with lines added
-and removed, the test result and the review, and the diff. The project line shows its branch,
-files not committed yet, and commits not pushed to `origin`, or that the branch isn't on `origin`
-yet.
+Add and follow tasks on the project's **Tasks** tab. Each row shows where the task is and one line
+about it; a ready task can be merged from the row. Open a task to see its stages, how many files it
+changed with lines added and removed, the test result, the review and the diff. A project with no
+commits yet waits for its first one. Pause and resume the queue beside the project page on a wide
+screen, or in **Settings**.
 
 Set each project's test command, and a setup command such as `pnpm install` for a fresh folder,
-in the app. Both run without asking, in every task folder, so set only commands you trust there.
-Crosswise commits with the project's git hooks off. Changes to CI settings, secrets files and
-dependency lists are flagged on the task.
+in **Project settings**. Both run without asking, in every task folder, so set only commands you
+trust there. Crosswise commits with the project's git hooks off. Changes to CI settings, secrets
+files and dependency lists are flagged on the task.
 
 Spend is capped in tokens, counted from what each CLI reports when it finishes. A task that
 passes `CROSSWISE_QUEUE_TASK_TOKENS` is parked. When the queue passes
