@@ -22,6 +22,8 @@ beforeAll(async () => {
   writeFileSync(join(root, "index.html"), "<!doctype html><title>Crosswise</title>");
   writeFileSync(join(root, "assets", "index-abc123.js"), script);
   writeFileSync(join(root, "favicon.ico"), Buffer.from([0, 0, 1, 0]));
+  writeFileSync(join(root, "manifest.webmanifest"), '{"name":"Crosswise"}');
+  writeFileSync(join(root, "sw.js"), "self.addEventListener('fetch', () => {});");
   writeFileSync(join(root, "assets", "index-abc123.js.map"), "{}");
   // Outside the site; nothing may reach it.
   writeFileSync(join(root, "..", "crosswise-secret.txt"), "secret");
@@ -84,6 +86,18 @@ describe("the built web app", () => {
     expect(res.headers["cache-control"]).toBe("no-cache");
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
     expect(res.body.toString()).toContain("<title>Crosswise</title>");
+  });
+
+  it("serves the install manifest and the offline worker without a token, never cached for long", async () => {
+    const manifest = await get("/manifest.webmanifest");
+    expect(manifest.status).toBe(200);
+    expect(manifest.headers["content-type"]).toBe("application/manifest+json; charset=utf-8");
+    expect(JSON.parse(manifest.body.toString())).toEqual({ name: "Crosswise" });
+    const worker = await get("/sw.js");
+    expect(worker.status).toBe(200);
+    expect(worker.headers["content-type"]).toBe("text/javascript; charset=utf-8");
+    // A new worker must reach the phone on its next visit, not a year later.
+    expect(worker.headers["cache-control"]).toBe("no-cache");
   });
 
   it("still needs the token for the API", async () => {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App } from "./App";
+import { App, OFFLINE_AFTER_MS } from "./App";
 import { StoreContext } from "./hooks";
 import { createStore } from "./store";
 import type { ApprovalView, TaskView } from "./types";
@@ -50,6 +50,27 @@ describe("App", () => {
   it("shows the empty state with no chats", () => {
     renderWith([], [], "#/chats");
     expect(screen.getByText("Two models, one answer you can trust")).toBeTruthy();
+  });
+
+  it("says so when it can't reach the computer for a while, and not on a normal start", () => {
+    vi.useFakeTimers();
+    try {
+      const store = renderWith([], [], "#/");
+      const notice = /Can't reach Crosswise on your computer/;
+      act(() => vi.advanceTimersByTime(OFFLINE_AFTER_MS - 100));
+      expect(screen.queryByText(notice)).toBeNull();
+      act(() => store.dispatch({ type: "connection", connected: true }));
+      act(() => vi.advanceTimersByTime(OFFLINE_AFTER_MS * 2));
+      expect(screen.queryByText(notice)).toBeNull();
+
+      act(() => store.dispatch({ type: "connection", connected: false }));
+      act(() => vi.advanceTimersByTime(OFFLINE_AFTER_MS));
+      expect(screen.getByText(notice)).toBeTruthy();
+      act(() => store.dispatch({ type: "connection", connected: true }));
+      expect(screen.queryByText(notice)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows a checked answer and who did and checked it", () => {
