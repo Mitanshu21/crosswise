@@ -206,6 +206,32 @@ describe("pnpm start", () => {
     expect(logs.at(-1)).toBe("Unknown option --nope. Try pnpm start --help.");
   });
 
+  it("finds the Codex inside the ChatGPT app on a Mac", () => {
+    rmSync(join(bin, "codex"));
+    const app = join(home, "Applications/ChatGPT.app/Contents/Resources/codex-cli/bin");
+    mkdirSync(app, { recursive: true });
+    writeFileSync(join(app, "codex"), "");
+    go([], { OPENAI_API_KEY: "k" }); // installs and builds first
+    const mac = (platform: string) => {
+      served = undefined;
+      return start([], {
+        root,
+        home,
+        platform,
+        env: { PATH: bin },
+        nodeVersion: "v22.20.0",
+        log: (line: string) => logs.push(line),
+        step: () => 0,
+        serve: (main: string, env: Record<string, string | undefined>) => {
+          served = { main, env };
+        },
+      });
+    };
+    expect(mac("linux")).toBe(1);
+    expect(mac("darwin")).toBeUndefined();
+    expect(served?.env.CROSSWISE_CODEX).toBe("1");
+  });
+
   it("refuses an old Node before touching anything", () => {
     const code = start([], {
       root,

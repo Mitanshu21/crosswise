@@ -18,6 +18,11 @@ import { fileURLToPath } from "node:url";
 
 const MIN_NODE = [22, 19];
 const MAC_TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+/** The ChatGPT app for Mac brings its own Codex, off the PATH; the server finds it there too. */
+const codexInApp = (home) =>
+  ["/Applications", join(home, "Applications")].map((folder) =>
+    join(folder, "ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
+  );
 const SKIP = new Set(["node_modules", "dist", ".git"]);
 
 /** True when this Node is older than Crosswise needs. */
@@ -272,6 +277,7 @@ export function start(argv, deps = {}) {
     env = process.env,
     home = homedir(),
     nodeVersion = process.version,
+    platform = process.platform,
     log = (line) => console.log(line),
     run = defaultRun,
     step = defaultStep,
@@ -314,7 +320,10 @@ export function start(argv, deps = {}) {
     stamp(".crosswise-build");
   }
 
-  const has = (name) => Boolean(findCommand(name, env));
+  const has = (name) =>
+    Boolean(
+      findCommand(name, env, name === "codex" && platform === "darwin" ? codexInApp(home) : []),
+    );
   const config = env.XDG_CONFIG_HOME ?? join(home, ".config");
   const models = chooseModels(env, { has, antProfile: existsSync(join(config, "anthropic")) });
   if (models.missing.length > 0) {
@@ -348,11 +357,7 @@ export function start(argv, deps = {}) {
         ]
       : []),
   ];
-  const tailscale = findCommand(
-    "tailscale",
-    env,
-    process.platform === "darwin" ? [MAC_TAILSCALE] : [],
-  );
+  const tailscale = findCommand("tailscale", env, platform === "darwin" ? [MAC_TAILSCALE] : []);
 
   if (options.phone === false) {
     if (tailscale && settings.phone) {
