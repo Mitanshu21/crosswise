@@ -16,7 +16,7 @@ export interface Tool extends ToolDefinition {
    * Returns why the input is wrong, or undefined when it's fine. Runs before any approval, so
    * the person is never asked to approve a call that can't run.
    */
-  check?(input: unknown): string | undefined;
+  check?(input: unknown): string | undefined | Promise<string | undefined>;
   run(input: unknown, context: ToolContext): Promise<string>;
 }
 
@@ -147,12 +147,27 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRun> {
     const write = tool !== undefined && !tool.readOnly;
     // Registered at once, so a call that comes next sees this one as under way.
     const waitFor = write ? [writeDone, ...inFlight] : [writeDone];
+    let started = false;
+    const onStart = () => {
+      started = true;
+    };
     const running = Promise.allSettled(waitFor)
-      .then(() => runCall(call, tool, [...evidence], callSignal))
-      .then((result) => {
-        evidence.push(toEvidence(call, result));
-        return result;
-      });
+      .then(() => runCall(call, tool, [...evidence], callSignal, onStart))
+      .then(
+        (result) => {
+          evidence.push(toEvidence(call, result));
+          return result;
+        },
+        (error) => {
+          // Given up on, so the agent has no result; the reviewer still sees what became of it.
+          const why = error instanceof Error ? error.message : String(error);
+          const content = started
+            ? `Stopped before it finished, so it may have partly run: ${why}`
+            : `Never ran: ${why}`;
+          evidence.push(toEvidence(call, { callId: call.id, content, isError: true }));
+          throw error;
+        },
+      );
     inFlight.add(running);
     if (write) writeDone = running;
     try {
@@ -227,6 +242,8 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRun> {
     tool: Tool | undefined,
     seen: readonly AgentEvidence[],
     callSignal?: AbortSignal,
+    /** Called once the tool itself is about to run. */
+    onStart?: () => void,
   ): Promise<ToolResult> {
     // A bridged call also ends when its provider gives up on it, also before it starts.
     const signal =
@@ -242,10 +259,11 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRun> {
     if (!tool) return finish(`Unknown tool: ${call.name}`, true);
     let problem: string | undefined;
     try {
-      problem = tool.check?.(call.input);
+      problem = await tool.check?.(call.input);
     } catch (error) {
       problem = error instanceof Error ? error.message : String(error);
     }
+    signal?.throwIfAborted();
     if (problem !== undefined) return finish(`Invalid input for ${tool.name}: ${problem}`, true);
 
     if (!tool.readOnly) {
@@ -268,6 +286,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRun> {
       if (!approved) return finish(DECLINED, true);
     }
 
+    onStart?.();
     emit({ type: "tool.called", tool: tool.name, readOnly: tool.readOnly });
     emit({ type: "agent.state", state: "tool", label: tool.name });
     try {

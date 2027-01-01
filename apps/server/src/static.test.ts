@@ -186,6 +186,9 @@ describe("the built web app", () => {
       `${CONTENT_SECURITY_POLICY}; frame-src http://127.0.0.1:8788 http://localhost:8788`,
     );
     expect(contentSecurityPolicy()).toBe(CONTENT_SECURITY_POLICY);
+    // The terminal is unreadable without inline styles; scripts never get the same.
+    expect(CONTENT_SECURITY_POLICY).toContain("style-src 'self' 'unsafe-inline';");
+    expect(CONTENT_SECURITY_POLICY).toContain("script-src 'self';");
     const site = createStaticSite(root, { frames: ["http://127.0.0.1:8788"] });
     const headers: Record<string, unknown> = {};
     const res = {

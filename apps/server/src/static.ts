@@ -23,13 +23,14 @@ const TYPES: Record<string, string> = {
 const COMPRESSIBLE = new Set([".html", ".js", ".css", ".json", ".svg", ".txt"]);
 
 /**
- * The app's page runs only its own scripts and styles and talks only to this server.
- * React and three.js set styles through the DOM, which this policy allows.
+ * The app's page runs only its own scripts and talks only to this server. Inline styles are
+ * allowed because the terminal (xterm.js) adds its colours, font and layout that way; images,
+ * fonts and connections stay limited, so a style can't send anything to another site.
  */
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "script-src 'self'",
-  "style-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "connect-src 'self'",
   "base-uri 'none'",

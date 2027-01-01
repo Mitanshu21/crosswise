@@ -57,6 +57,9 @@ export class ClaudeCodeProvider extends CliProvider {
       Object.assign(env, {
         [BRIDGE_TOKEN_ENV]: tools.bridge.token,
         MCP_TOOL_TIMEOUT: String(TOOL_RUN_TIMEOUT_MS),
+        // Off: by default Claude Code drops a call that is silent for 5 minutes, such as one
+        // waiting for approval or a quiet build. The limit above still applies.
+        CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: "0",
       });
     }
     const reply = await this.run({
