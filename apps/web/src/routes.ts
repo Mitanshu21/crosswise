@@ -10,6 +10,7 @@ export type Route =
   | { page: "live" }
   | { page: "chats"; id?: string }
   | { page: "settings" }
+  | { page: "phone" }
   | { page: "project"; folder: string; tab: ProjectTab; task?: string };
 
 const decode = (part: string | undefined): string | undefined => {
@@ -27,6 +28,7 @@ export function parseRoute(hash: string): Route {
     case "needs":
     case "live":
     case "settings":
+    case "phone":
       return { page };
     case "chats": {
       const id = decode(rest[0]);

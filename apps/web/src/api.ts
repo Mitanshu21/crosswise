@@ -2,6 +2,7 @@ import type { Store } from "./store";
 import type {
   AgentEvent,
   ApprovalView,
+  PhoneStatus,
   ProjectChanges,
   ProjectGit,
   ProjectInfo,
@@ -30,6 +31,21 @@ const token = () => tokenStore().getItem(TOKEN_KEY) ?? "";
 /** Kept in the browser; sent as a header, and in the URL for the stream only (EventSource can't send headers). */
 export const saveToken = (value: string, hostname?: string) =>
   tokenStore(hostname).setItem(TOKEN_KEY, value.trim());
+
+/**
+ * A link from the phone guide's QR code ends in `#token=…`. The token is kept as if typed, then
+ * taken out of the address, so it isn't left in the history or shown. Part of a URL after # is
+ * never sent to a server.
+ */
+export function takeTokenFromLink(): void {
+  const match = /^#token=([A-Za-z0-9._~-]{1,512})$/.exec(location.hash);
+  if (!match?.[1]) return;
+  saveToken(decodeURIComponent(match[1]));
+  history.replaceState(null, "", `${location.pathname}${location.search}#/`);
+}
+
+/** The token this browser holds, for the phone guide's QR code; empty when there's none. */
+export const heldToken = (): string => token();
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
@@ -118,6 +134,7 @@ export interface CommandRule {
 
 export const api = {
   health: () => request<{ ok: true; features?: Features }>("/health"),
+  phone: () => request<PhoneStatus>("/phone"),
   startBrief: () => request<TaskView>("/brief", { method: "POST" }),
   getNotes: () => request<NotesView>("/notes"),
   /** Refused with a 409 ApiError when the notes changed after `baseUpdatedAt`. */

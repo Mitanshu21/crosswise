@@ -218,6 +218,13 @@ database a restart forgets briefs already run. Database tests run when
 
 ## On your phone, over Tailscale
 
+The quickest way: open **Use on your phone** in the app. It checks each step live (Tailscale on
+this computer, Crosswise shared with your devices, Tailscale on your phone), says what to do for
+any that fails with the command to copy, and then shows the link with a QR code. The QR code
+carries your access token after `#`, which browsers never send to a server, so your phone signs
+in by itself; show it only to your own phone. The guide only reads Tailscale's state, and never
+turns Serve or Funnel on.
+
 Crosswise stays on this machine, and [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
 makes it reachable from your other devices on your tailnet only, over HTTPS. Never use Funnel for
 it: that would put it on the public internet, and Crosswise refuses Funnel traffic anyway.

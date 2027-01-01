@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connect, onTailnetAddress, previewOrigin, saveToken } from "./api";
+import { connect, onTailnetAddress, previewOrigin, saveToken, takeTokenFromLink } from "./api";
 import { createStore } from "./store";
 
 class FakeEventSource {
@@ -52,6 +52,26 @@ describe("the token", () => {
       expect(onTailnetAddress(ip)).toBe(true);
     for (const ip of ["100.63.0.1", "100.128.0.1", "127.0.0.1", "100.80.1.1.evil.example"])
       expect(onTailnetAddress(ip)).toBe(false);
+  });
+});
+
+describe("a link from the phone guide's QR code", () => {
+  it("keeps the token and takes it out of the address", () => {
+    localStorage.clear();
+    history.replaceState(null, "", "/#token=s3cret-token");
+    takeTokenFromLink();
+    expect(localStorage.getItem("crosswise.token")).toBe("s3cret-token");
+    expect(location.hash).toBe("#/");
+  });
+
+  it("leaves a normal address and odd text alone", () => {
+    localStorage.clear();
+    for (const hash of ["#/chats", "#token=", "#token=a!b", "#tokens=x"]) {
+      history.replaceState(null, "", `/${hash}`);
+      takeTokenFromLink();
+      expect(location.hash).toBe(hash);
+    }
+    expect(localStorage.getItem("crosswise.token")).toBeNull();
   });
 });
 
