@@ -1,3 +1,4 @@
+import type { Server } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,9 +27,11 @@ import {
 } from "./brief.js";
 import { createHttpServer } from "./http.js";
 import { Notes } from "./notes.js";
+import type { TailnetAccess } from "./origin.js";
 import { PgTaskStore } from "./pg-store.js";
 import { createPreview, type Preview } from "./preview.js";
 import { createStaticSite } from "./static.js";
+import { createDirectServer, tailnetAddress, tailnetIdentity } from "./tailnet-direct.js";
 import { TaskService } from "./tasks.js";
 
 const env = process.env;
@@ -170,6 +173,7 @@ const tailnetHosts = (env.CROSSWISE_TAILSCALE ?? "")
   .split(",")
   .map((name) => name.trim().toLowerCase())
   .filter(Boolean);
+const tailnetPort = Number(env.CROSSWISE_TAILSCALE_PORT ?? 443);
 const tailnetPreviewPort = Number(env.CROSSWISE_TAILSCALE_PREVIEW_PORT ?? 8443);
 if (tailnetHosts.length > 0) {
   if (!tailnetHosts.every((name) => /^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$/.test(name))) {
@@ -184,24 +188,40 @@ if (tailnetHosts.length > 0) {
       "Set CROSSWISE_TAILSCALE_USERS to the Tailscale logins that may use Crosswise, like you@example.com.",
     );
   }
-  if (
-    !Number.isInteger(tailnetPreviewPort) ||
-    tailnetPreviewPort < 1 ||
-    tailnetPreviewPort > 65535 ||
-    tailnetPreviewPort === 443
-  ) {
+  const badPort = (n: number) => !Number.isInteger(n) || n < 1 || n > 65535;
+  if (badPort(tailnetPort) || badPort(tailnetPreviewPort) || tailnetPort === tailnetPreviewPort) {
     fail(
-      "CROSSWISE_TAILSCALE_PREVIEW_PORT must be a port number other than 443, which the app uses.",
+      "CROSSWISE_TAILSCALE_PORT (the app, 443 by default) and CROSSWISE_TAILSCALE_PREVIEW_PORT (8443) must be two different port numbers.",
     );
   }
-} else if (env.CROSSWISE_TAILSCALE_USERS || env.CROSSWISE_TAILSCALE_PREVIEW_PORT) {
+} else if (
+  env.CROSSWISE_TAILSCALE_USERS ||
+  env.CROSSWISE_TAILSCALE_PORT ||
+  env.CROSSWISE_TAILSCALE_PREVIEW_PORT ||
+  env.CROSSWISE_TAILSCALE_IP
+) {
   console.warn(
     "[crosswise] CROSSWISE_TAILSCALE isn't set, so the other Tailscale settings do nothing",
   );
 }
+// For a device that can't look up that name, Crosswise also answers on its Tailscale address.
+let tailnetIp: string | undefined;
+if (tailnetHosts.length > 0 && env.CROSSWISE_TAILSCALE_IP !== "0") {
+  try {
+    tailnetIp = await tailnetAddress(new Set(tailnetHosts));
+  } catch (error) {
+    console.warn(
+      `[crosswise] no fallback link by Tailscale address: ${error instanceof Error ? error.message : error}`,
+    );
+  }
+}
+/** The app's address through `tailscale serve`, with the port unless it's the usual one. */
+const tailnetUrl = tailnetHosts.length
+  ? new URL(`https://${tailnetHosts[0]}:${tailnetPort}/`).href
+  : undefined;
 const tailnet = tailnetHosts.length
   ? {
-      hosts: new Set(tailnetHosts),
+      hosts: new Set([...tailnetHosts, ...(tailnetIp ? [tailnetIp] : [])]),
       users: new Set(
         (env.CROSSWISE_TAILSCALE_USERS ?? "")
           .split(",")
@@ -219,6 +239,7 @@ try {
     ...(loopback ? [] : [host]),
     ...(env.CROSSWISE_ALLOWED_HOSTS ?? "").split(","),
     ...tailnetHosts,
+    ...(tailnetIp ? [tailnetIp] : []),
   ]
     .map((name) => name.trim())
     .filter(Boolean)
@@ -246,7 +267,11 @@ const frames = processes
       ...tailnetHosts.map((name) => `https://${name}:${tailnetPreviewPort}`),
     ]
   : [];
-const site = createStaticSite(webDir, { frames });
+const site = createStaticSite(webDir, {
+  frames,
+  // On the fallback link, the page checks whether this browser can open the normal one.
+  ...(tailnetUrl && tailnetIp ? { connect: [new URL(tailnetUrl).origin] } : {}),
+});
 if (!site && env.CROSSWISE_WEB_DIR)
   fail(`CROSSWISE_WEB_DIR has no built app (index.html) at ${webDir}.`);
 let preview: Preview | undefined;
@@ -283,6 +308,9 @@ http = createHttpServer({
         }
       : {}),
     brief: briefTime && briefAt ? { at: briefAt, timeZone } : null,
+    ...(tailnetUrl
+      ? { tailnet: { url: tailnetUrl, ...(tailnetIp ? { ip: tailnetIp } : {}) } }
+      : {}),
   },
   ...(github.length > 0
     ? { startBrief: () => startBrief(tasks), briefRunning: () => runningBrief(tasks) }
@@ -298,6 +326,36 @@ http.server.on("error", (error) =>
   fail(`Could not listen on ${host}:${port}: ${error instanceof Error ? error.message : error}`),
 );
 let briefs: { stop(): void } | undefined;
+const direct: Server[] = [];
+/** Opens the fallback link; Crosswise goes on without it when the address can't be used. */
+async function openDirect(address: string, access: TailnetAccess): Promise<void> {
+  const identify = tailnetIdentity();
+  const targets: Array<[Server | undefined, number]> = [
+    [http?.server, port],
+    [preview?.server, previewPort],
+  ];
+  try {
+    for (const [target, at] of targets) {
+      if (!target) continue;
+      const server = createDirectServer(target, { address, port: at, access, identify });
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        // This address only, never every one: nothing outside the tailnet is offered it.
+        server.listen(at, address, resolve);
+      });
+      server.on("error", (error) => console.error("[crosswise] fallback link:", error));
+      direct.push(server);
+    }
+    console.log(
+      `If a device can't open that link, use http://${address}:${port}/ with Tailscale on (see "If your phone can't open the link" in the README)`,
+    );
+  } catch (error) {
+    for (const server of direct.splice(0)) server.close();
+    console.warn(
+      `[crosswise] no fallback link by Tailscale address: ${error instanceof Error ? error.message : error}`,
+    );
+  }
+}
 http.server.listen(port, host, () => {
   const where = `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
   const app = site
@@ -312,13 +370,14 @@ http.server.listen(port, host, () => {
     // Serve, never Funnel: only devices on the tailnet can reach these.
     console.log(
       [
-        `Tailscale: open https://${tailnetHosts[0]}/ on your devices once this has run here:`,
-        `  tailscale serve --bg --https=443 http://127.0.0.1:${port}`,
+        `Tailscale: open ${tailnetUrl} on your devices once this has run here:`,
+        `  tailscale serve --bg --https=${tailnetPort} http://127.0.0.1:${port}`,
         ...(preview
           ? [`  tailscale serve --bg --https=${tailnetPreviewPort} http://127.0.0.1:${previewPort}`]
           : []),
       ].join("\n"),
     );
+    if (tailnetIp && tailnet) void openDirect(tailnetIp, tailnet);
   }
   if (briefTime) {
     const schedule = scheduleBriefs({ tasks, time: briefTime, timeZone });
@@ -339,12 +398,14 @@ async function shutdown(signal: string): Promise<void> {
   http?.server.close();
   preview?.server.close();
   preview?.server.closeAllConnections();
+  for (const server of direct) server.close();
   // A command that ignores even SIGKILL's wait for its output must not keep the server up.
   await Promise.race([
     processes?.stopAll().catch(() => {}),
     new Promise((resolve) => setTimeout(resolve, 5000).unref()),
   ]);
   http?.server.closeAllConnections();
+  for (const server of direct) server.closeAllConnections();
   const flushed = await Promise.race([
     tasks.flush().then(() => true),
     new Promise<false>((resolve) => setTimeout(() => resolve(false), 5000).unref()),

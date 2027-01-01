@@ -118,9 +118,46 @@ when Serve says it comes from one of them, and the API still needs the token. Se
 identity a browser sends and gives none to Funnel or tagged devices, so those are refused.
 Use only these `--https` commands: `--tcp` or `--tls-terminated-tcp` would pass requests on
 without that identity. `CROSSWISE_HOST` stays 127.0.0.1, and `CROSSWISE_TAILSCALE` can list more
-than one name, comma-separated. `tailscale serve reset` turns it off. While `CROSSWISE_TAILSCALE` is set, Crosswise treats any
+than one name, comma-separated. `tailscale serve reset` turns off everything Serve shares. While `CROSSWISE_TAILSCALE` is set, Crosswise treats any
 request with `X-Forwarded-Host` or `X-Forwarded-Proto` as one through Serve, so put no other proxy
 in front of it then.
+
+#### If your phone can't open the link
+
+First, on the computer:
+
+- **Serve must be enabled for your tailnet.** If `tailscale serve` says `Serve is not enabled on your
+  tailnet`, open the link it prints and enable it, with HTTPS certificates. Leave Funnel off.
+- **Port 443 may be taken.** Another program on the computer, such as a web server in Docker, can
+  hold port 443. Your phone may still get through while the link fails on the computer itself. To
+  use another port, set `CROSSWISE_TAILSCALE_PORT=8444`, run the `tailscale serve` commands
+  Crosswise then prints, and open `https://mac.tail1234.ts.net:8444/`.
+
+If the link works on the computer but not on the phone, the phone probably can't look up the name:
+only Tailscale's own DNS knows it. Check that Tailscale is connected, then try the link after each step:
+
+1. **Android's Private DNS:** in Settings, search for Private DNS and choose Off or Automatic.
+2. **Chrome's secure DNS:** Settings, Privacy and security, Use secure DNS, off.
+3. **Tailscale's DNS:** in the Tailscale app's settings, turn on Use Tailscale DNS, then turn
+   Tailscale off and on.
+
+**The fallback link.** Crosswise also prints a link by the computer's Tailscale address, like
+`http://100.101.102.103:8787/`, which needs no name lookup. Opened there, the app says if the
+normal link doesn't work on that device. The same rules hold as for the normal link:
+
+- It listens on the Tailscale address only, so it isn't offered to your local network or the
+  internet, and Funnel can't reach it.
+- Serve doesn't answer by address, so Crosswise asks Tailscale itself (`tailscale whois`) whose
+  device each connection comes from. Only the logins in `CROSSWISE_TAILSCALE_USERS` get in; tagged
+  devices and any address Tailscale doesn't know are refused, and an identity a browser claims is
+  ignored. The API still needs the token.
+- It is `http`, encrypted by Tailscale but with no certificate. **Open it only with Tailscale on:**
+  without it, another network could answer at that address. For that reason the browser keeps the
+  token only until you close the tab, and the normal link is the better one whenever it works.
+
+It needs the `tailscale` command on the `PATH`, and the address when Crosswise starts, so start
+Tailscale first. A firewall on the computer may ask to let `node` accept connections.
+`CROSSWISE_TAILSCALE_IP=0` turns it off.
 
 To work on the app with hot reload, run `pnpm --filter @crosswise/web dev` beside the server and
 open `http://localhost:5173`; it sends `/api` calls to the server.
@@ -145,6 +182,8 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | `CROSSWISE_PREVIEW_PORT`            | app port + 1                      | With `CROSSWISE_PROJECTS`, where the dev server preview listens, on the same host as the app                                                                          |
 | `CROSSWISE_TAILSCALE`               | none                              | This machine's Tailscale name, like `mac.tail1234.ts.net`, to reach Crosswise through `tailscale serve`; needs `CROSSWISE_TOKEN`                                      |
 | `CROSSWISE_TAILSCALE_USERS`         | none                              | Tailscale logins let in that way, comma-separated; needed with `CROSSWISE_TAILSCALE`                                                                                  |
+| `CROSSWISE_TAILSCALE_PORT`          | `443`                             | The HTTPS port `tailscale serve` gives the app                                                                                                                        |
+| `CROSSWISE_TAILSCALE_IP`            | on                                | `0` turns off the fallback link by this machine's Tailscale address                                                                                                   |
 | `CROSSWISE_TAILSCALE_PREVIEW_PORT`  | `8443`                            | The HTTPS port `tailscale serve` gives the preview                                                                                                                    |
 
 ## Layout

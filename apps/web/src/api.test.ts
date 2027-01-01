@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connect, previewOrigin } from "./api";
+import { connect, onTailnetAddress, previewOrigin, saveToken } from "./api";
 import { createStore } from "./store";
 
 class FakeEventSource {
@@ -34,6 +34,25 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe("the token", () => {
+  it("is kept for the tab only on a Tailscale address", () => {
+    sessionStorage.clear();
+    saveToken(" a ", "mac.tail1234.ts.net");
+    expect([localStorage.length, sessionStorage.length]).toEqual([1, 0]);
+    localStorage.clear();
+    saveToken("a", "100.101.102.103");
+    expect([localStorage.length, sessionStorage.length]).toEqual([0, 1]);
+    sessionStorage.clear();
+  });
+
+  it("knows Tailscale's address range from others", () => {
+    for (const ip of ["100.64.0.1", "100.99.1.1", "100.127.255.254"])
+      expect(onTailnetAddress(ip)).toBe(true);
+    for (const ip of ["100.63.0.1", "100.128.0.1", "127.0.0.1", "100.80.1.1.evil.example"])
+      expect(onTailnetAddress(ip)).toBe(false);
+  });
 });
 
 describe("connect", () => {

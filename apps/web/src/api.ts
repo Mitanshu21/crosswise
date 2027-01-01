@@ -3,10 +3,20 @@ import type { AgentEvent, ApprovalView, TaskChange, TaskView, Vendor } from "./t
 
 const TOKEN_KEY = "crosswise.token";
 
-const token = () => localStorage.getItem(TOKEN_KEY) ?? "";
+/**
+ * True on a Tailscale address, 100.64.0.0/10. That link has no certificate, so with Tailscale off
+ * another network could answer there; a token kept for this tab only is never left for it to read.
+ */
+export const onTailnetAddress = (hostname = location.hostname): boolean =>
+  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/.test(hostname);
 
-/** Kept in localStorage; sent as a header, and in the URL for the stream only (EventSource can't send headers). */
-export const saveToken = (value: string) => localStorage.setItem(TOKEN_KEY, value.trim());
+const tokenStore = (hostname?: string) =>
+  onTailnetAddress(hostname) ? sessionStorage : localStorage;
+const token = () => tokenStore().getItem(TOKEN_KEY) ?? "";
+
+/** Kept in the browser; sent as a header, and in the URL for the stream only (EventSource can't send headers). */
+export const saveToken = (value: string, hostname?: string) =>
+  tokenStore(hostname).setItem(TOKEN_KEY, value.trim());
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
@@ -39,6 +49,8 @@ export interface NotesView {
 export interface Features {
   github: boolean;
   brief: { at: string; timeZone: string } | null;
+  /** The normal link through Tailscale, and the address the fallback link uses, when it's on. */
+  tailnet?: { url: string; ip?: string };
   /** The folders commands run in, when commands are on. */
   projects?: string[];
   /** Where the dev server preview listens, and Crosswise's own ports it never shows. */

@@ -53,6 +53,8 @@ export interface HttpOptions {
 export interface Features {
   github: boolean;
   brief: { at: string; timeZone: string } | null;
+  /** The normal link through Tailscale, and the address the fallback link uses, when it's on. */
+  tailnet?: { url: string; ip?: string };
   /** The folders commands run in, when commands are on. */
   projects?: readonly string[];
   /** Where the dev server preview listens, and Crosswise's own ports it never shows. */
