@@ -25,6 +25,10 @@
     "./notes": {
       "types": "./dist/notes.d.ts",
       "default": "./dist/notes.js"
+    },
+    "./queue": {
+      "types": "./dist/queue/types.d.ts",
+      "default": "./dist/queue/types.js"
     }
   },
   "devDependencies": {

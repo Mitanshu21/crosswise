@@ -81,3 +81,29 @@ export interface QueueState {
   /** Tokens spent since the queue was last started or resumed. */
   runTokens: number;
 }
+
+/** The queue as the app sees it. */
+export interface QueueView extends QueueState {
+  /** The project folders tasks can be queued for. */
+  projects: string[];
+  /** The vendors that can do a task. */
+  doers: Vendor[];
+  limits: { taskTokens: number; runTokens: number };
+}
+
+export interface ProjectGit {
+  folder: string;
+  branch?: string;
+  /** Files with changes not committed yet. */
+  uncommitted: number;
+  /** Commits not on the upstream, or on origin's branch of that name; undefined when neither exists. */
+  unpushed?: number;
+  /** True when the project has a remote named origin to push to. */
+  origin: boolean;
+}
+
+export interface QueueGit {
+  projects: ProjectGit[];
+  /** For each task with a folder: files with changes not committed yet. */
+  items: Record<string, { uncommitted: number }>;
+}

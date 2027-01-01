@@ -33,7 +33,18 @@ import {
   unpushed,
 } from "./git.js";
 import type { QueueStore } from "./store.js";
-import type { ProjectSettings, QueueAttempt, QueueItem, QueueState, QueueStatus } from "./types.js";
+import type {
+  ProjectGit,
+  ProjectSettings,
+  QueueAttempt,
+  QueueGit,
+  QueueItem,
+  QueueState,
+  QueueStatus,
+  QueueView,
+} from "./types.js";
+
+export type { QueueView } from "./types.js";
 
 export interface QueueLimits {
   /** Tokens one task may spend, both models and both attempts together. */
@@ -68,29 +79,6 @@ export interface QueueServiceOptions {
   onChange?: (view: QueueView) => void;
   /** How often blocked tasks are checked again. */
   recheckMs?: number;
-}
-
-export interface QueueView extends QueueState {
-  /** The project folders tasks can be queued for. */
-  projects: string[];
-  /** The vendors that can do a task. */
-  doers: Vendor[];
-  limits: { taskTokens: number; runTokens: number };
-}
-
-export interface ProjectGit {
-  folder: string;
-  branch?: string;
-  /** Files with changes not committed yet. */
-  uncommitted: number;
-  /** Commits not on the upstream yet; undefined when the branch has none. */
-  unpushed?: number;
-}
-
-export interface QueueGit {
-  projects: ProjectGit[];
-  /** For each task with a folder: files with changes not committed yet. */
-  items: Record<string, { uncommitted: number }>;
 }
 
 export class QueueError extends Error {
@@ -410,9 +398,10 @@ export class QueueService {
             ...(branch ? { branch } : {}),
             uncommitted: count,
             ...(ahead !== undefined ? { unpushed: ahead } : {}),
+            origin: await gitTest(folder, ["config", "--get", "remote.origin.url"]),
           };
         } catch {
-          return { folder, uncommitted: 0 };
+          return { folder, uncommitted: 0, origin: false };
         }
       }),
     );

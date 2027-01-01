@@ -1,4 +1,4 @@
-import { type FormEvent, useContext, useEffect, useState } from "react";
+import { type FormEvent, lazy, Suspense, useContext, useEffect, useState } from "react";
 import { api, type Features, onTailnetAddress, previewOrigin, saveToken } from "./api";
 import { CommandRulesPanel } from "./components/CommandRulesPanel";
 import { Composer } from "./components/Composer";
@@ -14,6 +14,20 @@ import { Button, taskTitle } from "./components/ui";
 import { ReconnectContext, useDispatch, useStore } from "./hooks";
 import type { TaskView } from "./types";
 
+// Loaded when first opened, so the first page stays small.
+const QueueView = lazy(() =>
+  import("./components/QueueView").then(
+    (m) => ({ default: m.QueueView }),
+    () => ({
+      default: () => (
+        <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">
+          Couldn't load the queue. Reload the page to try again.
+        </p>
+      ),
+    }),
+  ),
+);
+
 export function App() {
   const tasks = useStore((s) => s.tasks);
   const connected = useStore((s) => s.connected);
@@ -22,7 +36,9 @@ export function App() {
   const waiting = useStore((s) => s.approvals.length);
   const dispatch = useDispatch();
   const [selected, setSelected] = useState<string>();
-  const [view, setView] = useState<"task" | "live" | "terminal" | "preview" | "notes">("task");
+  const [view, setView] = useState<"task" | "live" | "queue" | "terminal" | "preview" | "notes">(
+    "task",
+  );
   const [notesOpened, setNotesOpened] = useState(false);
   const [features, setFeatures] = useState<Features>();
   const [briefing, setBriefing] = useState(false);
@@ -65,11 +81,17 @@ export function App() {
     dispatch({ type: "task", task: created });
     openTask(created.id);
   };
+  const queue = useStore((s) => s.queue);
   const openTask = (id: string) => {
+    // The live view also shows queued coding tasks, which live in the queue view.
+    if (queue?.items.some((item) => item.id === id)) return setView("queue");
     setSelected(id);
     setView("task");
   };
-  const viewButton = (target: "live" | "terminal" | "preview" | "notes", label: string) => (
+  const viewButton = (
+    target: "live" | "queue" | "terminal" | "preview" | "notes",
+    label: string,
+  ) => (
     <button
       type="button"
       aria-pressed={view === target}
@@ -85,6 +107,7 @@ export function App() {
   const views = (
     <>
       {viewButton("live", "Live view")}
+      {features?.queue && viewButton("queue", "Queue")}
       {features?.projects && viewButton("terminal", "Terminal")}
       {features?.preview && viewButton("preview", "Preview")}
       {viewButton("notes", "Notes")}
@@ -184,6 +207,14 @@ export function App() {
             <TokenPrompt />
           ) : view === "live" ? (
             <LiveView onOpenTask={openTask} />
+          ) : view === "queue" && features?.queue ? (
+            <Suspense
+              fallback={
+                <p className="text-sm text-zinc-500 dark:text-zinc-400">Opening the queue…</p>
+              }
+            >
+              <QueueView />
+            </Suspense>
           ) : view === "terminal" ? (
             <TerminalView onOpenTask={openTask} />
           ) : view === "preview" && features?.preview ? (
@@ -214,7 +245,7 @@ export function App() {
             </div>
           )}
         </div>
-        {view !== "notes" && (
+        {view !== "notes" && view !== "queue" && (
           <div className="mx-auto w-full max-w-3xl px-4 pb-4 md:px-10 md:pb-6">
             <Composer onCreated={onCreated} />
           </div>

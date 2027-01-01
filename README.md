@@ -119,6 +119,12 @@ For each task:
    your tap, when that branch is checked out with nothing uncommitted. **Push** sends that branch
    to `origin`, never forced.
 
+Open **Queue** in the app to add tasks and follow them. Each task shows where it is (queued,
+editing, testing, reviewing, ready, merged, pushed), how many files it changed with lines added
+and removed, the test result and the review, and the diff. The project line shows its branch,
+files not committed yet, and commits not pushed to `origin`, or that the branch isn't on `origin`
+yet.
+
 Set each project's test command, and a setup command such as `pnpm install` for a fresh folder,
 in the app. Both run without asking, in every task folder, so set only commands you trust there.
 Crosswise commits with the project's git hooks off. Changes to CI settings, secrets files and

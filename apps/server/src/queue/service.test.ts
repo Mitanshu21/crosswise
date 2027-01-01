@@ -388,6 +388,34 @@ describe("QueueService", () => {
     ).toContain("Merge queued task: Add h.txt");
   });
 
+  it("tells a branch never pushed from one behind origin, with no upstream set", async () => {
+    const { service, project: folder } = await setup({
+      anthropic: new FakeAgent("anthropic", writes("x", "x\n")),
+    });
+    expect((await service.gitStatus()).projects[0]).toEqual({
+      folder,
+      branch: "main",
+      uncommitted: 0,
+      origin: false,
+    });
+    const remote = join(top, "remote.git");
+    execFileSync("git", ["init", "-q", "--bare", remote]);
+    sh(folder, "remote", "add", "origin", remote);
+    sh(folder, "checkout", "-q", "-b", "feature");
+    // Not on origin at all yet: no count, but there is somewhere to push.
+    expect((await service.gitStatus()).projects[0]).toMatchObject({
+      branch: "feature",
+      origin: true,
+    });
+    expect((await service.gitStatus()).projects[0]?.unpushed).toBeUndefined();
+    await service.push(folder);
+    expect((await service.gitStatus()).projects[0]?.unpushed).toBe(0);
+    writeFileSync(join(folder, "more.txt"), "more\n");
+    sh(folder, "add", "more.txt");
+    sh(folder, "commit", "-qm", "More");
+    expect((await service.gitStatus()).projects[0]?.unpushed).toBe(1);
+  });
+
   it("keeps the queue across restarts; a task cut off goes back in line with its folder", async () => {
     const path = join(top, "queue.json");
     const agent = new FakeAgent(

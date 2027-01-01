@@ -21,6 +21,7 @@ vi.mock("../scene/AgentScene", () => ({
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   resetWebGLCheck();
   scenes.length = 0;
   sceneFails.now = false;
@@ -200,5 +201,70 @@ describe("App live view", () => {
     fireEvent.click(within(liveList).getByRole("button", { name: /Draft the release notes/ }));
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     expect(screen.getByRole("heading", { level: 1, name: "Draft the release notes" })).toBeTruthy();
+  });
+
+  it("names a queued coding task in the live view and opens the queue from it", async () => {
+    withWebGL(false);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url === "/api/health"
+          ? new Response(JSON.stringify({ ok: true, features: { queue: true } }))
+          : new Response(JSON.stringify({ projects: [], items: {} })),
+      ),
+    );
+    const store = createStore();
+    store.dispatch({
+      type: "queue",
+      queue: {
+        items: [
+          {
+            id: "q1",
+            project: "/app",
+            ask: "Add a dark mode toggle\nIn settings",
+            status: "editing",
+            doer: "anthropic",
+            reviewer: "openai",
+            sensitive: [],
+            attempts: [],
+            usage: { inputTokens: 0, outputTokens: 0 },
+            createdAt: 0,
+            updatedAt: 0,
+          },
+        ],
+        settings: {},
+        paused: false,
+        runTokens: 0,
+        projects: ["/app"],
+        doers: ["anthropic"],
+        limits: { taskTokens: 1, runTokens: 10 },
+      },
+    });
+    store.dispatch({
+      type: "agent",
+      event: {
+        type: "agent.started",
+        taskId: "q1",
+        agentId: "q1:doer",
+        vendor: "anthropic",
+        model: "m",
+        at: 1,
+        role: "doer",
+      },
+    });
+    render(
+      <StoreContext.Provider value={store}>
+        <App />
+      </StoreContext.Provider>,
+    );
+    await act(async () => store.dispatch({ type: "connection", connected: true }));
+    const [toggle] = screen.getAllByRole("button", { name: "Live view" });
+    if (!toggle) throw new Error("no toggle");
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: /Queue: Add a dark mode toggle/ }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Queue" })).toBeTruthy();
+    // The chat box belongs to tasks, not to the queue.
+    expect(screen.queryByPlaceholderText(/Ask anything/)).toBeNull();
+    expect(screen.getByLabelText("A coding task for app")).toBeTruthy();
   });
 });

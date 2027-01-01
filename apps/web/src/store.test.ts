@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createStore, initialState, isActive, reduce } from "./store";
-import type { AgentEvent, TaskView } from "./types";
+import type { AgentEvent, QueueItem, QueueView, TaskView } from "./types";
 
 const task = (id: string, updatedAt: number, status: TaskView["status"] = "working"): TaskView => ({
   id,
@@ -103,6 +103,44 @@ describe("reduce: keeping live agents honest", () => {
       approvals: [],
     });
     expect(Object.keys(still.agents)).toEqual(["t1:doer"]);
+  });
+
+  it("keeps agents of a running queued task until it leaves the running stages", () => {
+    const queue = (status: QueueItem["status"]): QueueView => ({
+      items: [
+        {
+          id: "q1",
+          project: "/app",
+          ask: "Fix it",
+          status,
+          doer: "openai",
+          reviewer: "anthropic",
+          sensitive: [],
+          attempts: [],
+          usage: { inputTokens: 0, outputTokens: 0 },
+          createdAt: 0,
+          updatedAt: 0,
+        },
+      ],
+      settings: {},
+      paused: false,
+      runTokens: 0,
+      projects: ["/app"],
+      doers: ["openai"],
+      limits: { taskTokens: 1, runTokens: 1 },
+    });
+    let state = reduce(initialState, { type: "queue", queue: queue("editing") });
+    state = reduce(state, {
+      type: "agent",
+      event: { ...base, taskId: "q1", agentId: "q1:doer", type: "agent.started", role: "doer" },
+    });
+    // A chat task finishing, or a fresh snapshot, must not drop the queue's agent.
+    state = reduce(state, { type: "task", task: task("t1", 1, "done") });
+    state = reduce(state, { type: "snapshot", tasks: [], approvals: [] });
+    expect(Object.keys(state.agents)).toEqual(["q1:doer"]);
+    expect(state.queue?.items[0]?.status).toBe("editing");
+    state = reduce(state, { type: "queue", queue: queue("ready") });
+    expect(state.agents).toEqual({});
   });
 
   it("asks for the token on a 401, counts refusals and clears that once connected", () => {

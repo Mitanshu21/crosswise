@@ -154,10 +154,17 @@ export async function commitAll(cwd: string, message: string): Promise<string | 
 
 /** Commits on `branch` not yet on its upstream; undefined when it has no upstream. */
 export async function unpushed(cwd: string, branch: string): Promise<number | undefined> {
+  let upstream: string;
   try {
-    const upstream = (
+    upstream = (
       await git(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${branch}@{u}`])
     ).trim();
+  } catch {
+    // No upstream set, as on a branch made here: compare with origin's branch of the same name.
+    upstream = `refs/remotes/origin/${branch}`;
+    if (!(await gitTest(cwd, ["rev-parse", "--verify", "-q", upstream]))) return undefined;
+  }
+  try {
     return Number((await git(cwd, ["rev-list", "--count", `${upstream}..${branch}`])).trim());
   } catch {
     return undefined;

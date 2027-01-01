@@ -1,5 +1,15 @@
 import type { Store } from "./store";
-import type { AgentEvent, ApprovalView, TaskChange, TaskView, Vendor } from "./types";
+import type {
+  AgentEvent,
+  ApprovalView,
+  ProjectSettings,
+  QueueGit,
+  QueueItem,
+  QueueView,
+  TaskChange,
+  TaskView,
+  Vendor,
+} from "./types";
 
 const TOKEN_KEY = "crosswise.token";
 
@@ -53,6 +63,8 @@ export interface Features {
   tailnet?: { url: string; ip?: string };
   /** The folders commands run in, when commands are on. */
   projects?: string[];
+  /** True when the task queue is on. */
+  queue?: boolean;
   /** Where the dev server preview listens, and Crosswise's own ports it never shows. */
   preview?: {
     port: number;
@@ -125,6 +137,30 @@ export const api = {
       body: JSON.stringify({ port }),
     }),
   commandRules: () => request<CommandRule[]>("/command-rules"),
+  queue: {
+    add: (project: string, ask: string, doer?: Vendor) =>
+      request<QueueItem>("/queue", {
+        method: "POST",
+        body: JSON.stringify({ project, ask, doer }),
+      }),
+    /** Cancel, try again, merge, or move a waiting task up or down. */
+    act: (id: string, action: "cancel" | "retry" | "merge" | "up" | "down") =>
+      request<unknown>(`/queue/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
+    discard: (id: string) =>
+      request<{ ok: true }>(`/queue/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    diff: (id: string) =>
+      request<{ text: string; cut: boolean }>(`/queue/${encodeURIComponent(id)}/diff`),
+    git: () => request<QueueGit>("/queue/git"),
+    pause: () => request<{ ok: true }>("/queue/pause", { method: "POST" }),
+    resume: () => request<{ ok: true }>("/queue/resume", { method: "POST" }),
+    push: (project: string) =>
+      request<{ ok: true }>("/queue/push", { method: "POST", body: JSON.stringify({ project }) }),
+    settings: (project: string, settings: ProjectSettings) =>
+      request<ProjectSettings>("/queue/settings", {
+        method: "PUT",
+        body: JSON.stringify({ project, ...settings }),
+      }),
+  },
   removeCommandRule: (id: string) =>
     request<{ ok: true }>(`/command-rules/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
@@ -239,12 +275,23 @@ export function connect(store: Store): () => void {
     };
     es.addEventListener("gap", () => store.dispatch({ type: "gap" }));
     es.addEventListener("snapshot", (e) => {
-      const { tasks, approvals, processes } = parse<{
+      const { tasks, approvals, processes, queue } = parse<{
         tasks: TaskView[];
         approvals: ApprovalView[];
         processes?: ProcessView[];
+        queue?: QueueView;
       }>(e);
-      store.dispatch({ type: "snapshot", tasks, approvals, processes: processes ?? [] });
+      store.dispatch({
+        type: "snapshot",
+        tasks,
+        approvals,
+        processes: processes ?? [],
+        ...(queue ? { queue } : {}),
+      });
+    });
+    es.addEventListener("queue", (e) => {
+      const { queue } = parse<{ queue: QueueView }>(e);
+      store.dispatch({ type: "queue", queue });
     });
     es.addEventListener("processes", (e) => {
       const { processes } = parse<{ processes: ProcessView[] }>(e);
