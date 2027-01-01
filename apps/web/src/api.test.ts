@@ -49,6 +49,20 @@ describe("connect", () => {
     stop();
   });
 
+  it("keeps the process list from the snapshot and its updates", () => {
+    const store = createStore();
+    const stop = connect(store);
+    const es = FakeEventSource.instances[0];
+    const p = { id: "p1", command: "pnpm test", cwd: "/a", status: "running" };
+    es?.emit("snapshot", { tasks: [], approvals: [], processes: [p] });
+    expect(store.getState().processes).toEqual([p]);
+    es?.emit("processes", { kind: "processes", processes: [] });
+    expect(store.getState().processes).toEqual([]);
+    es?.emit("snapshot", { tasks: [], approvals: [] });
+    expect(store.getState().processes).toEqual([]);
+    stop();
+  });
+
   it("reconnects with backoff after the browser gives up", async () => {
     vi.stubGlobal(
       "fetch",

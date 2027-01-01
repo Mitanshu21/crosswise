@@ -7,6 +7,7 @@ import { LiveView } from "./components/LiveView";
 import { NotesPanel } from "./components/NotesPanel";
 import { TaskDetail } from "./components/TaskDetail";
 import { TaskList } from "./components/TaskList";
+import { TerminalView } from "./components/TerminalView";
 import { Button, taskTitle } from "./components/ui";
 import { ReconnectContext, useDispatch, useStore } from "./hooks";
 import type { TaskView } from "./types";
@@ -19,7 +20,7 @@ export function App() {
   const waiting = useStore((s) => s.approvals.length);
   const dispatch = useDispatch();
   const [selected, setSelected] = useState<string>();
-  const [view, setView] = useState<"task" | "live" | "notes">("task");
+  const [view, setView] = useState<"task" | "live" | "terminal" | "notes">("task");
   const [notesOpened, setNotesOpened] = useState(false);
   const [features, setFeatures] = useState<Features>();
   const [briefing, setBriefing] = useState(false);
@@ -66,7 +67,7 @@ export function App() {
     setSelected(id);
     setView("task");
   };
-  const viewButton = (target: "live" | "notes", label: string) => (
+  const viewButton = (target: "live" | "terminal" | "notes", label: string) => (
     <button
       type="button"
       aria-pressed={view === target}
@@ -82,6 +83,7 @@ export function App() {
   const views = (
     <>
       {viewButton("live", "Live view")}
+      {features?.projects && viewButton("terminal", "Terminal")}
       {viewButton("notes", "Notes")}
     </>
   );
@@ -165,7 +167,7 @@ export function App() {
           </p>
         )}
         <div
-          className={`min-h-0 flex-1 overflow-y-auto px-4 md:px-10 ${view === "live" && !forbidden && !authRequired ? "py-4" : "py-8"}`}
+          className={`min-h-0 flex-1 overflow-y-auto px-4 md:px-10 ${(view === "live" || view === "terminal") && !forbidden && !authRequired ? "py-4" : "py-8"}`}
         >
           {forbidden ? (
             <p role="alert" className="mx-auto mt-24 max-w-md text-center text-sm">
@@ -176,6 +178,8 @@ export function App() {
             <TokenPrompt />
           ) : view === "live" ? (
             <LiveView onOpenTask={openTask} />
+          ) : view === "terminal" ? (
+            <TerminalView onOpenTask={openTask} />
           ) : view === "notes" ? null : task ? (
             <TaskDetail key={task.id} task={task} />
           ) : (

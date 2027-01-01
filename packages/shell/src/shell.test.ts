@@ -113,10 +113,30 @@ describe("ProcessManager", () => {
     const m = await manager({ maxBufferChars: 1000 });
     const p = m.start("seq 1 2000", await m.resolveCwd());
     await m.wait(p.id, 5000);
-    const { text, truncated } = m.output(p.id);
+    const { text, truncated, end } = m.output(p.id);
     expect(truncated).toBe(true);
     expect(text.length).toBeLessThanOrEqual(1000);
+    // Everything `seq 1 2000` printed, kept or not.
+    expect(end).toBe(8893);
     expect(text.endsWith("1999\n2000\n")).toBe(true);
+  });
+
+  it("tells listeners about an exit only after forgetting the oldest finished process", async () => {
+    const m = await manager({ keepFinished: 1 });
+    const old = m.start("true", project);
+    await m.wait(old.id, 5000);
+    const seen: string[][] = [];
+    const unsubscribe = m.subscribe((event) => {
+      if (event.type === "process.exited") seen.push(m.list().map((p) => p.id));
+    });
+    const next = m.start("true", project);
+    await m.wait(next.id, 5000);
+    expect(seen).toEqual([[next.id]]);
+    unsubscribe();
+    const last = m.start("true", project);
+    await m.wait(last.id, 5000);
+    expect(seen).toHaveLength(1);
+    expect(m.output(last.id).end).toBe(0);
   });
 
   it("limits how many processes run at once", async () => {

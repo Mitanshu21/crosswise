@@ -208,6 +208,7 @@ http = createHttpServer({
     : {}),
   ...(site ? { site } : {}),
   ...(rules ? { rules } : {}),
+  ...(processes ? { processes } : {}),
   ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
 });
 http.server.on("error", (error) =>

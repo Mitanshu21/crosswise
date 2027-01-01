@@ -1,3 +1,4 @@
+import type { ProcessView } from "./api";
 import type { AgentEvent, ApprovalView, TaskView, Vendor } from "./types";
 
 export type AgentLiveState = "thinking" | "tool" | "waiting" | "done" | "error";
@@ -30,6 +31,8 @@ export interface State {
   tasks: TaskView[];
   approvals: ApprovalView[];
   agents: Record<string, AgentLive>;
+  /** Commands agents started, running first. */
+  processes: ProcessView[];
 }
 
 export type Action =
@@ -37,7 +40,8 @@ export type Action =
   | { type: "auth-required" }
   | { type: "forbidden" }
   | { type: "gap" }
-  | { type: "snapshot"; tasks: TaskView[]; approvals: ApprovalView[] }
+  | { type: "snapshot"; tasks: TaskView[]; approvals: ApprovalView[]; processes?: ProcessView[] }
+  | { type: "processes"; processes: ProcessView[] }
   | { type: "task"; task: TaskView }
   | { type: "approvals"; approvals: ApprovalView[] }
   | { type: "agent"; event: AgentEvent };
@@ -50,6 +54,7 @@ export const initialState: State = {
   tasks: [],
   approvals: [],
   agents: {},
+  processes: [],
 };
 
 const running = (task: TaskView) => task.status === "working" || task.status === "needs_you";
@@ -86,7 +91,10 @@ export function reduce(state: State, action: Action): State {
         tasks: action.tasks,
         approvals: action.approvals,
         agents: pruneAgents(state.agents, action.tasks),
+        processes: action.processes ?? state.processes,
       };
+    case "processes":
+      return { ...state, processes: action.processes };
     case "task": {
       const at = state.tasks.findIndex((t) => t.id === action.task.id);
       if (at === -1) return { ...state, tasks: [action.task, ...state.tasks] };

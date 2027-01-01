@@ -1,5 +1,6 @@
 export { type ApprovalPolicy, commandPolicy, type StandingInfo } from "./policy.js";
 export {
+  keepTail,
   type ProcessEvent,
   type ProcessInfo,
   ProcessManager,
