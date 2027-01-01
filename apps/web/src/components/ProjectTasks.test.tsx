@@ -88,6 +88,7 @@ function setup(
 function setupPage(
   state: Queue,
   answer: (url: string, init?: RequestInit) => unknown = () => ({ ok: true }),
+  models?: Array<"anthropic" | "openai">,
 ) {
   const calls = stubFetch(answer);
   const store = createStore();
@@ -100,7 +101,13 @@ function setupPage(
         project={project}
         tab="tasks"
         task={undefined}
-        features={{ github: false, brief: null, queue: true, addProjects: true }}
+        features={{
+          github: false,
+          brief: null,
+          queue: true,
+          addProjects: true,
+          ...(models ? { models } : {}),
+        }}
       />
     </StoreContext.Provider>,
   );
@@ -364,6 +371,54 @@ describe("ProjectPage", () => {
       test: "pnpm test",
       setup: "pnpm install",
     });
+  });
+
+  it("lets a project have the same AI review, and says so on its tasks", async () => {
+    location.hash = "#/p/x";
+    const { calls } = setupPage(queue({ settings: { "/code/app": { test: "pnpm test" } } }));
+    fireEvent.click(screen.getByRole("button", { name: "Project settings" }));
+    const picker = screen.getByLabelText("Reviewed by") as HTMLSelectElement;
+    expect(picker.value).toBe("other");
+    await act(async () => {
+      fireEvent.change(picker, { target: { value: "same" } });
+    });
+    // The saved commands go along, so picking a reviewer never clears them.
+    expect(calls.find((c) => c.url === "/api/queue/settings")?.body).toEqual({
+      project: "/code/app",
+      test: "pnpm test",
+      review: "same",
+    });
+  });
+
+  it("explains, with only one AI, that it reviews its own work", () => {
+    location.hash = "#/p/x";
+    setupPage(queue(), undefined, ["anthropic"]);
+    fireEvent.click(screen.getByRole("button", { name: "Project settings" }));
+    expect(screen.queryByLabelText("Reviewed by")).toBeNull();
+    expect(
+      screen.getByText(/Only Claude is set up, so Claude reviews its own work here, in a/),
+    ).toBeTruthy();
+  });
+
+  it("never shows a same-AI review as a cross-check", () => {
+    setup(
+      queue({
+        items: [
+          item({ id: "a", ask: "Same AI task", reviewer: "anthropic" }),
+          item({ id: "b", ask: "Cross task", doer: "openai", reviewer: "anthropic" }),
+        ],
+      }),
+    );
+    expect(screen.getByText("Claude edits, then reviews it in a fresh session")).toBeTruthy();
+    expect(screen.getByText("GPT edits, Claude reviews")).toBeTruthy();
+    cleanup();
+    setup(
+      queue({ items: [item({ id: "a", reviewer: "anthropic", status: "reviewing" })] }),
+      undefined,
+      "a",
+    );
+    expect(screen.getAllByText("Same-AI review").length).toBeGreaterThan(0);
+    expect(screen.getByText(/Claude reviews\s+in a fresh session/)).toBeTruthy();
   });
 
   it("removes a project added in the app only on a second press", async () => {

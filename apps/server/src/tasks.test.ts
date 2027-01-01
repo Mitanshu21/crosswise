@@ -1,4 +1,4 @@
-import { EventBus, type Tool, type ToolCallingProvider } from "@crosswise/core";
+import { EventBus, SAME_AI_REVIEW, type Tool, type ToolCallingProvider } from "@crosswise/core";
 import { ScriptedToolProvider } from "@crosswise/core/testing";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -103,6 +103,55 @@ describe("TaskService", () => {
     expect(plain?.tools.map((t) => t.name)).toEqual(["send"]);
     expect(plain?.system).not.toContain("This chat is about the project");
     expect(projectTools).toHaveBeenCalledTimes(1);
+  });
+
+  it("with only one AI, has it review its own work in a fresh, stricter session", async () => {
+    expect(() => new TaskService({ bus: new EventBus(), providers: {} })).toThrow(
+      "Set up Claude, GPT or both",
+    );
+    const claude = new ScriptedToolProvider(
+      "anthropic",
+      [{ text: "First" }, { text: "Second" }],
+      [pass, pass],
+    );
+    const tasks = new TaskService({ bus: new EventBus(), providers: { anthropic: claude } });
+    expect(tasks.models()).toEqual(["anthropic"]);
+    const first = tasks.create("One");
+    const second = tasks.create("Two");
+    expect([first, second].map((t) => [t.doer, t.reviewer])).toEqual([
+      ["anthropic", "anthropic"],
+      ["anthropic", "anthropic"],
+    ]);
+    expect(() => tasks.create("Three", "openai")).toThrow("GPT isn't set up here");
+    await tasks.idle();
+    expect(tasks.get(first.id)).toMatchObject({ status: "done", result: "First" });
+    expect(tasks.get(second.id)).toMatchObject({ status: "done", result: "Second" });
+    // Each review is its own call with the stricter instructions, seeing only the work.
+    expect(claude.requests).toHaveLength(2);
+    for (const review of claude.requests) {
+      expect(review.system).toContain(SAME_AI_REVIEW);
+      expect(review.messages).toHaveLength(1);
+    }
+  });
+
+  it("has the same AI review a project's chats only where the project is set that way", async () => {
+    const claude = new ScriptedToolProvider(
+      "anthropic",
+      [{ text: "a" }, { text: "b" }, { text: "c" }],
+      [pass],
+    );
+    const gpt = new ScriptedToolProvider("openai", [], [pass, pass]);
+    const tasks = new TaskService({
+      bus: new EventBus(),
+      providers: { anthropic: claude, openai: gpt },
+      sameAiFor: (folder) => folder === "/code/app",
+    });
+    expect(tasks.create("Q", "anthropic", { project: "/code/app" }).reviewer).toBe("anthropic");
+    expect(tasks.create("Q", "anthropic", { project: "/code/other" }).reviewer).toBe("openai");
+    expect(tasks.create("Q", "anthropic").reviewer).toBe("openai");
+    await tasks.idle();
+    expect(claude.requests.map((r) => r.system.includes(SAME_AI_REVIEW))).toEqual([true]);
+    expect(gpt.requests.some((r) => r.system.includes(SAME_AI_REVIEW))).toBe(false);
   });
 
   it("fails a project chat plainly when its folder can't be read", async () => {

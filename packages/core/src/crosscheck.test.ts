@@ -6,8 +6,10 @@ import {
   crossCheck,
   parseVerdict,
   REVIEW_SYSTEM,
+  REVISE_SYSTEM,
   reviewChange,
   reviewOnce,
+  SAME_AI_REVIEW,
   VerdictParseError,
 } from "./crosscheck.js";
 import { EventBus } from "./events.js";
@@ -115,6 +117,21 @@ describe("crossCheck", () => {
     const reviewer = new ScriptedProvider("openai", [pass]);
     await expect(crossCheck({ doer, reviewer, input })).rejects.toThrow(/different vendor/);
     expect(reviewer.requests).toHaveLength(0);
+  });
+
+  it("lets one AI review its own work only when asked, in a fresh context and more strictly", async () => {
+    // One model does both, as for someone with only Claude: its replies interleave.
+    const claude = new ScriptedProvider("anthropic", [revise, "PR #4 is open.", pass]);
+    const outcome = await crossCheck({ doer: claude, reviewer: claude, input, sameAi: true });
+    expect(outcome).toMatchObject({ status: "passed", result: "PR #4 is open.", rounds: 2 });
+    const [review, revision, second] = claude.requests;
+    expect(review?.system).toBe(REVIEW_SYSTEM + SAME_AI_REVIEW);
+    expect(second?.system).toBe(REVIEW_SYSTEM + SAME_AI_REVIEW);
+    expect(revision?.system).toBe(REVISE_SYSTEM);
+    // Each review starts fresh: one message, with the work and its evidence only.
+    expect(review?.messages).toHaveLength(1);
+    expect(second?.messages).toHaveLength(1);
+    expect(second?.messages[0]?.content).not.toContain("PR #4 is merged.");
   });
 
   it("asks once more when the verdict is not valid JSON", async () => {
@@ -318,6 +335,26 @@ describe("reviewChange", () => {
     ]) {
       expect(text).toContain(part);
     }
+  });
+
+  it("gives a same-AI reviewer the diff and tests without the editor's summary", async () => {
+    const reviewer = new ScriptedProvider("openai", [pass]);
+    await reviewChange({
+      doerVendor: "openai",
+      reviewer,
+      input: change,
+      nonce: () => "n1",
+      sameAi: true,
+    });
+    const [request] = reviewer.requests;
+    expect(request?.system).toContain(CHANGE_REVIEW_SYSTEM);
+    expect(request?.system).toContain("summary of the change is left out on purpose");
+    expect(request?.system?.endsWith(SAME_AI_REVIEW)).toBe(true);
+    const text = request?.messages[0]?.content ?? "";
+    expect(text).toContain("<result-n1>\ndiff --git a/page.ts b/page.ts");
+    expect(text).toContain("<tests-n1>\npnpm test exited with code 0");
+    expect(text).not.toContain("Changed <= to < in page.ts");
+    expect(text).not.toContain("<summary-n1>");
   });
 
   it("refuses a reviewer from the doer's vendor", async () => {

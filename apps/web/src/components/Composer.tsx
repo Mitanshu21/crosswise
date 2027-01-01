@@ -11,10 +11,17 @@ import { Button, VendorDot, vendorName } from "./ui";
 export function Composer({
   onCreated,
   project,
+  models = ["anthropic", "openai"],
 }: {
   onCreated: (task: TaskView) => void;
   project?: string;
+  /** The AIs set up. With one, there's no one to pick, and it checks its own answer. */
+  models?: readonly Vendor[];
 }) {
+  const only = models.length === 1 ? models[0] : undefined;
+  const check = only
+    ? `${vendorName[only]} checks its own answer in a fresh session.`
+    : "Claude and GPT check each other's answer.";
   const projects = useStore((s) => s.projects);
   const present = projects.filter((p) => !p.missing);
   const [picked, setPicked] = useState("");
@@ -68,8 +75,8 @@ export function Composer({
         rows={2}
         placeholder={
           aboutName
-            ? `Ask about ${aboutName}. Claude and GPT can read its code and check each other's answer.`
-            : "Ask anything. Claude and GPT check each other's answer."
+            ? `Ask about ${aboutName}. It can read its code. ${check}`
+            : `Ask anything. ${check}`
         }
         onChange={(e) => setAsk(e.target.value)}
         onKeyDown={(e) => {
@@ -97,36 +104,38 @@ export function Composer({
             ))}
           </select>
         )}
-        <fieldset className="flex items-center gap-1 text-xs" aria-label="Who does the work">
-          {(["auto", "anthropic", "openai"] as const).map((option) => (
-            <label
-              key={option}
-              className={`flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-zinc-400 ${
-                doer === option
-                  ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                  : "text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-              }`}
-            >
-              <input
-                type="radio"
-                name="doer"
-                value={option}
-                checked={doer === option}
-                onChange={() => setDoer(option)}
-                className="sr-only"
-              />
-              {option !== "auto" && <VendorDot vendor={option} />}
-              {option === "auto" ? (
-                "Auto"
-              ) : (
-                <span>
-                  {vendorName[option]}
-                  <span className="hidden sm:inline"> does it</span>
-                </span>
-              )}
-            </label>
-          ))}
-        </fieldset>
+        {!only && (
+          <fieldset className="flex items-center gap-1 text-xs" aria-label="Who does the work">
+            {(["auto", "anthropic", "openai"] as const).map((option) => (
+              <label
+                key={option}
+                className={`flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-zinc-400 ${
+                  doer === option
+                    ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                    : "text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="doer"
+                  value={option}
+                  checked={doer === option}
+                  onChange={() => setDoer(option)}
+                  className="sr-only"
+                />
+                {option !== "auto" && <VendorDot vendor={option} />}
+                {option === "auto" ? (
+                  "Auto"
+                ) : (
+                  <span>
+                    {vendorName[option]}
+                    <span className="hidden sm:inline"> does it</span>
+                  </span>
+                )}
+              </label>
+            ))}
+          </fieldset>
+        )}
         <div className="ml-auto flex items-center gap-3">
           <kbd className="hidden text-xs text-zinc-500 sm:inline dark:text-zinc-400">
             Enter to send

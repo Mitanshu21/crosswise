@@ -33,10 +33,11 @@ want to run, and check the result in the terminal and preview.
 
 ## Quick start
 
-You need Node 22.19 or newer, pnpm 10 and git. Crosswise needs both Claude and GPT, one for each
-side of every check, so sign in to each first: either the CLI, `claude` (Claude Code, run it once
-to sign in) and `codex` (after `codex login`), or an API key. On a Mac, the Codex inside the
-ChatGPT app is found too.
+**Node 22.19 or newer** (check with `node -v`; with nvm, `nvm install` in the folder reads
+`.nvmrc`), pnpm 10 and git. Then sign in to Claude, GPT or both: either the CLI, `claude` (Claude
+Code, run it once to sign in) and `codex` (after `codex login`), or an API key. On a Mac, the
+Codex inside the ChatGPT app is found too. With both, each checks the other's work, which is what
+Crosswise is for.
 
 ```sh
 git clone https://github.com/Mitanshu21/crosswise.git
@@ -58,6 +59,12 @@ pnpm start
 
 You can mix the two, such as Claude Code with an OpenAI key. The CLI sign-ins are for personal
 use on your own computer.
+
+**With only one AI.** If `pnpm start` finds only one, it still runs: that AI reviews its own work
+in a fresh session that sees the ask, the result and its evidence, never how the work was
+reached; for a code change it gets the diff and the test results but not the editor's own summary.
+Its reviewer is told to look for what's wrong. It still catches less than a second AI, since a model shares blind spots with its own kind,
+so every such task says **Same-AI review**, and `pnpm start` says how to add the other.
 
 To use it from your phone, with Tailscale on this computer:
 
@@ -158,6 +165,9 @@ about it; a ready task can be merged from the row. Open a task to see its stages
 changed with lines added and removed, the test result, the review and the diff. A project with no
 commits yet waits for its first one. Pause and resume the queue beside the project page on a wide
 screen, or in **Settings**.
+
+**Who reviews changes** is in each project's settings too: the other AI, as it should be, or the
+same AI in a fresh session, as above. Chats about that project follow the same choice.
 
 Set each project's test command, and a setup command such as `pnpm install` for a fresh folder,
 in **Project settings**. Both run without asking, in every task folder, so set only commands you
@@ -309,6 +319,7 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | `CROSSWISE_ANTHROPIC_MODEL`         | `claude-opus-5-6`                 | Claude model                                                                                                                                                          |
 | `CROSSWISE_CLAUDE_CODE`             | none                              | `1` runs Claude through your signed-in Claude Code CLI, for personal local use only                                                                                   |
 | `CROSSWISE_CODEX`                   | none                              | `1` runs GPT through your signed-in Codex CLI, for personal local use only                                                                                            |
+| `CROSSWISE_ONE_AI`                  | none                              | `claude` or `gpt` uses only that AI, which then reviews its own work in a fresh session; `pnpm start` sets it when it finds only one                                  |
 | `CROSSWISE_HOST` / `CROSSWISE_PORT` | `127.0.0.1` / `8787`              | Where the API listens                                                                                                                                                 |
 | `CROSSWISE_TOKEN`                   | none                              | Bearer token for every `/api` call; required off localhost                                                                                                            |
 | `CROSSWISE_ALLOWED_HOSTS`           | none                              | Extra host names the API answers to, comma-separated (for a LAN name or reverse proxy)                                                                                |

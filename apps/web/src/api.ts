@@ -61,6 +61,8 @@ export interface NotesView {
 
 export interface Features {
   github: boolean;
+  /** The AIs set up. With one, it reviews its own work in a fresh session. */
+  models?: Vendor[];
   brief: { at: string; timeZone: string } | null;
   /** The normal link through Tailscale, and the address the fallback link uses, when it's on. */
   tailnet?: { url: string; ip?: string };
@@ -179,7 +181,11 @@ export const api = {
     resume: () => request<{ ok: true }>("/queue/resume", { method: "POST" }),
     push: (project: string) =>
       request<{ ok: true }>("/queue/push", { method: "POST", body: JSON.stringify({ project }) }),
-    settings: (project: string, settings: ProjectSettings) =>
+    /** `review: "other"` goes back to the other AI reviewing. */
+    settings: (
+      project: string,
+      settings: Omit<ProjectSettings, "review"> & { review?: "same" | "other" },
+    ) =>
       request<ProjectSettings>("/queue/settings", {
         method: "PUT",
         body: JSON.stringify({ project, ...settings }),
