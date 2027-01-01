@@ -462,7 +462,7 @@ export class TaskService {
         input: {
           taskId: view.id,
           ask: view.ask,
-          result: `Proposed action: ${tool.name}\nInput: ${JSON.stringify(call.input)}`,
+          result: `Proposed action: ${tool.name}\nWhat it does: ${tool.description}\nInput: ${JSON.stringify(call.input)}`,
           // What led to the action, so the reviewer can spot one steered by text it read.
           evidence: evidence.map(formatEvidence),
           ...(notes ? { notes } : {}),

@@ -85,7 +85,8 @@ export function TerminalView({ onOpenTask }: { onOpenTask: (taskId: string) => v
   );
 
   return (
-    <div className="mx-auto grid h-full max-w-6xl gap-4 md:grid-cols-[260px_1fr]">
+    // On a phone the list gets its own height: a scrolling row would otherwise shrink to nothing.
+    <div className="mx-auto grid h-full max-w-6xl grid-rows-[max-content_1fr] gap-4 md:grid-cols-[260px_1fr] md:grid-rows-none">
       <ul aria-label="Commands" className="max-h-44 space-y-1 overflow-y-auto md:max-h-full">
         {processes.map((p) => (
           <li key={p.id}>
@@ -110,7 +111,10 @@ export function TerminalView({ onOpenTask }: { onOpenTask: (taskId: string) => v
         ))}
       </ul>
       {current && (
-        <section aria-label="Output" className="flex min-h-[60vh] min-w-0 flex-col gap-3">
+        <section
+          aria-label="Output"
+          className="flex min-h-96 min-w-0 flex-col gap-3 md:min-h-[60vh]"
+        >
           <header className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <code className="min-w-0 flex-1 truncate font-mono text-sm" title={current.command}>
               {current.command}

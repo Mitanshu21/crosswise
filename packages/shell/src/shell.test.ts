@@ -325,10 +325,14 @@ describe("shell tools", () => {
       "start_process",
     ]);
     const run = tool(m, "run_command");
-    expect(run.check?.({ command: "ls" })).toBeUndefined();
-    expect(run.check?.({ command: "  " })).toBeDefined();
-    expect(run.check?.({ command: "ls", sudo: true })).toBeDefined();
-    expect(run.check?.({ command: "ls", timeout_seconds: 5000 })).toBeDefined();
+    expect(await run.check?.({ command: "ls" })).toBeUndefined();
+    expect(await run.check?.({ command: "  " })).toBeDefined();
+    expect(await run.check?.({ command: "ls", sudo: true })).toBeDefined();
+    expect(await run.check?.({ command: "ls", timeout_seconds: 5000 })).toBeDefined();
+    for (const name of ["run_command", "start_process"]) {
+      expect(await tool(m, name).check?.({ command: "ls", cwd: "/etc" })).toMatch(/outside/);
+      expect(await tool(m, name).check?.({ command: "ls", cwd: "nope" })).toMatch(/No such/);
+    }
     await expect(run.run({ command: "ls", cwd: ".." }, {})).rejects.toThrow(/outside/);
   });
 

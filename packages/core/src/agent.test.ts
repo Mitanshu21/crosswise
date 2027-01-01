@@ -409,10 +409,40 @@ describe("runAgent", () => {
       },
     };
     const approve = vi.fn((_: { signal?: AbortSignal }) => new Promise<boolean>(() => {}));
-    await runAgent({ ...base, provider, approve, tools: [writeTool()] });
+    const run = await runAgent({ ...base, provider, approve, tools: [writeTool()] });
     await expect(result).rejects.toThrow("CLI finished");
+    // The reviewer sees both calls, and that neither ran.
+    expect(run.evidence).toEqual([
+      { tool: "send", input: {}, output: "Never ran: CLI finished", isError: true },
+      { tool: "send", input: {}, output: "Never ran: CLI finished", isError: true },
+    ]);
     expect(approve.mock.calls[0]?.[0].signal?.aborted).toBe(true);
     expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("records a provider's own call that was given up on while it ran", async () => {
+    const stop = new AbortController();
+    const tool = writeTool(
+      (_, { signal }) =>
+        new Promise((_, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason));
+          stop.abort(new Error("The agent hung up"));
+        }),
+    );
+    const provider: ToolCallingProvider = {
+      ...selfCalling([]),
+      async step(request) {
+        await request.callTool?.({ name: "send", input: {} }, stop.signal).catch(() => {});
+        return {
+          turn: { role: "assistant", text: "done", toolCalls: [], raw: undefined },
+          usage: { inputTokens: 1, outputTokens: 1 },
+        };
+      },
+    };
+    const run = await runAgent({ ...base, provider, approve: async () => true, tools: [tool] });
+    expect(run.evidence).toMatchObject([
+      { output: expect.stringMatching(/may have partly run: The agent hung up/), isError: true },
+    ]);
   });
 
   it("runs a provider's own writes one at a time, after the calls before them", async () => {

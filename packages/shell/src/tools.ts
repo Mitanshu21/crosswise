@@ -50,7 +50,14 @@ export function shellTools(manager: ProcessManager): Tool[] {
   const folders = ` Project folders: ${manager.projects.join(", ")}.`;
 
   function define<S extends z.ZodObject>(
-    spec: { name: string; description: string; readOnly: boolean; schema: S },
+    spec: {
+      name: string;
+      description: string;
+      readOnly: boolean;
+      schema: S;
+      /** Throws when a well-formed input still can't run. */
+      check?: (input: z.infer<S>) => Promise<unknown>;
+    },
     run: (input: z.infer<S>, context: ToolContext) => Promise<string>,
   ): Tool {
     const schema = spec.schema.strict();
@@ -65,9 +72,9 @@ export function shellTools(manager: ProcessManager): Tool[] {
       description: spec.description,
       inputSchema,
       readOnly: spec.readOnly,
-      check(input) {
+      async check(input) {
         try {
-          parse(input);
+          await spec.check?.(parse(input));
           return undefined;
         } catch (error) {
           return error instanceof Error ? error.message : String(error);
@@ -76,6 +83,9 @@ export function shellTools(manager: ProcessManager): Tool[] {
       run: (input, context) => run(parse(input), context),
     };
   }
+
+  // Checked before asking, so no one approves a command its folder rules out, and again on running.
+  const inProject = ({ cwd }: { cwd?: string | undefined }) => manager.resolveCwd(cwd);
 
   return [
     define(
@@ -94,6 +104,7 @@ export function shellTools(manager: ProcessManager): Tool[] {
             .default(120)
             .describe("Stops the command after this long"),
         }),
+        check: inProject,
       },
       async ({ command, cwd, timeout_seconds }, { signal, taskId }) => {
         const folder = await manager.resolveCwd(cwd);
@@ -115,6 +126,7 @@ export function shellTools(manager: ProcessManager): Tool[] {
         description: `Starts a command that keeps running, such as a dev server, and returns its id and first output. The person approves each command.${folders}`,
         readOnly: false,
         schema: z.object({ command, cwd }),
+        check: inProject,
       },
       async ({ command, cwd }, { signal, taskId }) => {
         const folder = await manager.resolveCwd(cwd);
