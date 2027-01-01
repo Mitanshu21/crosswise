@@ -198,6 +198,15 @@ function api(req, res, url, data) {
     send("task", { kind: "task", task: created });
     return json(res, 201, created);
   }
+  const cancel = /^\/tasks\/([^/]+)\/cancel$/.exec(path);
+  if (cancel && method === "POST") {
+    const found = state.tasks.find((t) => t.id === cancel[1]);
+    if (!found) return json(res, 404, { error: "No such task" });
+    found.status = "cancelled";
+    found.updatedAt = Date.now();
+    send("task", { kind: "task", task: found });
+    return json(res, 200, { ok: true });
+  }
   const check = /^\/tasks\/([^/]+)\/check$/.exec(path);
   if (check && method === "POST") {
     const found = state.tasks.find((t) => t.id === check[1]);
@@ -321,6 +330,27 @@ createServer(async (req, res) => {
   if (url.pathname === "/__ai") {
     const routes = await body(req);
     state.ai.sides = ["claude", "gpt"].map((id) => side(id, routes?.[id] ?? "subscription"));
+    return json(res, 200, { ok: true });
+  }
+  // Puts a chat task to work and sends its agents' events, for the live office:
+  // { task: { id, ask, status }, events: [{ type, taskId, agentId, vendor, ... }] }.
+  if (url.pathname === "/__work") {
+    const { task: patch, events = [] } = (await body(req)) ?? {};
+    const at = Date.now();
+    if (patch) {
+      const i = state.tasks.findIndex((t) => t.id === patch.id);
+      const next = task({
+        createdAt: at,
+        verdicts: [],
+        ...state.tasks[i],
+        ...patch,
+        updatedAt: at,
+      });
+      if (i >= 0) state.tasks[i] = next;
+      else state.tasks.unshift(next);
+      send("task", { kind: "task", task: next });
+    }
+    for (const event of events) send("agent", { model: "m", at, ...event });
     return json(res, 200, { ok: true });
   }
   if (url.pathname.startsWith("/api/") && Date.now() < state.downUntil) {

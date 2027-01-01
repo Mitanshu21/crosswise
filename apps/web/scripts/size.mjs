@@ -17,8 +17,9 @@ const budgets = [
   { match: /^PhonePage-.*\.js$/, kb: 12 },
   // Loaded only when Settings opens.
   { match: /^SettingsPage-.*\.js$/, kb: 6 },
-  // Loaded only when the live view opens.
-  { match: /^AgentScene-.*\.js$/, kb: 270 },
+  // Loaded only when the live view opens: the page, then the 3D office.
+  { match: /^LiveView-.*\.js$/, kb: 8 },
+  { match: /^OfficeScene-.*\.js$/, kb: 270 },
 ];
 
 const dir = new URL("../dist/assets/", import.meta.url);
