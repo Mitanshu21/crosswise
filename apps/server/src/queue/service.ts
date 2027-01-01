@@ -632,7 +632,7 @@ export class QueueService {
         if (outcome === "ready" || outcome === "stop") break;
       }
       if (item.status !== "ready" && item.status !== "parked" && item.status !== "queued") {
-        this.#set(item, "parked", "It still wasn't right after one send-back.", {
+        this.#set(item, "parked", "It failed the tests or the review twice, so it stopped.", {
           stop: "still-wrong",
         });
       }

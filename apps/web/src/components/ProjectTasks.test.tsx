@@ -258,7 +258,7 @@ describe("ProjectTasks", () => {
     });
     const list = setup(queue({ items: [waiting] }));
     expect(screen.queryByText("Waiting on you")).toBeNull();
-    expect(screen.getByText("Uncommitted files")).toBeTruthy();
+    expect(screen.getByText("Waiting")).toBeTruthy();
     expect(
       screen.getByText("31 uncommitted files, still changing: another app may be editing"),
     ).toBeTruthy();
@@ -274,7 +274,7 @@ describe("ProjectTasks", () => {
 
     const opened = setup(queue({ items: [waiting] }), undefined, "q1");
     expect(screen.queryByText("Waiting on you")).toBeNull();
-    expect(screen.getByText("Uncommitted files")).toBeTruthy();
+    expect(screen.getByText("Waiting")).toBeTruthy();
     expect(screen.getByText("These 31 files aren't committed:")).toBeTruthy();
     expect(screen.getByText("src/f19.ts")).toBeTruthy();
     expect(screen.getByText("and 11 more")).toBeTruthy();

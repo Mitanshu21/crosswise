@@ -10,7 +10,7 @@ import {
   looksLikeQuestion,
   projectCounts,
   projectState,
-  queuePill,
+  queueLabel,
   queueReason,
 } from "./workspace";
 
@@ -465,29 +465,82 @@ describe("why a task waits or stopped", () => {
       expect([ask, looksLikeQuestion(ask)]).toEqual([ask, false]);
   });
 
-  it("names the reason and the next step, never a bare Waiting on you", () => {
+  it("gives every waiting or stopped task one plain word and the reason, then what to do", () => {
     const files = Array.from({ length: 20 }, (_, i) => `src/f${i}.ts`);
-    const waiting = item({
-      status: "blocked",
-      wait: { kind: "uncommitted", count: 31, files, changing: true },
+    const attempt = (tests: boolean, verdict: "pass" | "revise") => ({
+      tests: { ok: tests, output: "" },
+      verdict: { verdict, issues: [], confidence: 0.8 },
+      refused: [],
+      declined: [],
     });
-    expect(queuePill(waiting)).toBe("Uncommitted files");
-    expect(queueReason(waiting)).toBe(
-      "31 uncommitted files, still changing: another app may be editing",
-    );
-    const one = item({ status: "blocked", wait: { kind: "uncommitted", count: 1, files: ["a"] } });
-    expect(queueReason(one)).toBe("1 uncommitted file: commit it, or start from the last commit");
-    expect(queuePill(item({ status: "blocked", wait: { kind: "no-commits" } }))).toBe(
-      "No commits yet",
-    );
-    expect(queuePill(item({ status: "parked", stop: "no-changes" }))).toBe("No changes");
-    expect(
-      queueReason(item({ status: "parked", stop: "setup", note: "The setup command failed:\nx" })),
-    ).toBe("The setup command failed: check Project settings");
-    // Saved before tasks said why: the note still shows.
-    const old = item({ status: "blocked", note: "shop has 2 uncommitted files." });
-    expect(queuePill(old)).toBe("Waiting on you");
-    expect(queueReason(old)).toBe("shop has 2 uncommitted files.");
+    const cases: Array<[Partial<QueueItem>, string, string | undefined]> = [
+      [
+        { status: "blocked", wait: { kind: "uncommitted", count: 31, files, changing: true } },
+        "Waiting",
+        "31 uncommitted files, still changing: another app may be editing",
+      ],
+      [
+        { status: "blocked", wait: { kind: "uncommitted", count: 1, files: ["a"] } },
+        "Waiting",
+        "1 uncommitted file: commit it, or start from the last commit",
+      ],
+      [
+        { status: "blocked", wait: { kind: "no-commits" } },
+        "Waiting",
+        "No commits yet: make a first commit, and it starts",
+      ],
+      [
+        { status: "parked", stop: "no-changes" },
+        "Stopped",
+        "No changes made. To ask about the code, use Chat",
+      ],
+      [
+        { status: "parked", stop: "still-wrong", attempts: [attempt(true, "revise")] },
+        "Stopped",
+        "GPT's review failed twice: open it to see why",
+      ],
+      [
+        { status: "parked", stop: "still-wrong", attempts: [attempt(false, "pass")] },
+        "Stopped",
+        "Tests failed twice: open it to see why",
+      ],
+      [
+        { status: "parked", stop: "still-wrong", attempts: [attempt(false, "revise")] },
+        "Stopped",
+        "Tests and review failed twice: open it to see why",
+      ],
+      [
+        { status: "parked", stop: "setup", note: "The setup command failed:\nx" },
+        "Stopped",
+        "Setup command failed: check Project settings",
+      ],
+      [{ status: "parked", stop: "limit" }, "Stopped", "Token limit reached"],
+      [
+        {
+          status: "parked",
+          stop: "error",
+          note: "codex failed: command not found. Install codex and sign in",
+        },
+        "Stopped",
+        "Codex isn't installed here, or isn't on the PATH",
+      ],
+      [
+        { status: "parked", stop: "error", note: "claude failed: rate limited" },
+        "Stopped",
+        "claude failed: rate limited",
+      ],
+      // Saved before tasks said why: the note still shows.
+      [
+        { status: "blocked", note: "shop has 2 uncommitted files." },
+        "Waiting",
+        "shop has 2 uncommitted files.",
+      ],
+    ];
+    for (const [patch, word, reason] of cases) {
+      const task = item(patch);
+      expect([queueLabel[task.status], queueReason(task)]).toEqual([word, reason]);
+    }
+    expect(Object.values(queueLabel)).not.toContain("Parked");
   });
 
   it("shows on Home why each task waits, with the fix one press away", async () => {
@@ -526,7 +579,8 @@ describe("why a task waits or stopped", () => {
     });
     const needs = screen.getByRole("region", { name: "Needs you" });
     expect(within(needs).queryByText("Waiting on you")).toBeNull();
-    expect(within(needs).getByText("Uncommitted files")).toBeTruthy();
+    expect(within(needs).getAllByText("Waiting")).toHaveLength(1);
+    expect(within(needs).getByText("Stopped")).toBeTruthy();
     expect(
       within(needs).getByText(
         "shop · 31 uncommitted files, still changing: another app may be editing",

@@ -7,7 +7,7 @@ import {
   plural as count,
   looksLikeQuestion,
   QUEUE_NEEDS_YOU,
-  queuePill,
+  queueLabel,
   queueReason,
   QUEUE_RUNNING as RUNNING,
 } from "../workspace";
@@ -25,7 +25,7 @@ const STEPS: Array<{ status: QueueStatus; label: string }> = [
   { status: "pushed", label: "Pushed" },
 ];
 
-/** The badge on an opened task that waits or stopped; its words come from queuePill. */
+/** The badge on an opened task that waits or stopped. */
 const BADGES: Partial<Record<QueueStatus, string>> = {
   blocked: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
   parked: "bg-rose-500/10 text-rose-700 dark:text-rose-300",
@@ -231,7 +231,7 @@ function TaskRow({
               className="mr-1.5 inline-block size-1.5 animate-pulse rounded-full bg-current align-middle motion-reduce:animate-none"
             />
           )}
-          {queuePill(item)}
+          {queueLabel[item.status]}
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium">{title}</span>
@@ -580,7 +580,7 @@ function ItemCard({ item }: { item: QueueItem }) {
         </div>
         {badge && (
           <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badge}`}>
-            {queuePill(item)}
+            {queueLabel[item.status]}
           </span>
         )}
       </div>

@@ -19,7 +19,7 @@ const statusStyle: Record<TaskStatus, { label: string; className: string }> = {
     className: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
   },
   done: { label: "Checked", className: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" },
-  disputed: { label: "Disputed", className: "bg-rose-500/10 text-rose-700 dark:text-rose-300" },
+  disputed: { label: "AIs disagree", className: "bg-rose-500/10 text-rose-700 dark:text-rose-300" },
   failed: { label: "Failed", className: "bg-rose-500/10 text-rose-700 dark:text-rose-300" },
   cancelled: { label: "Cancelled", className: "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400" },
 };

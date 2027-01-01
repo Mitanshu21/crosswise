@@ -182,7 +182,7 @@ describe("QueueService", () => {
     const { id } = service.add(folder, "Add hello.txt saying hello");
     const item = await until(service, id, ["ready", "parked"]);
     expect(item.status).toBe("parked");
-    expect(item.note).toContain("after one send-back");
+    expect(item.note).toBe("It failed the tests or the review twice, so it stopped.");
     expect(item.stop).toBe("still-wrong");
     expect(item.attempts.map((a) => a.tests?.ok)).toEqual([false, false]);
     expect(agent.requests[1]?.prompt).toContain("The tests failed");

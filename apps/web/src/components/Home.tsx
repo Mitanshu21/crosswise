@@ -9,7 +9,7 @@ import {
   projectCounts,
   projectDot,
   projectState,
-  queuePill,
+  queueLabel,
   queueReason,
 } from "../workspace";
 import { describeAction } from "./ApprovalCard";
@@ -217,7 +217,7 @@ function InboxRow({
     open = () => navigate({ page: "chats", id: approval.taskId });
   } else {
     const { item } = entry;
-    pill = queuePill(item);
+    pill = queueLabel[item.status];
     title = item.ask.split("\n")[0] ?? item.ask;
     const reason = queueReason(item) ?? item.note?.split("\n")[0];
     line = `${projectName(item.project)}${reason ? ` · ${reason}` : ""}`;

@@ -153,14 +153,15 @@ For each task:
    refused. Each command shows in **Terminal**.
 3. **Crosswise checks.** It commits the change, runs the project's test command, and the other
    vendor's model reviews the real diff with the test output.
-4. **One send-back.** If the tests fail or the reviewer objects, the agent gets one more try with
-   the reasons. Failing again parks the task, with its folder kept for you to look at.
+4. **One more try.** If the tests fail or the reviewer objects, the agent gets one more try with
+   the reasons. Failing again stops the task, with its folder kept for you to look at.
 5. **You merge.** A ready task merges into the branch it started from, in your project folder, on
    your tap, when that branch is checked out with nothing uncommitted. **Push** sends that branch
    to `origin`, never forced.
 
 Add and follow tasks on the project's **Tasks** tab. Each row shows where the task is and one line
-about it; a task that waits or stopped says why, with the fix one press away, and a ready task can
+about it; a task that is Waiting or Stopped says why, such as "Review failed twice" or "Codex
+isn't installed here", with the fix one press away, and a ready task can
 be merged from the row. A task that reads like a question, such as "what tech stack are we
 using?", is offered as a chat about the project instead, since a queued task is for changes; **Add
 to queue** still queues it. A task that made no changes offers the same. Open a task to see its stages, how many files it
@@ -174,7 +175,7 @@ trust there. Crosswise commits with the project's git hooks off. Changes to CI s
 files and dependency lists are flagged on the task.
 
 Spend is capped in tokens, counted from what each CLI reports when it finishes. A task that
-passes `CROSSWISE_QUEUE_TASK_TOKENS` is parked. When the queue passes
+passes `CROSSWISE_QUEUE_TASK_TOKENS` stops. When the queue passes
 `CROSSWISE_QUEUE_RUN_TOKENS` since you last resumed it, it pauses, and the task it was on waits to
 start again. Cache reads count, so the numbers run high; the defaults, 5,000,000 and 30,000,000,
 are starting points to change, not estimates. The queue is kept in `~/.crosswise/queue.json`, and

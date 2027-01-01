@@ -35,7 +35,7 @@ test.describe("why a task waits, and the fix", () => {
   test("Home names the reason and starts the task from the last commit", async ({ page }) => {
     await page.goto("/#/");
     const needs = page.getByRole("region", { name: "Needs you" });
-    await expect(needs.getByText("Uncommitted files", { exact: true })).toBeVisible();
+    await expect(needs.getByText("Waiting", { exact: true })).toBeVisible();
     await expect(
       needs.getByText("shop · 31 uncommitted files, still changing: another app may be editing"),
     ).toBeVisible();
@@ -45,7 +45,7 @@ test.describe("why a task waits, and the fix", () => {
     await needs.getByRole("button", { name: "Use last commit" }).click();
     await expect.poll(() => posted(page, "/api/queue/w1/from-last-commit")).toHaveLength(1);
     // The task is queued now, so it leaves the list of things that need him.
-    await expect(needs.getByText("Uncommitted files", { exact: true })).toHaveCount(0);
+    await expect(needs.getByText("Waiting", { exact: true })).toHaveCount(0);
   });
 
   test("a task that made no changes offers a chat, which opens with the answer on its way", async ({
@@ -53,7 +53,8 @@ test.describe("why a task waits, and the fix", () => {
   }) => {
     await page.goto("/#/");
     const needs = page.getByRole("region", { name: "Needs you" });
-    await expect(needs.getByText("No changes", { exact: true })).toBeVisible();
+    await expect(needs.getByText("Stopped", { exact: true })).toBeVisible();
+    await expectWhole(needs.getByText("shop · No changes made. To ask about the code, use Chat"));
     await needs.getByRole("button", { name: "Ask in Chat" }).click();
     await expect
       .poll(() => posted(page, "/api/tasks"))
