@@ -10,6 +10,7 @@ import {
 import { MAX_NOTES, type Notes, NotesConflictError } from "./notes.js";
 import { LOOPBACK, type TailnetAccess, tailnetAllowed, trustedSource } from "./origin.js";
 import type { Preview } from "./preview.js";
+import { QueueError, type QueueService, type QueueView } from "./queue/service.js";
 import type { StaticSite } from "./static.js";
 import type { TaskChange, TaskService, TaskView } from "./tasks.js";
 
@@ -48,6 +49,8 @@ export interface HttpOptions {
   maxPendingOutput?: number;
   /** What this server can do, shown by /api/health so the app can offer it. */
   features?: Features;
+  /** The task queue, at /api/queue, when a coding agent and project folders are set. */
+  queue?: QueueService;
 }
 
 export interface Features {
@@ -57,6 +60,8 @@ export interface Features {
   tailnet?: { url: string; ip?: string };
   /** The folders commands run in, when commands are on. */
   projects?: readonly string[];
+  /** True when the task queue is on. */
+  queue?: boolean;
   /** Where the dev server preview listens, and Crosswise's own ports it never shows. */
   preview?: {
     port: number;
@@ -79,7 +84,10 @@ class HttpError extends Error {
 }
 
 /** What every open event stream hears: tasks, approvals, and the list of processes. */
-export type StreamChange = TaskChange | { kind: "processes"; processes: ProcessInfo[] };
+export type StreamChange =
+  | TaskChange
+  | { kind: "processes"; processes: ProcessInfo[] }
+  | { kind: "queue"; queue: QueueView };
 
 export interface CrosswiseHttp {
   server: Server;
@@ -244,6 +252,15 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
       }
     }
 
+    if (resource === "queue" && options.queue) {
+      try {
+        return await queueRoute(options.queue, req, res, method, parts.slice(1));
+      } catch (error) {
+        if (error instanceof QueueError) throw new HttpError(error.status, error.message);
+        throw error;
+      }
+    }
+
     if (resource === "approvals") {
       if (method === "GET" && !id) return json(res, 200, tasks.approvals());
       if (method === "POST" && id && !action) {
@@ -283,6 +300,7 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
       tasks: tasks.list(),
       approvals: tasks.approvals(),
       ...(processes ? { processes: listProcesses(processes) } : {}),
+      ...(options.queue ? { queue: options.queue.view() } : {}),
     };
     write(res, `event: snapshot\ndata: ${JSON.stringify(state)}\n\n`);
     const send = ({ id, event }: { id: number; event: unknown }) =>
@@ -449,6 +467,74 @@ function authorized(req: IncomingMessage, url: URL | undefined, token: string): 
   const a = Buffer.from(given);
   const b = Buffer.from(token);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+async function queueRoute(
+  queue: QueueService,
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  parts: string[],
+): Promise<void> {
+  const [first, action, ...rest] = parts;
+  const text = (body: Record<string, unknown>, key: string) => {
+    if (typeof body[key] !== "string") throw new HttpError(400, `${key} must be a string`);
+    return body[key] as string;
+  };
+  if (!first) {
+    if (method === "GET") return json(res, 200, queue.view());
+    if (method === "POST") {
+      const body = await readJson(req);
+      if (body.doer !== undefined && !VENDORS.has(String(body.doer))) {
+        throw new HttpError(400, "doer must be anthropic or openai");
+      }
+      const item = queue.add(
+        text(body, "project"),
+        text(body, "ask"),
+        body.doer as Vendor | undefined,
+      );
+      return json(res, 201, item);
+    }
+  }
+  if (rest.length > 0) throw new HttpError(404, "Not found");
+  if (first === "git" && !action && method === "GET")
+    return json(res, 200, await queue.gitStatus());
+  if (first === "pause" && !action && method === "POST") {
+    queue.pause();
+    return json(res, 200, { ok: true });
+  }
+  if (first === "resume" && !action && method === "POST") {
+    queue.resume();
+    return json(res, 200, { ok: true });
+  }
+  if (first === "push" && !action && method === "POST") {
+    await queue.push(text(await readJson(req), "project"));
+    return json(res, 200, { ok: true });
+  }
+  if (first === "settings" && !action && method === "PUT") {
+    const body = await readJson(req);
+    const settings = { setup: body.setup, test: body.test } as Record<string, unknown>;
+    return json(res, 200, queue.setSettings(text(body, "project"), settings as never));
+  }
+  if (!first || ["git", "pause", "resume", "push", "settings"].includes(first)) {
+    throw new HttpError(405, "Method not allowed");
+  }
+  const id = first;
+  if (!queue.get(id)) throw new HttpError(404, "No such task");
+  if (method === "GET" && action === "diff") return json(res, 200, await queue.diff(id));
+  if (method === "DELETE" && !action) {
+    await queue.discard(id);
+    return json(res, 200, { ok: true });
+  }
+  if (method === "POST") {
+    if (action === "cancel") queue.cancel(id);
+    else if (action === "retry") await queue.retry(id);
+    else if (action === "up" || action === "down") queue.move(id, action === "up" ? -1 : 1);
+    else if (action === "merge") return json(res, 200, await queue.merge(id));
+    else throw new HttpError(404, "Not found");
+    return json(res, 200, { ok: true });
+  }
+  throw new HttpError(405, "Method not allowed");
 }
 
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {

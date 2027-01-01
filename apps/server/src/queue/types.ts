@@ -1,0 +1,83 @@
+import type { Usage, Vendor, Verdict } from "@crosswise/core";
+import type { DiffStat } from "./git.js";
+
+/**
+ * Where a queued task stands. It moves from queued through editing, testing and reviewing to
+ * ready, then merged and pushed on the person's tap; parked when it failed twice.
+ */
+export type QueueStatus =
+  | "queued"
+  /** Waiting on something only the person can fix, such as unsaved changes in the project. */
+  | "blocked"
+  | "editing"
+  | "testing"
+  | "reviewing"
+  /** Tests passed and the other model passed the change: it waits for the person to merge it. */
+  | "ready"
+  /** Failed twice, or stopped by a limit: kept with its folder for the person to look at. */
+  | "parked"
+  | "cancelled"
+  | "merged"
+  | "pushed";
+
+export interface QueueAttempt {
+  /** What the doer said it did. */
+  summary?: string;
+  /** Exit code and the end of the test output, or why no tests ran. */
+  tests?: { ok: boolean; output: string };
+  verdict?: Verdict;
+  /** Why the attempt failed, when it didn't get as far as a verdict. */
+  error?: string;
+  /** Tool uses the doer's sandbox refused. */
+  refused: string[];
+  /** Commands it asked to run that weren't allowed. */
+  declined: string[];
+}
+
+export interface QueueItem {
+  id: string;
+  /** The project folder, one of CROSSWISE_PROJECTS. */
+  project: string;
+  ask: string;
+  status: QueueStatus;
+  /** Why it's blocked or parked, or what went wrong. */
+  note?: string;
+  doer: Vendor;
+  reviewer: Vendor;
+  /** The branch it was started from and the commit it started at. */
+  base?: { branch: string; sha: string };
+  /** Its own branch and folder, once started. */
+  branch?: string;
+  folder?: string;
+  /** Its last commit on its branch. */
+  head?: string;
+  /** What changed from base to head. */
+  change?: DiffStat;
+  /** Paths the change touches that deserve a closer look, such as CI settings. */
+  sensitive: string[];
+  /** One or two: the first try, and the send-back. */
+  attempts: QueueAttempt[];
+  usage: Usage;
+  /** The merge commit on the base branch, once merged. */
+  merged?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** What the person set for each project: how to get a fresh folder ready, and how to test it. */
+export interface ProjectSettings {
+  /** Runs once in each new task folder before the agent starts, such as `pnpm install`. */
+  setup?: string;
+  /** Runs after each attempt; a task is ready only when it passes. */
+  test?: string;
+}
+
+export interface QueueState {
+  items: QueueItem[];
+  settings: Record<string, ProjectSettings>;
+  paused: boolean;
+  /** Why the queue paused itself, such as its spend limit. */
+  pauseNote?: string;
+  /** Tokens spent since the queue was last started or resumed. */
+  runTokens: number;
+}

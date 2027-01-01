@@ -16,6 +16,8 @@ reach it all from your phone over Tailscale.
 - **Commands in your projects.** Agents can run tests, builds and dev servers in folders you list.
 - **Live terminal and preview.** Watch each command's output as it runs, and open a dev server an
   agent started right inside the app, at desktop or phone width.
+- **A task queue.** Line up coding tasks; one agent works through them, each checked by tests
+  and the other model before you merge it.
 - **Phone access over Tailscale.** Reach Crosswise from your phone on your own tailnet only,
   never the public internet.
 - **Live view.** A task board and a 3D view of the agents that are running and what each is doing.
@@ -92,6 +94,42 @@ and only you can change them: nothing a model reads or writes can.
 
 **Morning brief.** With the GitHub tools on, **Brief me now** starts a brief, and
 `CROSSWISE_BRIEF_AT` starts one every day. Each brief is a real run of both models.
+
+## Task queue
+
+Add coding tasks one at a time, like a to-do list, and Crosswise works through them in order,
+one at a time, with the other vendor's model checking each one. It is on when
+`CROSSWISE_PROJECTS` is set and at least one of Claude Code or Codex is signed in
+(`CROSSWISE_CLAUDE_CODE=1` or `CROSSWISE_CODEX=1`).
+
+For each task:
+
+1. **Its own folder.** Crosswise makes a git worktree and branch for it, under
+   `~/.crosswise/worktrees`, from the commit your project is on. It waits while your project has
+   uncommitted changes, and starts by itself once they're committed.
+2. **The agent edits.** Claude Code gets only its file tools and Codex only its patch tool, both
+   held to that folder, with no shell and no web. Commands go through Crosswise, and only ones
+   you allowed for good in that project, or its test and setup commands, run; anything else is
+   refused. Each command shows in **Terminal**.
+3. **Crosswise checks.** It commits the change, runs the project's test command, and the other
+   vendor's model reviews the real diff with the test output.
+4. **One send-back.** If the tests fail or the reviewer objects, the agent gets one more try with
+   the reasons. Failing again parks the task, with its folder kept for you to look at.
+5. **You merge.** A ready task merges into the branch it started from, in your project folder, on
+   your tap, when that branch is checked out with nothing uncommitted. **Push** sends that branch
+   to `origin`, never forced.
+
+Set each project's test command, and a setup command such as `pnpm install` for a fresh folder,
+in the app. Both run without asking, in every task folder, so set only commands you trust there.
+Crosswise commits with the project's git hooks off. Changes to CI settings, secrets files and
+dependency lists are flagged on the task.
+
+Spend is capped in tokens, counted from what each CLI reports when it finishes. A task that
+passes `CROSSWISE_QUEUE_TASK_TOKENS` is parked. When the queue passes
+`CROSSWISE_QUEUE_RUN_TOKENS` since you last resumed it, it pauses, and the task it was on waits to
+start again. Cache reads count, so the numbers run high; the defaults, 5,000,000 and 30,000,000,
+are starting points to change, not estimates. The queue is kept in `~/.crosswise/queue.json`, and
+a task cut off by a restart starts again from its last commit.
 
 ## Your own sign-ins
 
@@ -229,6 +267,11 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | `CROSSWISE_BRIEF_AT`                | none                              | Starts a morning brief from GitHub every day at this 24-hour time, such as `08:30`; needs the GitHub token                                                            |
 | `CROSSWISE_TIMEZONE`                | the server's                      | Time zone for the brief, such as `Asia/Kolkata`                                                                                                                       |
 | `CROSSWISE_PROJECTS`                | none                              | Absolute folders, comma-separated, that agents may run commands in; each command waits for your approval                                                              |
+| `CROSSWISE_QUEUE`                   | on                                | `0` turns off the task queue                                                                                                                                          |
+| `CROSSWISE_QUEUE_FILE`              | `~/.crosswise/queue.json`         | Where the task queue is kept                                                                                                                                          |
+| `CROSSWISE_WORKTREES`               | `~/.crosswise/worktrees`          | Where each queued task gets its own folder                                                                                                                            |
+| `CROSSWISE_QUEUE_TASK_TOKENS`       | `5000000`                         | Tokens one queued task may spend, both models and both tries                                                                                                          |
+| `CROSSWISE_QUEUE_RUN_TOKENS`        | `30000000`                        | Tokens the queue may spend before it pauses itself                                                                                                                    |
 | `CROSSWISE_RULES_FILE`              | `~/.crosswise/command-rules.json` | Where the commands you allowed for good are kept                                                                                                                      |
 | `CROSSWISE_PREVIEW_PORT`            | app port + 1                      | With `CROSSWISE_PROJECTS`, where the dev server preview listens, on the same host as the app                                                                          |
 | `CROSSWISE_TAILSCALE`               | none                              | This machine's Tailscale name, like `mac.tail1234.ts.net`, to reach Crosswise through `tailscale serve`; needs `CROSSWISE_TOKEN`                                      |

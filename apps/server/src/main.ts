@@ -30,6 +30,8 @@ import { Notes } from "./notes.js";
 import type { TailnetAccess } from "./origin.js";
 import { PgTaskStore } from "./pg-store.js";
 import { createPreview, type Preview } from "./preview.js";
+import { QueueService } from "./queue/service.js";
+import { fileQueueStore } from "./queue/store.js";
 import { createStaticSite } from "./static.js";
 import { createDirectServer, tailnetAddress, tailnetIdentity } from "./tailnet-direct.js";
 import { TaskService } from "./tasks.js";
@@ -165,6 +167,46 @@ try {
 } catch (error) {
   fail(`Could not load tasks: ${error instanceof Error ? error.message : error}`);
 }
+// The task queue: coding agents edit in folders of their own, held to those folders. It needs the
+// project folders and at least one agent signed in on this machine; the other vendor reviews.
+let queue: QueueService | undefined;
+const agents = {
+  ...(claudeCode ? { anthropic: providers.anthropic as ClaudeCodeProvider } : {}),
+  ...(codex ? { openai: providers.openai as CodexProvider } : {}),
+};
+if (env.CROSSWISE_QUEUE !== "0" && processes && rules && (claudeCode || codex)) {
+  const limit = (name: string) => {
+    const value = env[name];
+    if (value === undefined) return undefined;
+    const number = Number(value.replaceAll("_", ""));
+    if (!Number.isInteger(number) || number < 1) fail(`${name} must be a whole number of tokens.`);
+    return number;
+  };
+  const taskTokens = limit("CROSSWISE_QUEUE_TASK_TOKENS");
+  const runTokens = limit("CROSSWISE_QUEUE_RUN_TOKENS");
+  const home = join(homedir(), ".crosswise");
+  try {
+    queue = new QueueService({
+      agents,
+      reviewers: providers,
+      processes,
+      rules,
+      bus,
+      worktrees: env.CROSSWISE_WORKTREES ?? join(home, "worktrees"),
+      store: fileQueueStore(env.CROSSWISE_QUEUE_FILE ?? join(home, "queue.json")),
+      notes: () => notes.get().text,
+      limits: {
+        ...(taskTokens ? { taskTokens } : {}),
+        ...(runTokens ? { runTokens } : {}),
+      },
+      onChange: (view) => http?.broadcast({ kind: "queue", queue: view }),
+    });
+    await queue.restore();
+  } catch (error) {
+    fail(`Could not set up the task queue: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
 /** Host names in the form `URL.hostname` gives: lowercase, IPv6 in brackets. */
 const toHostname = (name: string) =>
   new URL(`http://${name.includes(":") && !name.startsWith("[") ? `[${name}]` : name}`).hostname;
@@ -297,6 +339,7 @@ http = createHttpServer({
   notes,
   features: {
     github: github.length > 0,
+    ...(queue ? { queue: true } : {}),
     ...(processes
       ? {
           projects: processes.projects,
@@ -320,6 +363,7 @@ http = createHttpServer({
   ...(processes ? { processes } : {}),
   ...(preview ? { preview } : {}),
   ...(tailnet ? { tailnet } : {}),
+  ...(queue ? { queue } : {}),
   ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
 });
 http.server.on("error", (error) =>
@@ -365,7 +409,8 @@ http.server.listen(port, host, () => {
     ? `; GitHub tools on${githubRepos.length ? ` for ${githubRepos.join(", ")}` : ""}`
     : "";
   const commandsNote = processes ? `; commands in ${processes.projects.join(", ")}` : "";
-  console.log(app + githubNote + commandsNote);
+  const queueNote = queue ? "; task queue on" : "";
+  console.log(app + githubNote + commandsNote + queueNote);
   if (tailnetHosts.length) {
     // Serve, never Funnel: only devices on the tailnet can reach these.
     console.log(
@@ -395,6 +440,11 @@ async function shutdown(signal: string): Promise<void> {
   stopping = true;
   console.log(`Stopping (${signal})`);
   briefs?.stop();
+  // The running task goes back in line with its folder, to start again next time.
+  await Promise.race([
+    queue?.close().catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, 5000).unref()),
+  ]);
   http?.server.close();
   preview?.server.close();
   preview?.server.closeAllConnections();
