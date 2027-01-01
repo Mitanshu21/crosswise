@@ -12,7 +12,7 @@ afterAll(() => rmSync(dir, { recursive: true }));
 let count = 0;
 /** A stand-in for the CLI; `body` runs with `input`, `args`, `say` and `done` in scope. */
 const HELP = "  --json\n      --no-subagents\n          Never start sub-agents";
-function cli(body: string, help = HELP) {
+function script(body: string, help = HELP): string {
   const command = join(dir, `codex-${count++}`);
   writeFileSync(
     command,
@@ -33,8 +33,9 @@ ${body}
 })();`,
   );
   chmodSync(command, 0o755);
-  return new CodexProvider({ command });
+  return command;
 }
+const cli = (body: string, help?: string) => new CodexProvider({ command: script(body, help) });
 
 const request = {
   system: 'Be "brief".\nAlways.',
@@ -54,6 +55,23 @@ describe("CodexProvider", () => {
     expect(args[args.indexOf("-s") + 1]).toBe("read-only");
     expect(JSON.stringify(env)).not.toContain("secret");
     expect(usage).toEqual({ inputTokens: 10, outputTokens: 7 });
+  });
+
+  it("finds Codex inside the ChatGPT app when it isn't on the PATH, and says when it's nowhere", async () => {
+    const inApp = script('say("from the app"); done();');
+    vi.stubEnv("PATH", join(dir, "empty"));
+    try {
+      const provider = new CodexProvider({ alsoAt: [join(dir, "gone"), inApp] });
+      expect(provider.program).toBe(inApp);
+      expect((await provider.complete(request)).text).toBe("from the app");
+      const none = new CodexProvider({ alsoAt: [] });
+      expect(none.program).toBeUndefined();
+      await expect(none.complete(request)).rejects.toThrow(
+        "codex failed: command not found. Install codex and sign in, or start Crosswise with its folder on the PATH",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("answers with the last message, not the progress notes", async () => {

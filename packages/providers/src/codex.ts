@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { CodeRequest, CodeResult, Completion, CompletionRequest } from "@crosswise/core";
 import {
   BRIDGE_NAME,
@@ -54,14 +56,23 @@ const EDIT_CONFIG = [
   "skills.include_instructions=false",
 ].flatMap((setting) => ["-c", setting]);
 
+/** The ChatGPT app for Mac brings a Codex CLI of its own, which it doesn't put on the PATH. */
+const CODEX_IN_APP = ["/Applications", join(homedir(), "Applications")].map((folder) =>
+  join(folder, "ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
+);
+
 /** GPT through the signed-in Codex CLI. It has no output limit to pass `maxTokens` to. */
 export class CodexProvider extends CliProvider {
   readonly vendor = "openai" as const;
   /** It has no shell when coding, so it reads through Crosswise's tools. */
   readonly readsFiles = false;
 
-  constructor({ model = DEFAULT_OPENAI_MODEL, command = "codex" }: CliProviderOptions = {}) {
-    super(model, command);
+  constructor({
+    model = DEFAULT_OPENAI_MODEL,
+    command = "codex",
+    alsoAt = CODEX_IN_APP,
+  }: CliProviderOptions = {}) {
+    super(model, command, alsoAt);
   }
 
   async complete(

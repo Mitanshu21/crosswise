@@ -47,7 +47,7 @@ way to reach each.
 
 **With your own sign-ins.** On your own machine, either side can use the CLI you're signed in to
 instead of an API key. This needs `claude` (Claude Code) and `codex` (after `codex login`) on the
-`PATH`.
+`PATH`. On a Mac, the Codex inside the ChatGPT app is found too.
 
 ```sh
 CROSSWISE_CLAUDE_CODE=1 CROSSWISE_CODEX=1 node apps/server/dist/main.js

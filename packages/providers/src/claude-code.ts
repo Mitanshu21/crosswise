@@ -34,8 +34,8 @@ export class ClaudeCodeProvider extends CliProvider {
   /** It reads and searches with its own tools, held to the task folder. */
   readonly readsFiles = true;
 
-  constructor({ model = "claude-opus-5-6", command = "claude" }: CliProviderOptions = {}) {
-    super(model, command);
+  constructor({ model = "claude-opus-5-6", command = "claude", alsoAt }: CliProviderOptions = {}) {
+    super(model, command, alsoAt);
   }
 
   async complete(
