@@ -36,6 +36,8 @@ export interface ToolDefinition {
   name: string;
   description: string;
   inputSchema: JsonSchema;
+  /** Changes nothing, so it runs without asking. */
+  readOnly?: boolean;
 }
 
 export interface ToolCall {
@@ -75,6 +77,12 @@ export interface StepRequest {
   tools: readonly ToolDefinition[];
   maxTokens: number;
   signal?: AbortSignal;
+  /**
+   * Runs one tool call through the same checks and approvals as a returned one. For a provider
+   * that runs its own tool loop, such as a CLI agent, and so returns no tool calls. Aborting
+   * `signal` gives up on the call.
+   */
+  callTool?: (call: { name: string; input: unknown }, signal?: AbortSignal) => Promise<ToolResult>;
 }
 
 export interface StepResponse {

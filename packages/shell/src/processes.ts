@@ -17,10 +17,13 @@ export interface ProcessInfo {
   signal: string | null;
   startedAt: number;
   endedAt?: number;
+  /** Ports of the local web addresses it printed while running, as a dev server does. */
+  ports: number[];
 }
 
 export type ProcessEvent =
   | { type: "process.started"; process: ProcessInfo }
+  | { type: "process.ports"; process: ProcessInfo }
   | { type: "process.output"; id: string; data: string }
   | { type: "process.exited"; process: ProcessInfo };
 
@@ -98,8 +101,29 @@ function startOfChar(text: string, index: number): number {
   return code >= 0xdc00 && code <= 0xdfff ? index + 1 : index;
 }
 
+/** The last `maxChars` of `text`, never starting halfway through a character. */
+export function keepTail(text: string, maxChars: number): string {
+  return text.length <= maxChars ? text : text.slice(startOfChar(text, text.length - maxChars));
+}
+
+// Colour and cursor codes mean nothing to a model, and split a printed address.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matching terminal escape codes
+const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
+export const stripAnsi = (text: string) => text.replace(ANSI, "");
+
+const copy = (info: ProcessInfo): ProcessInfo => ({ ...info, ports: [...info.ports] });
+
+/** A local web address, as dev servers print it: `http://localhost:5173/`. */
+const LOCAL_URL =
+  /\bhttp:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):(\d{2,5})(?=[/\s"'),;\]]|\.?$)/gm;
+/** The longest unfinished line kept for finding an address in it once it ends. */
+const SCAN_TAIL = 1024;
+const MAX_PORTS = 5;
+
 interface Running {
   info: ProcessInfo;
+  /** The line printed so far but not ended, for finding an address in it once it ends. */
+  scanTail: string;
   child: ChildProcess;
   chunks: string[];
   chars: number;
@@ -117,6 +141,7 @@ interface Running {
 export class ProcessManager {
   readonly #projects: string[];
   readonly #processes = new Map<string, Running>();
+  readonly #listeners = new Set<(event: ProcessEvent) => void>();
   readonly #options: Required<Omit<ProcessManagerOptions, "projects" | "onEvent">> &
     Pick<ProcessManagerOptions, "onEvent">;
   #nextId = 1;
@@ -145,6 +170,12 @@ export class ProcessManager {
       projects.push(real);
     }
     return new ProcessManager(projects, options);
+  }
+
+  /** Calls `listener` with every start, output and exit until the returned function is called. */
+  subscribe(listener: (event: ProcessEvent) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
   }
 
   get projects(): readonly string[] {
@@ -191,10 +222,12 @@ export class ProcessManager {
       exitCode: null,
       signal: null,
       startedAt: this.#options.now(),
+      ports: [],
     };
     let done!: () => void;
     const entry: Running = {
       info,
+      scanTail: "",
       child,
       chunks: [],
       chars: 0,
@@ -218,9 +251,12 @@ export class ProcessManager {
         exitCode: code,
         signal,
         endedAt: this.#options.now(),
+        // Nothing serves on them any more.
+        ports: [],
       });
-      this.#emit({ type: "process.exited", process: { ...info } });
+      // Pruned first, so anyone listing processes on this event sees only those still kept.
       this.#prune();
+      this.#emit({ type: "process.exited", process: copy(info) });
       done();
     };
     // A process counts as running while anything in its group is, so a server it put in the
@@ -287,26 +323,36 @@ export class ProcessManager {
       this.#append(entry, `${error.message}\n`);
       finish(null, null);
     });
-    this.#emit({ type: "process.started", process: { ...info } });
-    return { ...info };
+    this.#emit({ type: "process.started", process: copy(info) });
+    return copy(info);
   }
 
   get(id: string): ProcessInfo | undefined {
     const entry = this.#processes.get(id);
-    return entry && { ...entry.info };
+    return entry && copy(entry.info);
   }
 
   list(): ProcessInfo[] {
-    return [...this.#processes.values()].map((p) => ({ ...p.info }));
+    return [...this.#processes.values()].map((p) => copy(p.info));
   }
 
-  /** The newest `maxChars` of output, and whether older output was left out. */
-  output(id: string, maxChars = Number.POSITIVE_INFINITY): { text: string; truncated: boolean } {
+  /**
+   * The newest `maxChars` of output, whether older output was left out, and `end`: how many
+   * characters the process has printed in all, so `end - text.length` is where `text` starts.
+   */
+  output(
+    id: string,
+    maxChars = Number.POSITIVE_INFINITY,
+  ): { text: string; truncated: boolean; end: number } {
     const entry = this.#processes.get(id);
     if (!entry) throw new Error(`No process ${id}`);
     const text = entry.chunks.join("");
     const cut = startOfChar(text, Math.max(0, text.length - maxChars));
-    return { text: text.slice(cut), truncated: cut > 0 || entry.dropped > 0 };
+    return {
+      text: text.slice(cut),
+      truncated: cut > 0 || entry.dropped > 0,
+      end: entry.dropped + entry.chars,
+    };
   }
 
   /** Resolves when the process has exited, or with it still running once `timeoutMs` passes. */
@@ -332,7 +378,7 @@ export class ProcessManager {
       clearTimeout(timer);
       if (onAbort) signal?.removeEventListener("abort", onAbort);
     }
-    return { ...entry.info };
+    return copy(entry.info);
   }
 
   /** Stops the process and everything it started: SIGTERM, then SIGKILL after a grace period. */
@@ -349,7 +395,7 @@ export class ProcessManager {
       clearTimeout(kill);
       clearTimeout(give);
     }
-    return { ...entry.info };
+    return copy(entry.info);
   }
 
   /** Stops every running process, for shutdown. */
@@ -374,6 +420,7 @@ export class ProcessManager {
 
   #append(entry: Running, data: string): void {
     if (!data) return;
+    this.#findPorts(entry, data);
     entry.chunks.push(data);
     entry.chars += data.length;
     const max = this.#options.maxBufferChars;
@@ -394,6 +441,25 @@ export class ProcessManager {
     this.#emit({ type: "process.output", id: entry.info.id, data });
   }
 
+  /** Looks in each finished line for a local address, so one cut across two chunks counts once. */
+  #findPorts(entry: Running, data: string): void {
+    const { info } = entry;
+    const text = entry.scanTail + data;
+    // A line ends at a newline, or at a carriage return, as a progress line redrawn in place.
+    const end = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
+    entry.scanTail = text.slice(end).slice(-SCAN_TAIL);
+    if (end === 0 || info.status !== "running" || info.ports.length >= MAX_PORTS) return;
+    let found = false;
+    for (const [, digits] of stripAnsi(text.slice(0, end)).matchAll(LOCAL_URL)) {
+      const port = Number(digits);
+      if (port < 1 || port > 65535 || info.ports.includes(port)) continue;
+      info.ports.push(port);
+      found = true;
+      if (info.ports.length >= MAX_PORTS) break;
+    }
+    if (found) this.#emit({ type: "process.ports", process: copy(info) });
+  }
+
   #prune(): void {
     const finished = [...this.#processes.values()].filter((p) => p.info.status === "exited");
     for (const old of finished.slice(
@@ -405,10 +471,12 @@ export class ProcessManager {
   }
 
   #emit(event: ProcessEvent): void {
-    try {
-      this.#options.onEvent?.(event);
-    } catch (error) {
-      console.error("[crosswise] process listener failed:", error);
+    for (const listener of [this.#options.onEvent, ...this.#listeners]) {
+      try {
+        listener?.(event);
+      } catch (error) {
+        console.error("[crosswise] process listener failed:", error);
+      }
     }
   }
 }

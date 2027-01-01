@@ -1,12 +1,15 @@
 import { type FormEvent, useContext, useEffect, useState } from "react";
-import { api, type Features, saveToken } from "./api";
+import { api, type Features, onTailnetAddress, previewOrigin, saveToken } from "./api";
 import { CommandRulesPanel } from "./components/CommandRulesPanel";
 import { Composer } from "./components/Composer";
 import { LiveAgents } from "./components/LiveAgents";
 import { LiveView } from "./components/LiveView";
 import { NotesPanel } from "./components/NotesPanel";
+import { PreviewView } from "./components/PreviewView";
+import { TailnetHint } from "./components/TailnetHint";
 import { TaskDetail } from "./components/TaskDetail";
 import { TaskList } from "./components/TaskList";
+import { TerminalView } from "./components/TerminalView";
 import { Button, taskTitle } from "./components/ui";
 import { ReconnectContext, useDispatch, useStore } from "./hooks";
 import type { TaskView } from "./types";
@@ -19,7 +22,7 @@ export function App() {
   const waiting = useStore((s) => s.approvals.length);
   const dispatch = useDispatch();
   const [selected, setSelected] = useState<string>();
-  const [view, setView] = useState<"task" | "live" | "notes">("task");
+  const [view, setView] = useState<"task" | "live" | "terminal" | "preview" | "notes">("task");
   const [notesOpened, setNotesOpened] = useState(false);
   const [features, setFeatures] = useState<Features>();
   const [briefing, setBriefing] = useState(false);
@@ -66,7 +69,7 @@ export function App() {
     setSelected(id);
     setView("task");
   };
-  const viewButton = (target: "live" | "notes", label: string) => (
+  const viewButton = (target: "live" | "terminal" | "preview" | "notes", label: string) => (
     <button
       type="button"
       aria-pressed={view === target}
@@ -82,6 +85,8 @@ export function App() {
   const views = (
     <>
       {viewButton("live", "Live view")}
+      {features?.projects && viewButton("terminal", "Terminal")}
+      {features?.preview && viewButton("preview", "Preview")}
       {viewButton("notes", "Notes")}
     </>
   );
@@ -164,8 +169,11 @@ export function App() {
             {briefError}
           </p>
         )}
+        {features?.tailnet && !forbidden && !authRequired && (
+          <TailnetHint url={features.tailnet.url} ip={features.tailnet.ip} />
+        )}
         <div
-          className={`min-h-0 flex-1 overflow-y-auto px-4 md:px-10 ${view === "live" && !forbidden && !authRequired ? "py-4" : "py-8"}`}
+          className={`min-h-0 flex-1 overflow-y-auto px-4 md:px-10 ${(view === "live" || view === "terminal" || view === "preview") && !forbidden && !authRequired ? "py-4" : "py-8"}`}
         >
           {forbidden ? (
             <p role="alert" className="mx-auto mt-24 max-w-md text-center text-sm">
@@ -176,6 +184,13 @@ export function App() {
             <TokenPrompt />
           ) : view === "live" ? (
             <LiveView onOpenTask={openTask} />
+          ) : view === "terminal" ? (
+            <TerminalView onOpenTask={openTask} />
+          ) : view === "preview" && features?.preview ? (
+            <PreviewView
+              origin={previewOrigin(features.preview)}
+              reserved={features.preview.reserved}
+            />
           ) : view === "notes" ? null : task ? (
             <TaskDetail key={task.id} task={task} />
           ) : (
@@ -227,8 +242,10 @@ function TokenPrompt() {
     <form onSubmit={submit} className="mx-auto mt-24 max-w-sm space-y-3">
       <h1 className="text-lg font-semibold">Enter your access token</h1>
       <p className="text-sm text-zinc-500 dark:text-zinc-400">
-        This Crosswise server needs the token set in CROSSWISE_TOKEN. It is saved in this browser
-        only.
+        This Crosswise server needs the token set in CROSSWISE_TOKEN.{" "}
+        {onTailnetAddress()
+          ? "On this fallback link it is kept until you close the tab. Use the link only with Tailscale on."
+          : "It is saved in this browser only."}
       </p>
       <label htmlFor="token" className="sr-only">
         Access token

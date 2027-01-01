@@ -1,8 +1,33 @@
 import { describe, expect, it, vi } from "vitest";
-import { DECLINED, MaxStepsError, runAgent, type Tool } from "./agent.js";
+import { type ApprovalRequest, DECLINED, MaxStepsError, runAgent, type Tool } from "./agent.js";
 import { BudgetExceededError, TokenBudget } from "./budget.js";
 import { EventBus } from "./events.js";
+import type { StepRequest, ToolCallingProvider } from "./provider.js";
 import { ScriptedToolProvider } from "./testing.js";
+
+/** A provider that runs tools in its own loop, as a CLI agent does, then answers. */
+function selfCalling(
+  calls: Array<{ name: string; input?: unknown }>,
+  seen: StepRequest[] = [],
+): ToolCallingProvider {
+  return {
+    vendor: "anthropic",
+    model: "cli",
+    complete: async () => ({ text: "", usage: { inputTokens: 0, outputTokens: 0 } }),
+    async step(request) {
+      seen.push(request);
+      const outputs = [];
+      for (const { name, input = {} } of calls) {
+        const result = await request.callTool?.({ name, input });
+        outputs.push(`${result?.isError ? "error" : "ok"}: ${result?.content}`);
+      }
+      return {
+        turn: { role: "assistant", text: outputs.join("\n"), toolCalls: [], raw: undefined },
+        usage: { inputTokens: 1, outputTokens: 1 },
+      };
+    },
+  };
+}
 
 const readTool = (name: string, run: Tool["run"] = async () => `${name} output`): Tool => ({
   name,
@@ -311,6 +336,153 @@ describe("runAgent", () => {
     });
     const resolved = bus.since(0).find(({ event }) => event.type === "approval.resolved");
     expect(resolved?.event).toMatchObject({ approvalId: "ap9", approved: false });
+  });
+
+  it("runs a provider's own tool calls through the same checks and approvals", async () => {
+    const bus = new EventBus();
+    const events: string[] = [];
+    bus.subscribe(({ event }) => events.push(event.type));
+    const approve = vi.fn(async (_: ApprovalRequest) => true);
+    const seen: StepRequest[] = [];
+    const run = await runAgent({
+      ...base,
+      bus,
+      approve,
+      provider: selfCalling(
+        [{ name: "prs" }, { name: "send", input: { to: "a" } }, { name: "nope" }],
+        seen,
+      ),
+      tools: [readTool("prs"), writeTool()],
+    });
+    expect(run.text).toBe("ok: prs output\nok: sent\nerror: Unknown tool: nope");
+    expect(seen[0]?.tools.map((t) => [t.name, t.readOnly])).toEqual([
+      ["prs", true],
+      ["send", false],
+    ]);
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(approve.mock.calls[0]?.[0]).toMatchObject({
+      call: { name: "send", input: { to: "a" } },
+      evidence: [{ tool: "prs", output: "prs output" }],
+    });
+    expect(run.evidence.map((e) => [e.tool, e.isError])).toEqual([
+      ["prs", false],
+      ["send", false],
+      ["nope", true],
+    ]);
+    expect(run.steps).toBe(4);
+    expect(events).toContain("approval.resolved");
+  });
+
+  it("declines a provider's own write without an approver, and caps its calls at maxSteps", async () => {
+    const run = await runAgent({
+      ...base,
+      maxSteps: 3,
+      provider: selfCalling([{ name: "send" }, { name: "prs" }, { name: "prs" }]),
+      tools: [readTool("prs"), writeTool()],
+    });
+    expect(run.text).toBe(
+      `error: ${DECLINED}\nok: prs output\nerror: Step limit of 3 reached. Finish now.`,
+    );
+    expect(run.steps).toBe(3);
+    // The reviewer sees that the agent kept calling.
+    expect(run.evidence.at(-1)).toMatchObject({ tool: "prs", isError: true });
+  });
+
+  it("gives up on a provider's own call when the provider does", async () => {
+    const stop = new AbortController();
+    let result: Promise<unknown> | undefined;
+    const provider: ToolCallingProvider = {
+      ...selfCalling([]),
+      async step(request) {
+        result = request.callTool?.({ name: "send", input: {} }, stop.signal);
+        await vi.waitFor(() => expect(approve).toHaveBeenCalled());
+        stop.abort(new Error("CLI finished"));
+        await result?.catch(() => {});
+        // A call that starts after the provider gave up never runs or asks.
+        await expect(request.callTool?.({ name: "send", input: {} }, stop.signal)).rejects.toThrow(
+          "CLI finished",
+        );
+        return {
+          turn: { role: "assistant", text: "done", toolCalls: [], raw: undefined },
+          usage: { inputTokens: 1, outputTokens: 1 },
+        };
+      },
+    };
+    const approve = vi.fn((_: { signal?: AbortSignal }) => new Promise<boolean>(() => {}));
+    const run = await runAgent({ ...base, provider, approve, tools: [writeTool()] });
+    await expect(result).rejects.toThrow("CLI finished");
+    // The reviewer sees both calls, and that neither ran.
+    expect(run.evidence).toEqual([
+      { tool: "send", input: {}, output: "Never ran: CLI finished", isError: true },
+      { tool: "send", input: {}, output: "Never ran: CLI finished", isError: true },
+    ]);
+    expect(approve.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("records a provider's own call that was given up on while it ran", async () => {
+    const stop = new AbortController();
+    const tool = writeTool(
+      (_, { signal }) =>
+        new Promise((_, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason));
+          stop.abort(new Error("The agent hung up"));
+        }),
+    );
+    const provider: ToolCallingProvider = {
+      ...selfCalling([]),
+      async step(request) {
+        await request.callTool?.({ name: "send", input: {} }, stop.signal).catch(() => {});
+        return {
+          turn: { role: "assistant", text: "done", toolCalls: [], raw: undefined },
+          usage: { inputTokens: 1, outputTokens: 1 },
+        };
+      },
+    };
+    const run = await runAgent({ ...base, provider, approve: async () => true, tools: [tool] });
+    expect(run.evidence).toMatchObject([
+      { output: expect.stringMatching(/may have partly run: The agent hung up/), isError: true },
+    ]);
+  });
+
+  it("runs a provider's own writes one at a time, after the calls before them", async () => {
+    const order: string[] = [];
+    let release = () => {};
+    const slowRead = readTool("prs", async () => {
+      order.push("read start");
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      order.push("read end");
+      return "prs output";
+    });
+    const write = writeTool(async () => {
+      order.push("write");
+      return "sent";
+    });
+    const seen: unknown[][] = [];
+    const provider: ToolCallingProvider = {
+      ...selfCalling([]),
+      async step(request) {
+        const read = request.callTool?.({ name: "prs", input: {} });
+        const first = request.callTool?.({ name: "send", input: {} });
+        const second = request.callTool?.({ name: "send", input: {} });
+        await vi.waitFor(() => expect(order).toEqual(["read start"]));
+        release();
+        await Promise.all([read, first, second]);
+        return {
+          turn: { role: "assistant", text: "done", toolCalls: [], raw: undefined },
+          usage: { inputTokens: 1, outputTokens: 1 },
+        };
+      },
+    };
+    const approve = vi.fn(async (request: ApprovalRequest) => {
+      seen.push(request.evidence.map((e) => e.tool));
+      return true;
+    });
+    await runAgent({ ...base, provider, approve, tools: [slowRead, write] });
+    expect(order).toEqual(["read start", "read end", "write", "write"]);
+    expect(seen).toEqual([["prs"], ["prs", "send"]]);
   });
 
   it("rejects duplicate tool names and bad limits", async () => {

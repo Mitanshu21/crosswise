@@ -1,16 +1,11 @@
 import type { Tool, ToolContext } from "@crosswise/core";
 import { z } from "zod";
-import type { ProcessInfo, ProcessManager } from "./processes.js";
+import { type ProcessInfo, type ProcessManager, stripAnsi } from "./processes.js";
 
 /** Most output handed back to the model per call, so a noisy build can't fill its context. */
 const MAX_OUTPUT = 12_000;
 /** How long start_process watches a new process before answering, to catch a port or a crash. */
 const START_WATCH_MS = 2000;
-
-// Colour and cursor codes mean nothing to a model.
-// biome-ignore lint/suspicious/noControlCharactersInRegex: matching terminal escape codes
-const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
-export const stripAnsi = (text: string) => text.replace(ANSI, "");
 
 const command = z.string().trim().min(1).max(4000).describe("The shell command, run with /bin/sh");
 const cwd = z
@@ -55,7 +50,14 @@ export function shellTools(manager: ProcessManager): Tool[] {
   const folders = ` Project folders: ${manager.projects.join(", ")}.`;
 
   function define<S extends z.ZodObject>(
-    spec: { name: string; description: string; readOnly: boolean; schema: S },
+    spec: {
+      name: string;
+      description: string;
+      readOnly: boolean;
+      schema: S;
+      /** Throws when a well-formed input still can't run. */
+      check?: (input: z.infer<S>) => Promise<unknown>;
+    },
     run: (input: z.infer<S>, context: ToolContext) => Promise<string>,
   ): Tool {
     const schema = spec.schema.strict();
@@ -70,9 +72,9 @@ export function shellTools(manager: ProcessManager): Tool[] {
       description: spec.description,
       inputSchema,
       readOnly: spec.readOnly,
-      check(input) {
+      async check(input) {
         try {
-          parse(input);
+          await spec.check?.(parse(input));
           return undefined;
         } catch (error) {
           return error instanceof Error ? error.message : String(error);
@@ -81,6 +83,9 @@ export function shellTools(manager: ProcessManager): Tool[] {
       run: (input, context) => run(parse(input), context),
     };
   }
+
+  // Checked before asking, so no one approves a command its folder rules out, and again on running.
+  const inProject = ({ cwd }: { cwd?: string | undefined }) => manager.resolveCwd(cwd);
 
   return [
     define(
@@ -99,6 +104,7 @@ export function shellTools(manager: ProcessManager): Tool[] {
             .default(120)
             .describe("Stops the command after this long"),
         }),
+        check: inProject,
       },
       async ({ command, cwd, timeout_seconds }, { signal, taskId }) => {
         const folder = await manager.resolveCwd(cwd);
@@ -120,13 +126,17 @@ export function shellTools(manager: ProcessManager): Tool[] {
         description: `Starts a command that keeps running, such as a dev server, and returns its id and first output. The person approves each command.${folders}`,
         readOnly: false,
         schema: z.object({ command, cwd }),
+        check: inProject,
       },
       async ({ command, cwd }, { signal, taskId }) => {
         const folder = await manager.resolveCwd(cwd);
         const started = manager.start(command, folder, taskId);
         const info = await manager.wait(started.id, START_WATCH_MS, signal);
         const state = info.status === "running" ? "is running" : ended(info);
-        return `Process ${started.id} ${state}, in ${folder}.\n${tail(manager, started.id)}`;
+        const ports = info.ports.length
+          ? ` It serves on port ${info.ports.join(", ")}, which the person can see in Preview.`
+          : "";
+        return `Process ${started.id} ${state}, in ${folder}.${ports}\n${tail(manager, started.id)}`;
       },
     ),
     define(

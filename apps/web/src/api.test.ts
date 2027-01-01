@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connect } from "./api";
+import { connect, onTailnetAddress, previewOrigin, saveToken } from "./api";
 import { createStore } from "./store";
 
 class FakeEventSource {
@@ -36,6 +36,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("the token", () => {
+  it("is kept for the tab only on a Tailscale address", () => {
+    sessionStorage.clear();
+    saveToken(" a ", "mac.tail1234.ts.net");
+    expect([localStorage.length, sessionStorage.length]).toEqual([1, 0]);
+    localStorage.clear();
+    saveToken("a", "100.101.102.103");
+    expect([localStorage.length, sessionStorage.length]).toEqual([0, 1]);
+    sessionStorage.clear();
+  });
+
+  it("knows Tailscale's address range from others", () => {
+    for (const ip of ["100.64.0.1", "100.99.1.1", "100.127.255.254"])
+      expect(onTailnetAddress(ip)).toBe(true);
+    for (const ip of ["100.63.0.1", "100.128.0.1", "127.0.0.1", "100.80.1.1.evil.example"])
+      expect(onTailnetAddress(ip)).toBe(false);
+  });
+});
+
 describe("connect", () => {
   it("feeds stream events into the store", () => {
     const store = createStore();
@@ -46,6 +65,20 @@ describe("connect", () => {
     es?.emit("approvals", { kind: "approvals", approvals: [] });
     expect(store.getState().connected).toBe(true);
     expect(es?.url).toBe("/api/events");
+    stop();
+  });
+
+  it("keeps the process list from the snapshot and its updates", () => {
+    const store = createStore();
+    const stop = connect(store);
+    const es = FakeEventSource.instances[0];
+    const p = { id: "p1", command: "pnpm test", cwd: "/a", status: "running" };
+    es?.emit("snapshot", { tasks: [], approvals: [], processes: [p] });
+    expect(store.getState().processes).toEqual([p]);
+    es?.emit("processes", { kind: "processes", processes: [] });
+    expect(store.getState().processes).toEqual([]);
+    es?.emit("snapshot", { tasks: [], approvals: [] });
+    expect(store.getState().processes).toEqual([]);
     stop();
   });
 
@@ -119,5 +152,22 @@ describe("connect", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(FakeEventSource.instances).toHaveLength(1);
     expect(first.closed).toBe(true);
+  });
+
+  it("finds the preview through Tailscale on a tailnet name, and on its own port elsewhere", () => {
+    const preview = {
+      port: 8788,
+      reserved: [],
+      tailnet: { hosts: ["mac.tail1.ts.net"], port: 8443 },
+    };
+    expect(previewOrigin(preview, { protocol: "https:", hostname: "mac.tail1.ts.net" })).toBe(
+      "https://mac.tail1.ts.net:8443",
+    );
+    expect(previewOrigin(preview, { protocol: "http:", hostname: "127.0.0.1" })).toBe(
+      "http://127.0.0.1:8788",
+    );
+    expect(
+      previewOrigin({ port: 8788, reserved: [] }, { protocol: "http:", hostname: "[::1]" }),
+    ).toBe("http://[::1]:8788");
   });
 });

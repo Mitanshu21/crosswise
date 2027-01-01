@@ -1,5 +1,6 @@
 {
   "name": "@crosswise/web",
+  "license": "MIT",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -10,6 +11,8 @@
   },
   "dependencies": {
     "@react-three/fiber": "9.8.2",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "three": "0.188.0"

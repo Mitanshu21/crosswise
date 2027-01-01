@@ -1,8 +1,10 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventBus } from "@crosswise/core";
 import { ScriptedToolProvider } from "@crosswise/core/testing";
+import { ClaudeCodeProvider } from "@crosswise/providers";
+import { MCP_CALL } from "@crosswise/providers/testing";
 import {
   CommandRules,
   commandPolicy,
@@ -95,5 +97,42 @@ describe("commands through a task", () => {
     await tasks.answer(tasks.approvals()[0]?.id ?? "", false);
     await tasks.idle();
     expect(processes.list()).toEqual([]);
+  });
+
+  it("runs a command that Claude Code asks for through the bridge, after approval", async () => {
+    const { dir, processes, rules } = await setup();
+    const command = join(dir, "claude");
+    await writeFile(
+      command,
+      `#!${process.execPath}
+const args = process.argv.slice(2);
+const reply = (fields) => console.log(JSON.stringify({ is_error: false, stop_reason: "end_turn",
+  usage: { input_tokens: 1, output_tokens: 1 }, ...fields }));
+${MCP_CALL}
+(async () => {
+  const config = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.crosswise;
+  const out = await mcpCall(config.url, process.env.CROSSWISE_MCP_TOKEN, "run_command", { command: "pwd" });
+  reply({ result: out });
+})();`,
+    );
+    await chmod(command, 0o755);
+    const tasks = new TaskService({
+      bus: new EventBus(),
+      providers: {
+        anthropic: new ClaudeCodeProvider({ command }),
+        openai: new ScriptedToolProvider("openai", [], [pass, pass]),
+      },
+      tools: shellTools(processes),
+      policy: commandPolicy(processes, rules),
+    });
+    const task = tasks.create("Where am I?", "anthropic");
+    await until(() => tasks.approvals().length === 1);
+    expect(tasks.approvals()[0]).toMatchObject({ tool: "run_command", input: { command: "pwd" } });
+    await tasks.answer(tasks.approvals()[0]?.id ?? "", true);
+    await tasks.idle();
+    expect(tasks.get(task.id)).toMatchObject({
+      status: "done",
+      result: `ok: The command exited with code 0, in ${dir}.\n${dir}`,
+    });
   });
 });

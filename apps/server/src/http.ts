@@ -1,8 +1,15 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { EventBus, Vendor } from "@crosswise/core";
-import type { CommandRules } from "@crosswise/shell";
+import {
+  type CommandRules,
+  keepTail,
+  type ProcessInfo,
+  type ProcessManager,
+} from "@crosswise/shell";
 import { MAX_NOTES, type Notes, NotesConflictError } from "./notes.js";
+import { LOOPBACK, type TailnetAccess, tailnetAllowed, trustedSource } from "./origin.js";
+import type { Preview } from "./preview.js";
 import type { StaticSite } from "./static.js";
 import type { TaskChange, TaskService, TaskView } from "./tasks.js";
 
@@ -29,6 +36,16 @@ export interface HttpOptions {
   briefRunning?: () => TaskView | undefined;
   /** The commands the person allowed for good, listed and removed at /api/command-rules. */
   rules?: CommandRules;
+  /** Commands agents started, listed, streamed and stopped at /api/processes. */
+  processes?: ProcessManager;
+  /** Who may in through `tailscale serve`. */
+  tailnet?: TailnetAccess;
+  /** The dev server preview, picked at /api/preview. */
+  preview?: Preview;
+  /** How often new output is sent to a terminal; chunks in between are joined. */
+  outputBatchMs?: number;
+  /** Most output held for a terminal that can't keep up; older output past this is skipped. */
+  maxPendingOutput?: number;
   /** What this server can do, shown by /api/health so the app can offer it. */
   features?: Features;
 }
@@ -36,11 +53,18 @@ export interface HttpOptions {
 export interface Features {
   github: boolean;
   brief: { at: string; timeZone: string } | null;
+  /** The normal link through Tailscale, and the address the fallback link uses, when it's on. */
+  tailnet?: { url: string; ip?: string };
   /** The folders commands run in, when commands are on. */
   projects?: readonly string[];
+  /** Where the dev server preview listens, and Crosswise's own ports it never shows. */
+  preview?: {
+    port: number;
+    reserved: number[];
+    /** The preview's address through `tailscale serve`, by tailnet host name. */
+    tailnet?: { hosts: string[]; port: number };
+  };
 }
-
-const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"];
 
 const MAX_BODY_BYTES = 64 * 1024;
 const VENDORS: ReadonlySet<string> = new Set(["anthropic", "openai"]);
@@ -54,14 +78,18 @@ class HttpError extends Error {
   }
 }
 
+/** What every open event stream hears: tasks, approvals, and the list of processes. */
+export type StreamChange = TaskChange | { kind: "processes"; processes: ProcessInfo[] };
+
 export interface CrosswiseHttp {
   server: Server;
-  /** Send a task or approvals change to every open stream. */
-  broadcast(change: TaskChange): void;
+  /** Send a change to every open stream. */
+  broadcast(change: StreamChange): void;
 }
 
 export function createHttpServer(options: HttpOptions): CrosswiseHttp {
-  const { bus, tasks, token, maxBufferedBytes = 1 << 20, heartbeatMs = 15_000 } = options;
+  const { bus, tasks, token, processes, maxBufferedBytes = 1 << 20 } = options;
+  const { heartbeatMs = 15_000, outputBatchMs = 50, maxPendingOutput = 256_000 } = options;
   const hostnames = new Set(options.allowedHostnames ?? LOOPBACK);
   const streams = new Set<ServerResponse>();
 
@@ -73,20 +101,33 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
     res.write(chunk);
   };
 
-  const broadcast = (change: TaskChange) => {
+  const broadcast = (change: StreamChange) => {
     const chunk = `event: ${change.kind}\ndata: ${JSON.stringify(change)}\n\n`;
     for (const res of streams) write(res, chunk);
   };
 
+  // Every open stream hears when a process starts or ends; output goes only to its own stream.
+  processes?.subscribe((event) => {
+    if (event.type !== "process.output") {
+      broadcast({ kind: "processes", processes: listProcesses(processes) });
+    }
+  });
+
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
+      // Before anything, the page included, since Funnel or a tagged device may have sent it.
+      if (!tailnetAllowed(req, options.tailnet)) {
+        throw new HttpError(403, "This Tailscale account may not use Crosswise");
+      }
       if (url.pathname !== "/api" && !url.pathname.startsWith("/api/")) {
         if (options.site?.serve(req, res, url.pathname)) return;
         throw new HttpError(404, "Not found");
       }
       if (!trustedSource(req, hostnames)) throw new HttpError(403, "Forbidden host or origin");
-      const isStream = req.method === "GET" && url.pathname === "/api/events";
+      const isStream =
+        req.method === "GET" &&
+        (url.pathname === "/api/events" || /^\/api\/processes\/[^/]+\/output$/.test(url.pathname));
       if (token && !authorized(req, isStream ? url : undefined, token)) {
         throw new HttpError(401, "Unauthorized");
       }
@@ -165,11 +206,41 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
       }
     }
 
+    if (resource === "preview" && options.preview && !id) {
+      const { preview } = options;
+      if (method === "GET") return json(res, 200, { port: preview.target() ?? null });
+      if (method === "POST") {
+        const { port } = await readJson(req);
+        if (!Number.isInteger(port)) throw new HttpError(400, "port must be a whole number");
+        try {
+          preview.select(port as number);
+        } catch (error) {
+          throw new HttpError(400, error instanceof Error ? error.message : String(error));
+        }
+        // A fresh pass each time, for the frame and for opening it in its own tab.
+        const ticket = preview.ticket();
+        return json(res, 200, { port, ...(ticket ? { ticket } : {}) });
+      }
+    }
+
     if (resource === "command-rules" && options.rules) {
       if (method === "GET" && !id) return json(res, 200, options.rules.list());
       if (method === "DELETE" && id && !action) {
         if (!(await options.rules.remove(id))) throw new HttpError(404, "No such rule");
         return json(res, 200, { ok: true });
+      }
+    }
+
+    if (resource === "processes" && processes) {
+      if (method === "GET" && !id) return json(res, 200, listProcesses(processes));
+      const known = id ? processes.get(id) : undefined;
+      if (id && !known) throw new HttpError(404, "No such process");
+      if (method === "GET" && known && action === "output" && parts.length === 3) {
+        return streamOutput(req, res, url, processes, known);
+      }
+      // The person stopping a process from the app needs no approval: it's their own act.
+      if (method === "POST" && id && action === "stop" && parts.length === 3) {
+        return json(res, 200, await processes.stop(id));
       }
     }
 
@@ -208,7 +279,11 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
     res.flushHeaders();
     streams.add(res);
     // Current state first: task and approval changes are not replayed, only agent events are.
-    const state = { tasks: tasks.list(), approvals: tasks.approvals() };
+    const state = {
+      tasks: tasks.list(),
+      approvals: tasks.approvals(),
+      ...(processes ? { processes: listProcesses(processes) } : {}),
+    };
     write(res, `event: snapshot\ndata: ${JSON.stringify(state)}\n\n`);
     const send = ({ id, event }: { id: number; event: unknown }) =>
       write(res, `id: ${id}\nevent: agent\ndata: ${JSON.stringify(event)}\n\n`);
@@ -228,32 +303,142 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
     });
   }
 
+  /**
+   * One process's output as a stream: what's kept so far, then new output in batches, then its
+   * exit. Each output message carries an id, so a client that reconnects, with `Last-Event-ID`
+   * or `?from=`, gets only what it missed when that is still kept. While the client is behind,
+   * such as a phone on a slow link, new output waits; past `maxPendingOutput` the oldest of it
+   * is skipped and the next message says so.
+   */
+  function streamOutput(
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    manager: ProcessManager,
+    info: ProcessInfo,
+  ): void {
+    const { id } = info;
+    res.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    });
+    res.flushHeaders();
+    // Where the client's copy ends, counted from this process's first character.
+    let offset = 0;
+    // Never dropped for being slow: what it can't take yet waits in `pending`, which is capped.
+    const send = (event: string, data: unknown, eventId?: string) => {
+      if (res.writableEnded) return;
+      res.write(
+        `${eventId ? `id: ${eventId}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
+      );
+    };
+    const sendOutput = (data: Record<string, unknown> & { data: string }, end: number) => {
+      offset = end;
+      send("output", data, `${info.startedAt}-${end}`);
+    };
+    let pending = "";
+    // Characters printed since `offset`, which is more than `pending` holds once some were skipped.
+    let pendingChars = 0;
+    let skipped = false;
+    let timer: NodeJS.Timeout | undefined;
+    let waiting = false;
+    const take = () => {
+      const data = skipped ? { data: pending, skipped } : { data: pending };
+      const end = offset + pendingChars;
+      pending = "";
+      pendingChars = 0;
+      skipped = false;
+      return [data, end] as const;
+    };
+    const flush = () => {
+      timer = undefined;
+      if (!pending || waiting || res.writableEnded) return;
+      if (res.writableLength > maxBufferedBytes) {
+        waiting = true;
+        res.once("drain", () => {
+          waiting = false;
+          flush();
+        });
+        return;
+      }
+      sendOutput(...take());
+    };
+    // Taken in the same tick as subscribing, so no output falls between the two.
+    const { text, truncated, end } = manager.output(id);
+    const unsubscribe = manager.subscribe((event) => {
+      if (event.type === "process.output" && event.id === id) {
+        pending += event.data;
+        pendingChars += event.data.length;
+        if (pending.length > maxPendingOutput) {
+          pending = keepTail(pending, maxPendingOutput);
+          skipped = true;
+        }
+        timer ??= setTimeout(flush, outputBatchMs);
+      } else if (event.type === "process.exited" && event.process.id === id) {
+        clearTimeout(timer);
+        // The end flushes whatever is buffered, so the rest goes out however slow the client.
+        if (pending) sendOutput(...take());
+        send("exit", event.process);
+        res.end();
+      }
+    });
+    // The browser sends Last-Event-ID only when it reconnects by itself, which makes it newer
+    // than the `from` that was in the URL when this EventSource was opened.
+    const resume = /^(\d+)-(\d+)$/.exec(
+      req.headers["last-event-id"]?.toString() || url.searchParams.get("from") || "",
+    );
+    const from = resume && Number(resume[1]) === info.startedAt ? Number(resume[2]) : undefined;
+    const start = end - text.length;
+    if (from !== undefined && from < start) {
+      // What it missed is partly gone, so it gets what's kept after a gap, on top of what it shows.
+      sendOutput({ data: keepTail(text, maxPendingOutput), skipped: true }, end);
+    } else if (from !== undefined && from <= end) {
+      // Only what the client missed, which may itself be long after a long time away.
+      const missed = text.slice(from - start);
+      const kept = keepTail(missed, maxPendingOutput);
+      offset = from;
+      if (missed)
+        sendOutput(
+          kept.length < missed.length ? { data: kept, skipped: true } : { data: kept },
+          end,
+        );
+    } else {
+      const kept = keepTail(text, maxPendingOutput);
+      sendOutput(
+        { data: kept, truncated: truncated || kept.length < text.length, initial: true },
+        end,
+      );
+    }
+    const now = manager.get(id);
+    if (now?.status === "exited") {
+      send("exit", now);
+      res.end();
+    }
+    const heartbeat = setInterval(() => res.writableEnded || res.write(": ping\n\n"), heartbeatMs);
+    heartbeat.unref();
+    const close = () => {
+      clearInterval(heartbeat);
+      clearTimeout(timer);
+      unsubscribe();
+    };
+    res.on("close", close);
+    req.on("close", close);
+  }
+
   return { server, broadcast };
 }
 
-/**
- * The Host must be one of ours, and a browser's Origin must be this very address, port
- * included. A page on another site, or on another port of this machine, can't call the API,
- * even with a request that needs no preflight.
- */
-function trustedSource(req: IncomingMessage, hostnames: ReadonlySet<string>): boolean {
-  const host = (req.headers.host ?? "").toLowerCase();
-  let hostname = "";
-  try {
-    hostname = new URL(`http://${host}`).hostname;
-  } catch {
-    return false;
-  }
-  if (!hostnames.has(hostname)) return false;
-  const origin = req.headers.origin;
-  if (origin === undefined) return true;
-  try {
-    // Read the Host with the Origin's scheme, so default ports compare equal (x:443 and https://x).
-    const from = new URL(origin);
-    return from.host.toLowerCase() === new URL(`${from.protocol}//${host}`).host;
-  } catch {
-    return false;
-  }
+/** Running ones first, then the newest. */
+function listProcesses(manager: ProcessManager): ProcessInfo[] {
+  return manager
+    .list()
+    .sort(
+      (a, b) =>
+        Number(b.status === "running") - Number(a.status === "running") ||
+        b.startedAt - a.startedAt,
+    );
 }
 
 /** A bearer header, or `?token=` only on the event stream, since EventSource cannot set headers. */

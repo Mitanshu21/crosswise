@@ -16,7 +16,7 @@ export interface Tool extends ToolDefinition {
    * Returns why the input is wrong, or undefined when it's fine. Runs before any approval, so
    * the person is never asked to approve a call that can't run.
    */
-  check?(input: unknown): string | undefined;
+  check?(input: unknown): string | undefined | Promise<string | undefined>;
   run(input: unknown, context: ToolContext): Promise<string>;
 }
 
@@ -118,15 +118,68 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRun> {
   const messages: TurnMessage[] = [{ role: "user", content: ask }];
   const evidence: AgentEvidence[] = [];
   const usage: Usage = { inputTokens: 0, outputTokens: 0 };
-  const definitions = tools.map(({ name, description, inputSchema }) => ({
+  const definitions = tools.map(({ name, description, inputSchema, readOnly }) => ({
     name,
     description,
     inputSchema,
+    readOnly,
   }));
+  // Calls a provider makes in its own loop: each counts as a step toward `maxSteps`. As with
+  // returned calls, a write waits for every call before it and runs alone; reads wait for writes.
+  let step = 0;
+  const inFlight = new Set<Promise<unknown>>();
+  let writeDone: Promise<unknown> = Promise.resolve();
+  const callTool = async (
+    { name, input }: { name: string; input: unknown },
+    callSignal?: AbortSignal,
+  ): Promise<ToolResult> => {
+    const call = { id: newId(), name, input };
+    if (++step > maxSteps) {
+      const refused = {
+        callId: call.id,
+        content: `Step limit of ${maxSteps} reached. Finish now.`,
+        isError: true,
+      };
+      evidence.push(toEvidence(call, refused));
+      return refused;
+    }
+    const tool = byName.get(name);
+    const write = tool !== undefined && !tool.readOnly;
+    // Registered at once, so a call that comes next sees this one as under way.
+    const waitFor = write ? [writeDone, ...inFlight] : [writeDone];
+    let started = false;
+    const onStart = () => {
+      started = true;
+    };
+    const running = Promise.allSettled(waitFor)
+      .then(() => runCall(call, tool, [...evidence], callSignal, onStart))
+      .then(
+        (result) => {
+          evidence.push(toEvidence(call, result));
+          return result;
+        },
+        (error) => {
+          // Given up on, so the agent has no result; the reviewer still sees what became of it.
+          const why = error instanceof Error ? error.message : String(error);
+          const content = started
+            ? `Stopped before it finished, so it may have partly run: ${why}`
+            : `Never ran: ${why}`;
+          evidence.push(toEvidence(call, { callId: call.id, content, isError: true }));
+          throw error;
+        },
+      );
+    inFlight.add(running);
+    if (write) writeDone = running;
+    try {
+      return await running;
+    } finally {
+      inFlight.delete(running);
+    }
+  };
 
   emit({ type: "agent.started", role: "doer" });
   try {
-    for (let step = 1; step <= maxSteps; step++) {
+    while (++step <= maxSteps) {
       signal?.throwIfAborted();
       budget?.assertAvailable();
       emit({ type: "agent.state", state: "thinking", label: "Thinking" });
@@ -136,6 +189,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRun> {
         tools: definitions,
         maxTokens: budget ? Math.min(maxTokens, budget.remaining) : maxTokens,
         ...(signal ? { signal } : {}),
+        callTool,
       });
       budget?.charge(stepUsage);
       usage.inputTokens += stepUsage.inputTokens;
@@ -145,7 +199,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRun> {
 
       if (turn.toolCalls.length === 0) {
         emit({ type: "agent.state", state: "done", label: "Finished" });
-        return { text: turn.text, steps: step, usage, evidence, messages };
+        return { text: turn.text, steps: Math.min(step, maxSteps), usage, evidence, messages };
       }
 
       const results = await runCalls(turn.toolCalls);
@@ -187,7 +241,16 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRun> {
     call: ToolCall,
     tool: Tool | undefined,
     seen: readonly AgentEvidence[],
+    callSignal?: AbortSignal,
+    /** Called once the tool itself is about to run. */
+    onStart?: () => void,
   ): Promise<ToolResult> {
+    // A bridged call also ends when its provider gives up on it, also before it starts.
+    const signal =
+      callSignal && options.signal
+        ? AbortSignal.any([options.signal, callSignal])
+        : (callSignal ?? options.signal);
+    signal?.throwIfAborted();
     const finish = (content: string, isError: boolean): ToolResult => ({
       callId: call.id,
       content,
@@ -196,10 +259,11 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRun> {
     if (!tool) return finish(`Unknown tool: ${call.name}`, true);
     let problem: string | undefined;
     try {
-      problem = tool.check?.(call.input);
+      problem = await tool.check?.(call.input);
     } catch (error) {
       problem = error instanceof Error ? error.message : String(error);
     }
+    signal?.throwIfAborted();
     if (problem !== undefined) return finish(`Invalid input for ${tool.name}: ${problem}`, true);
 
     if (!tool.readOnly) {
@@ -222,6 +286,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRun> {
       if (!approved) return finish(DECLINED, true);
     }
 
+    onStart?.();
     emit({ type: "tool.called", tool: tool.name, readOnly: tool.readOnly });
     emit({ type: "agent.state", state: "tool", label: tool.name });
     try {

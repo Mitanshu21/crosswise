@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commandPolicy } from "./policy.js";
-import { type ProcessEvent, ProcessManager, scrubEnv } from "./processes.js";
+import { type ProcessEvent, ProcessManager, scrubEnv, stripAnsi } from "./processes.js";
 import { CommandRules, fileRuleStore, riskOf } from "./rules.js";
-import { shellTools, stripAnsi } from "./tools.js";
+import { shellTools } from "./tools.js";
 
 const hasSetsid = spawnSync("sh", ["-c", "command -v setsid"]).status === 0;
 
@@ -113,10 +113,59 @@ describe("ProcessManager", () => {
     const m = await manager({ maxBufferChars: 1000 });
     const p = m.start("seq 1 2000", await m.resolveCwd());
     await m.wait(p.id, 5000);
-    const { text, truncated } = m.output(p.id);
+    const { text, truncated, end } = m.output(p.id);
     expect(truncated).toBe(true);
     expect(text.length).toBeLessThanOrEqual(1000);
+    // Everything `seq 1 2000` printed, kept or not.
+    expect(end).toBe(8893);
     expect(text.endsWith("1999\n2000\n")).toBe(true);
+  });
+
+  it("tells listeners about an exit only after forgetting the oldest finished process", async () => {
+    const m = await manager({ keepFinished: 1 });
+    const old = m.start("true", project);
+    await m.wait(old.id, 5000);
+    const seen: string[][] = [];
+    const unsubscribe = m.subscribe((event) => {
+      if (event.type === "process.exited") seen.push(m.list().map((p) => p.id));
+    });
+    const next = m.start("true", project);
+    await m.wait(next.id, 5000);
+    expect(seen).toEqual([[next.id]]);
+    unsubscribe();
+    const last = m.start("true", project);
+    await m.wait(last.id, 5000);
+    expect(seen).toHaveLength(1);
+    expect(m.output(last.id).end).toBe(0);
+  });
+
+  it("finds the local addresses a dev server prints, colours and chunk breaks included", async () => {
+    const m = await manager();
+    const events: ProcessEvent[] = [];
+    m.subscribe((event) => {
+      if (event.type === "process.ports") events.push(event);
+    });
+    const p = m.start(
+      [
+        "printf '  Local:   http://localhost:\\033[1m5173\\033[22m/\\n'",
+        "printf 'docs at https://vite.dev and http://example.com:80\\n'",
+        "printf 'http://127.0.0.1:30'; sleep 0.1; printf '01/ and http://0.0.0.0:8080x\\n'",
+        "sleep 0.1; printf 'progress http://localhost:4000/\\r'",
+        "sleep 30",
+      ].join("; "),
+      project,
+    );
+    await vi.waitFor(() => expect(m.get(p.id)?.ports).toEqual([5173, 3001, 4000]));
+    expect(events.map((e) => (e.type === "process.ports" ? e.process.ports : []))).toEqual([
+      [5173],
+      [5173, 3001],
+      [5173, 3001, 4000],
+    ]);
+    // A copy: changing it doesn't change the process.
+    m.get(p.id)?.ports.push(1);
+    expect(m.get(p.id)?.ports).toEqual([5173, 3001, 4000]);
+    await m.stop(p.id);
+    expect(m.get(p.id)?.ports).toEqual([]);
   });
 
   it("limits how many processes run at once", async () => {
@@ -251,7 +300,16 @@ describe("shell tools", () => {
       { command: "echo 'listening on 5173'; sleep 30" },
       {},
     );
-    expect(started).toMatch(/^Process p1 is running, in .*\nlistening on 5173$/);
+    expect(started).toMatch(/^Process p1 is running, in [^.]*\.\nlistening on 5173$/);
+    const server = await tool(m, "start_process").run(
+      { command: "echo 'Local: http://localhost:5173/'; sleep 30" },
+      {},
+    );
+    expect(server).toContain(
+      "is running, in " +
+        project +
+        ". It serves on port 5173, which the person can see in Preview.",
+    );
     expect(await tool(m, "list_processes").run({}, {})).toMatch(/^p1 running: echo/);
     expect(await tool(m, "process_output").run({ id: "p1" }, {})).toMatch(/listening on 5173$/);
     expect(await tool(m, "stop_process").run({ id: "p1" }, {})).toBe(
@@ -267,10 +325,14 @@ describe("shell tools", () => {
       "start_process",
     ]);
     const run = tool(m, "run_command");
-    expect(run.check?.({ command: "ls" })).toBeUndefined();
-    expect(run.check?.({ command: "  " })).toBeDefined();
-    expect(run.check?.({ command: "ls", sudo: true })).toBeDefined();
-    expect(run.check?.({ command: "ls", timeout_seconds: 5000 })).toBeDefined();
+    expect(await run.check?.({ command: "ls" })).toBeUndefined();
+    expect(await run.check?.({ command: "  " })).toBeDefined();
+    expect(await run.check?.({ command: "ls", sudo: true })).toBeDefined();
+    expect(await run.check?.({ command: "ls", timeout_seconds: 5000 })).toBeDefined();
+    for (const name of ["run_command", "start_process"]) {
+      expect(await tool(m, name).check?.({ command: "ls", cwd: "/etc" })).toMatch(/outside/);
+      expect(await tool(m, name).check?.({ command: "ls", cwd: "nope" })).toMatch(/No such/);
+    }
     await expect(run.run({ command: "ls", cwd: ".." }, {})).rejects.toThrow(/outside/);
   });
 

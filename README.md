@@ -1,85 +1,217 @@
 # Crosswise
 
-A self-hosted proactive assistant where Claude and GPT check each other's work, with a live 3D view of the agents that are running.
+A self-hosted assistant where Claude and GPT check each other's work. Agents can run commands in
+your projects after your approval, you watch them in a live terminal and preview, and you can
+reach it all from your phone over Tailscale.
 
 > Early work in progress. Crosswise is a working name.
 
-## How it works
+## What it does
 
-- **One model does the task, the other vendor's model reviews it** in a fresh context: it sees only the ask, the result and the evidence the result relied on.
-- **One revise round.** If the reviewer still disagrees after the doer revises, you see both views and decide.
-- **Every write waits for you.** Sends, posts, payments and deletes pause for your approval.
-- **Live view.** Every agent state change goes out as an event; the task board and the 3D view draw from the same stream.
+- **Two models check each other.** One model does the task, and the other vendor's model reviews
+  it in a fresh context. It sees only the ask, the result and the evidence the result relied on.
+  If the reviewer still disagrees after one revision, you see both views and decide.
+- **Every write waits for you.** Commands, comments and anything else that changes something
+  pause for your approval, with the other model's review of the proposed action beside it.
+- **Commands in your projects.** Agents can run tests, builds and dev servers in folders you list.
+- **Live terminal and preview.** Watch each command's output as it runs, and open a dev server an
+  agent started right inside the app, at desktop or phone width.
+- **Phone access over Tailscale.** Reach Crosswise from your phone on your own tailnet only,
+  never the public internet.
+- **Live view.** A task board and a 3D view of the agents that are running and what each is doing.
+- **Notes and a morning brief.** Tell it how you like things done, and get a daily brief from GitHub.
 
-## Develop
+## How I use it
 
-Requires Node 22+ and pnpm 10.
+I run Crosswise on my Mac with my Claude Code and Codex sign-ins, so it needs no API keys, and
+open it from my phone over Tailscale. From the phone I start tasks, approve the commands the agents
+want to run, and check the result in the terminal and preview.
+
+## Quick start
+
+You need Node 22.19 or newer, pnpm 10 and git.
 
 ```sh
+git clone https://github.com/Mitanshu21/crosswise.git
+cd crosswise
 pnpm install
-pnpm check   # lint, typecheck, tests, build
+pnpm build
 ```
 
-## Run it
+Crosswise needs both vendors: Claude for one side of every check and GPT for the other. Pick one
+way to reach each.
 
-Crosswise needs both vendors: Claude for one side of every check and GPT for the other.
-
-```sh
-pnpm install && pnpm build
-ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-export OPENAI_API_KEY=...
-node apps/server/dist/main.js        # the app and API on http://127.0.0.1:8787
-```
-
-On your own machine, either side can use the CLI you're signed in to instead of an API key:
+**With your own sign-ins.** On your own machine, either side can use the CLI you're signed in to
+instead of an API key. This needs `claude` (Claude Code) and `codex` (after `codex login`) on the
+`PATH`.
 
 ```sh
 CROSSWISE_CLAUDE_CODE=1 CROSSWISE_CODEX=1 node apps/server/dist/main.js
 ```
 
-This needs `claude` (Claude Code) and `codex` (after `codex login`) on the `PATH`. Calls count
-against your plans' limits, start a process each and can't use the GitHub tools. It is for
-personal local use only: Anthropic doesn't allow apps to offer claude.ai login to other people,
-so anyone else needs API keys.
+**With API keys.**
+
+```sh
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+export OPENAI_API_KEY=...
+node apps/server/dist/main.js
+```
+
+Then open `http://127.0.0.1:8787`. You can mix the two, such as Claude Code with an OpenAI key.
+
+To let agents run commands, list your project folders, and set a token:
+
+```sh
+CROSSWISE_TOKEN=$(openssl rand -hex 24) CROSSWISE_PROJECTS=/path/to/project \
+CROSSWISE_CLAUDE_CODE=1 CROSSWISE_CODEX=1 node apps/server/dist/main.js
+```
+
+## Using it
+
+**Tasks.** Type what you want done. The doer works on it, the reviewer checks it, and the board
+shows both. Every model call counts against your token budget for the task.
+
+**Approvals.** When an agent wants to do something that changes anything, the task stops and
+shows the action with the other model's review. Nothing runs until you approve it.
+
+**Commands.** With `CROSSWISE_PROJECTS` set, agents can run commands in those folders, such as
+tests, a build or a dev server. **Always allow here** lets that exact command, with that tool,
+run in that folder without asking again. It is offered only for a short list of plain build and
+test commands, such as `pnpm test`, `npm run dev`, `cargo test`, `make` and `git status`;
+everything else always asks. You can see and remove these under **Notes**.
+
+**Terminal.** Lists every command with its live output, and stops a running one. It shows output
+only: nothing typed there reaches the command.
+
+**Preview.** Shows a dev server an agent started, such as `npm run dev`, live in the app, at full
+width or a phone's. Crosswise notices the local address the command prints, like
+`http://localhost:5173/`, and shows it through its own port, `CROSSWISE_PREVIEW_PORT`.
+
+**Notes.** Tell Crosswise about yourself and how you like things done. Every new task reads them,
+and only you can change them: nothing a model reads or writes can.
+
+**Morning brief.** With the GitHub tools on, **Brief me now** starts a brief, and
+`CROSSWISE_BRIEF_AT` starts one every day. Each brief is a real run of both models.
+
+## Your own sign-ins
+
+Calls through Claude Code or Codex count against your plans' limits and start a process each. The
+CLI gets none of its own tools and runs none of your settings, hooks or plugins: it gets
+Crosswise's tools only, through a Model Context Protocol server on 127.0.0.1 that needs a fresh
+token each time, so every write still waits for your approval here. Usage is known only when the
+CLI finishes, so the token budget can't stop a run partway. It is for personal local use only:
+Anthropic doesn't allow apps to offer claude.ai login to other people, so anyone else needs API
+keys.
+
+## Storage
 
 Tasks live in memory unless `CROSSWISE_DATABASE_URL` points at Postgres; the table is created on
-first start. Use one server per database. Database tests run when `CROSSWISE_TEST_DATABASE_URL` points at a scratch database.
+first start. Use one server per database. Notes and morning briefs are kept there too; without a
+database a restart forgets briefs already run. Database tests run when
+`CROSSWISE_TEST_DATABASE_URL` points at a scratch database.
 
-With the GitHub tools on, **Brief me now** in the app starts a morning brief, and
-`CROSSWISE_BRIEF_AT` starts one every day; each brief is a real run of both models. One that
-started in the two hours before the set time counts as that day's, and only one runs at a time.
-Without a database a restart forgets briefs already run.
+## Security notes
 
-Open **Notes** in the app to tell Crosswise about yourself and how you like things done. Every
-new task reads them, they're kept in the database when there is one, and only you can change
-them: nothing a model reads or writes can.
+- **Commands run as you**, with your permissions, so an approved command can do anything you can.
+  Settings whose names look like secrets (`*_KEY`, `*_TOKEN`, `*_PASSWORD`, `*_URL` and similar)
+  are left out of their environment so they aren't picked up by accident, but a command that goes
+  looking can still find them.
+- **A command you allowed for good** runs whatever the folder's scripts and Makefile say at that
+  time, including changes an agent made, and only in a folder with its own `package.json`,
+  `Cargo.toml`, `go.mod` or `Makefile`, so it never picks one up from a folder above.
+- **Processes.** Commands run with `/bin/sh` in their own process group. Stopping a command, or
+  its task, stops that group; a program that moved itself out of the group keeps running. A server
+  an agent started keeps running until it is stopped or Crosswise exits; if Crosswise crashes, you
+  stop it yourself.
+- **Terminal limits.** Crosswise keeps the last 512,000 characters of each command's output and
+  the 50 most recent finished commands; the terminal opens with the last 256,000 characters. After
+  a dropped connection it picks up where it left off, and on a slow link it skips older output to
+  stay current, marking the gap.
+- **The preview is another origin**, so its pages can't read your token or call the Crosswise API.
+  It forwards only to ports a running command printed, passes WebSockets for live reload, and,
+  with `CROSSWISE_TOKEN` set, lets in only a browser the app sent there. It exists only with
+  `CROSSWISE_PROJECTS`, speaks plain HTTP, and needs its port free and reachable wherever the app
+  is opened. Every dev server shares its origin, so service workers are off there.
+- **Commands only work while Crosswise listens on localhost**, and need `CROSSWISE_TOKEN` when
+  `CROSSWISE_ALLOWED_HOSTS` is set.
+- **Behind a reverse proxy**, list its host name in `CROSSWISE_ALLOWED_HOSTS` and have it pass the
+  browser's Host through (`proxy_set_header Host $host;` in nginx): a browser's Origin must match
+  the Host the server sees, port included.
 
-`CROSSWISE_PROJECTS` lets agents run commands in those folders, such as tests, a build or a dev
-server. Each command waits for your approval, with the other model's review beside it. **Always
-allow here** lets that exact command, with that tool, run in that folder without asking again. It
-is offered only for a short list of plain build and test commands, such as `pnpm test`,
-`npm run dev`, `cargo test`, `make` and `git status`; everything else always asks. A command
-allowed this way runs whatever the folder's scripts and Makefile say at that time, including
-changes an agent made, and only in a folder with its own `package.json`, `Cargo.toml`, `go.mod` or
-`Makefile`, so it never picks one up from a folder above. You can see and remove these under
-**Notes**.
+## On your phone, over Tailscale
 
-Commands run as you, with your permissions, so an approved command can do anything you can.
-Settings whose names look like secrets (`*_KEY`, `*_TOKEN`, `*_PASSWORD`, `*_URL` and similar) are
-left out of their environment so they aren't picked up by accident, but a command that goes looking
-can still find them. They run with `/bin/sh` in their own process group. Stopping a command, or its
-task, stops that group; a program that moved itself out of the group keeps running. A server an
-agent started keeps running until an agent stops it or Crosswise exits; if Crosswise crashes, you
-stop it yourself. Commands only work while Crosswise listens on localhost, need `CROSSWISE_TOKEN`
-when `CROSSWISE_ALLOWED_HOSTS` is set, and don't work yet with `CROSSWISE_CLAUDE_CODE` or
-`CROSSWISE_CODEX`.
+Crosswise stays on this machine, and [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
+makes it reachable from your other devices on your tailnet only, over HTTPS. Never use Funnel for
+it: that would put it on the public internet, and Crosswise refuses Funnel traffic anyway.
 
-Behind a reverse proxy, list its host name in `CROSSWISE_ALLOWED_HOSTS` and have it pass the
-browser's Host through (`proxy_set_header Host $host;` in nginx): a browser's Origin must match
-the Host the server sees, port included.
+```sh
+CROSSWISE_TOKEN=$(openssl rand -hex 24) \
+CROSSWISE_TAILSCALE=mac.tail1234.ts.net CROSSWISE_TAILSCALE_USERS=you@example.com \
+CROSSWISE_PROJECTS=/path/to/project node apps/server/dist/main.js
+tailscale serve --bg --https=443 http://127.0.0.1:8787
+tailscale serve --bg --https=8443 http://127.0.0.1:8788    # the preview, with CROSSWISE_PROJECTS
+```
+
+Then open `https://mac.tail1234.ts.net/` on your phone and enter the token once. Crosswise prints
+these commands with your ports when it starts. `CROSSWISE_TAILSCALE` is this machine's Tailscale
+name, shown by `tailscale status`, and `CROSSWISE_TAILSCALE_USERS` lists the Tailscale logins that
+may come in that way. Any request that came through Serve, whatever Host it names, gets in only
+when Serve says it comes from one of them, and the API still needs the token. Serve removes any
+identity a browser sends and gives none to Funnel or tagged devices, so those are refused.
+Use only these `--https` commands: `--tcp` or `--tls-terminated-tcp` would pass requests on
+without that identity. `CROSSWISE_HOST` stays 127.0.0.1, and `CROSSWISE_TAILSCALE` can list more
+than one name, comma-separated. `tailscale serve reset` turns off everything Serve shares. While `CROSSWISE_TAILSCALE` is set, Crosswise treats any
+request with `X-Forwarded-Host` or `X-Forwarded-Proto` as one through Serve, so put no other proxy
+in front of it then.
+
+### If your phone can't open the link
+
+First, on the computer:
+
+- **Serve must be enabled for your tailnet.** If `tailscale serve` says `Serve is not enabled on your
+  tailnet`, open the link it prints and enable it, with HTTPS certificates. Leave Funnel off.
+- **Port 443 may be taken.** Another program on the computer, such as a web server in Docker, can
+  hold port 443. Your phone may still get through while the link fails on the computer itself. To
+  use another port, set `CROSSWISE_TAILSCALE_PORT=8444`, run the `tailscale serve` commands
+  Crosswise then prints, and open `https://mac.tail1234.ts.net:8444/`.
+
+If the link works on the computer but not on the phone, the phone probably can't look up the name:
+only Tailscale's own DNS knows it. Check that Tailscale is connected, then try the link after each step:
+
+1. **Android's Private DNS:** in Settings, search for Private DNS and choose Off or Automatic.
+2. **Chrome's secure DNS:** Settings, Privacy and security, Use secure DNS, off.
+3. **Tailscale's DNS:** in the Tailscale app's settings, turn on Use Tailscale DNS, then turn
+   Tailscale off and on.
+
+**The fallback link.** Crosswise also prints a link by the computer's Tailscale address, like
+`http://100.101.102.103:8787/`, which needs no name lookup. Opened there, the app says if the
+normal link doesn't work on that device. The same rules hold as for the normal link:
+
+- It listens on the Tailscale address only, so it isn't offered to your local network or the
+  internet, and Funnel can't reach it.
+- Serve doesn't answer by address, so Crosswise asks Tailscale itself (`tailscale whois`) whose
+  device each connection comes from. Only the logins in `CROSSWISE_TAILSCALE_USERS` get in; tagged
+  devices and any address Tailscale doesn't know are refused, and an identity a browser claims is
+  ignored. The API still needs the token.
+- It is `http`, encrypted by Tailscale but with no certificate. **Open it only with Tailscale on:**
+  without it, another network could answer at that address. For that reason the browser keeps the
+  token only until you close the tab, and the normal link is the better one whenever it works.
+
+It needs the `tailscale` command on the `PATH`, and the address when Crosswise starts, so start
+Tailscale first. A firewall on the computer may ask to let `node` accept connections.
+`CROSSWISE_TAILSCALE_IP=0` turns it off.
+
+## Develop
+
+```sh
+pnpm install
+pnpm check   # lint, build, typecheck, tests
+```
 
 To work on the app with hot reload, run `pnpm --filter @crosswise/web dev` beside the server and
 open `http://localhost:5173`; it sends `/api` calls to the server.
+
+## Configuration
 
 | Variable                            | Default                           | What it does                                                                                                                                                          |
 | ----------------------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -98,6 +230,12 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | `CROSSWISE_TIMEZONE`                | the server's                      | Time zone for the brief, such as `Asia/Kolkata`                                                                                                                       |
 | `CROSSWISE_PROJECTS`                | none                              | Absolute folders, comma-separated, that agents may run commands in; each command waits for your approval                                                              |
 | `CROSSWISE_RULES_FILE`              | `~/.crosswise/command-rules.json` | Where the commands you allowed for good are kept                                                                                                                      |
+| `CROSSWISE_PREVIEW_PORT`            | app port + 1                      | With `CROSSWISE_PROJECTS`, where the dev server preview listens, on the same host as the app                                                                          |
+| `CROSSWISE_TAILSCALE`               | none                              | This machine's Tailscale name, like `mac.tail1234.ts.net`, to reach Crosswise through `tailscale serve`; needs `CROSSWISE_TOKEN`                                      |
+| `CROSSWISE_TAILSCALE_USERS`         | none                              | Tailscale logins let in that way, comma-separated; needed with `CROSSWISE_TAILSCALE`                                                                                  |
+| `CROSSWISE_TAILSCALE_PORT`          | `443`                             | The HTTPS port `tailscale serve` gives the app                                                                                                                        |
+| `CROSSWISE_TAILSCALE_IP`            | on                                | `0` turns off the fallback link by this machine's Tailscale address                                                                                                   |
+| `CROSSWISE_TAILSCALE_PREVIEW_PORT`  | `8443`                            | The HTTPS port `tailscale serve` gives the preview                                                                                                                    |
 
 ## Layout
 
@@ -111,3 +249,7 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | `apps/web`           | Vite + React app, with a 3D live view that loads only when opened.                                           |
 
 `apps/web/scripts/size.mjs` fails the build if a chunk passes its gzip budget.
+
+## License
+
+[MIT](LICENSE)
