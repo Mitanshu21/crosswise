@@ -138,16 +138,115 @@ describe("PhonePage", () => {
     expect(screen.getByRole("button", { name: "Show QR code" })).toBeTruthy();
   });
 
-  it("checks again by itself every few seconds while it's in view", async () => {
+  it("checks on opening and on coming back, and watches only while a step waits on you", async () => {
     vi.useFakeTimers();
-    const fetchMock = vi.fn(async () => reply(ready));
-    vi.stubGlobal("fetch", fetchMock);
-    render(<PhonePage />);
-    await act(async () => {});
+    const fetchMock = await open(ready);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Everything passes, so nothing to watch for.
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await act(async () => {
-      vi.advanceTimersByTime(5000);
+      window.dispatchEvent(new Event("focus"));
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("while the phone isn't on Tailscale yet, looks every few seconds for two minutes", async () => {
+    vi.useFakeTimers();
+    const offline = {
+      ...ready,
+      phones: [{ name: "pixel-7", os: "android" as const, online: false }],
+    };
+    const fetchMock = await open(offline);
+    await act(async () => {
+      vi.advanceTimersByTime(4000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      vi.advanceTimersByTime(3 * 60_000);
+    });
+    const after = fetchMock.mock.calls.length;
+    expect(after).toBeLessThanOrEqual(2 + 30);
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(fetchMock.mock.calls.length).toBe(after);
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    await act(async () => {
+      vi.advanceTimersByTime(4000);
+    });
+    expect(fetchMock.mock.calls.length).toBe(after + 2);
+  });
+
+  it("turns phone access on with a press, keeps the new token, and checks once it's back", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const off: PhoneStatus = {
+      ...ready,
+      checks: [
+        { step: "tailscale", ok: true },
+        { step: "shared", ok: false },
+        { step: "serve", ok: false, problem: "off", port: 443 },
+        { step: "token", ok: false },
+      ],
+      access: { button: true },
+    };
+    let back = false;
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        calls.push(`${init.method ?? "GET"} ${url}`);
+        if (url === "/api/phone/access") return reply({ restarting: true, token: "t0ken" }, 202);
+        if (url === "/api/health")
+          return back ? reply({ ok: true }) : Promise.reject(new Error("down"));
+        return reply(back ? { ...ready, access: { button: true } } : off);
+      }),
+    );
+    render(<PhonePage />);
+    await act(async () => {});
+    expect(screen.queryByText("pnpm start --phone")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Turn on phone access" }));
+    expect(screen.getByText(/Crosswise restarts to do this/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Turn on and restart" }));
+    await act(async () => {});
+    expect(screen.getByRole("status").textContent).toBe(
+      "Restarting Crosswise to turn on phone access…",
+    );
+    expect(localStorage.getItem("crosswise.token")).toBe("t0ken");
+    back = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(calls).toContain("POST /api/phone/access");
+    expect(screen.getByText("Crosswise is shared with your devices")).toBeTruthy();
+    // Turning it off asks first, and says what it costs.
+    fireEvent.click(screen.getByRole("button", { name: "Turn off phone access" }));
+    expect(screen.getByText(/lose access until you turn it on again/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Turn off and restart" })).toBeTruthy();
+  });
+
+  it("shows why turning it on failed, with Tailscale's link and a free port to use", async () => {
+    await open({
+      ...ready,
+      checks: [
+        { step: "tailscale", ok: true },
+        { step: "shared", ok: false },
+        { step: "serve", ok: false, problem: "off", port: 443 },
+        { step: "token", ok: true },
+      ],
+      access: {
+        button: true,
+        error:
+          "tailscale serve failed:\nServe is not enabled on your tailnet.\nTo enable, visit: https://login.tailscale.com/f/serve?node=abc",
+        port: 444,
+      },
+    });
+    expect(screen.getByRole("alert").textContent).toContain("Couldn't turn on phone access.");
+    expect(
+      screen.getByRole("link", { name: "https://login.tailscale.com/f/serve?node=abc" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Use port 444 instead" })).toBeTruthy();
   });
 });

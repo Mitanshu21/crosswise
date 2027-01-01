@@ -161,6 +161,8 @@ describe("pnpm start", () => {
     | undefined;
   let logs: string[];
   let serveStatus: string;
+  /** A Serve port whose `serve --bg` fails, as when Serve isn't enabled on the tailnet. */
+  let serveFails: number | undefined;
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "crosswise-start-"));
@@ -178,6 +180,7 @@ describe("pnpm start", () => {
     logs = [];
     served = undefined;
     serveStatus = "{}";
+    serveFails = undefined;
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -217,6 +220,14 @@ describe("pnpm start", () => {
           return serveStatus === "fails"
             ? { code: 1, stdout: "", stderr: "flag provided but not defined: -json" }
             : { code: 0, stdout: serveStatus, stderr: "" };
+        }
+        if (serveFails && args.join(" ").startsWith(`serve --bg --https=${serveFails}`)) {
+          return {
+            code: 1,
+            stdout:
+              "Serve is not enabled on your tailnet.\nTo enable, visit: https://login.tailscale.com/f/serve",
+            stderr: "spawnSync tailscale ETIMEDOUT",
+          };
         }
         return { code: 0, stdout: "", stderr: "" };
       },
@@ -431,6 +442,73 @@ describe("pnpm start", () => {
     runs = [];
     go();
     expect(runs).toEqual([]);
+  });
+
+  it("turns the phone on and off when the app asks with a restart, as the flags do", () => {
+    expect(go()).toBeUndefined();
+    mkdirSync(join(home, ".crosswise"), { recursive: true });
+    expect(served?.env.CROSSWISE_RESTART_FILE).toBe(join(home, ".crosswise/restart.json"));
+    writeFileSync(
+      join(home, ".crosswise/restart.json"),
+      JSON.stringify({ phone: true, port: 8444 }),
+    );
+    runs = [];
+    expect(served?.restart()).toBeUndefined();
+    expect(runs).toContain("serve --bg --https=8444 http://127.0.0.1:8787");
+    expect(served?.env).toMatchObject({
+      CROSSWISE_TAILSCALE: "mac.tail1234.ts.net",
+      CROSSWISE_TAILSCALE_PORT: "8444",
+    });
+    // Used once, then gone, and remembered like --phone.
+    expect(existsSync(join(home, ".crosswise/restart.json"))).toBe(false);
+    expect(JSON.parse(readFileSync(join(home, ".crosswise/start.json"), "utf8"))).toMatchObject({
+      phone: true,
+      port: 8444,
+    });
+    serveStatus = JSON.stringify({
+      Web: {
+        "mac.tail1234.ts.net:8444": { Handlers: { "/": { Proxy: "http://127.0.0.1:8787" } } },
+      },
+    });
+    writeFileSync(join(home, ".crosswise/restart.json"), JSON.stringify({ phone: false }));
+    runs = [];
+    expect(served?.restart()).toBeUndefined();
+    expect(runs).toContain("serve --https=8444 off");
+    expect(served?.env.CROSSWISE_TAILSCALE).toBeUndefined();
+  });
+
+  it("takes back what it shared when a later port fails, and tells the app why", () => {
+    expect(go()).toBeUndefined();
+    mkdirSync(join(home, ".crosswise"), { recursive: true });
+    serveFails = 8443;
+    writeFileSync(join(home, ".crosswise/restart.json"), JSON.stringify({ phone: true }));
+    runs = [];
+    expect(served?.restart()).toBeUndefined();
+    expect(runs).toContain("serve --bg --https=443 http://127.0.0.1:8787");
+    expect(runs).toContain("serve --https=443 off");
+    expect(served?.env.CROSSWISE_TAILSCALE).toBeUndefined();
+    const error = JSON.parse(served?.env.CROSSWISE_PHONE_ERROR ?? "{}");
+    // What Tailscale printed before it timed out, with its link, and the app's own next step.
+    expect(error.message).toContain("https://login.tailscale.com/f/serve");
+    expect(error.message).toContain("turn on phone access again");
+    expect(
+      existsSync(join(home, ".crosswise/start.json")) &&
+        JSON.parse(readFileSync(join(home, ".crosswise/start.json"), "utf8")).phone,
+    ).toBeFalsy();
+  });
+
+  it("offers the next port when the app's is taken", () => {
+    expect(go()).toBeUndefined();
+    mkdirSync(join(home, ".crosswise"), { recursive: true });
+    serveStatus = JSON.stringify({
+      Web: { "mac.tail1234.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:3000" } } } },
+    });
+    writeFileSync(join(home, ".crosswise/restart.json"), JSON.stringify({ phone: true }));
+    expect(served?.restart()).toBeUndefined();
+    expect(JSON.parse(served?.env.CROSSWISE_PHONE_ERROR ?? "{}")).toEqual({
+      message: expect.stringContaining("Tailscale already shares port 443"),
+      port: 444,
+    });
   });
 
   it("keeps a token you set and the one it made", () => {

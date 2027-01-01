@@ -36,6 +36,11 @@ export interface PhoneStatus {
   fallback?: string;
   /** The person's phones and tablets on the tailnet, as Tailscale lists them. */
   phones: Array<{ name: string; os: "android" | "ios"; online: boolean }>;
+  /**
+   * Whether this page can turn phone access on or off itself (on the computer that runs
+   * Crosswise, under `pnpm start`), and why turning it on last failed.
+   */
+  access?: { button: boolean; error?: string; port?: number };
 }
 
 export interface PhoneOptions {

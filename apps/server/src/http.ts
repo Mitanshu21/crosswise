@@ -17,6 +17,7 @@ import {
   trustedSource,
 } from "./origin.js";
 import type { PhoneStatus } from "./phone.js";
+import type { PhoneAccess } from "./phone-access.js";
 import type { Preview } from "./preview.js";
 import { ProjectError, type ProjectInfo, type Projects } from "./projects.js";
 import { QueueError, type QueueService, type QueueView } from "./queue/service.js";
@@ -68,6 +69,8 @@ export interface HttpOptions {
   ai?: ReturnType<typeof aiSetup>;
   /** Stops Crosswise for `pnpm start` to run it again, at POST /api/restart. */
   restart?: () => void;
+  /** Turns phone access on or off with a restart, at POST /api/phone/access. */
+  phoneAccess?: PhoneAccess;
 }
 
 export interface Features {
@@ -194,7 +197,39 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
       return json(res, 200, { ok: true, features: { ...features, ...live } });
     }
     if (method === "GET" && resource === "phone" && !id && options.phone) {
-      return json(res, 200, await options.phone());
+      const problem = options.phoneAccess?.problem;
+      return json(res, 200, {
+        ...(await options.phone()),
+        access: {
+          button: Boolean(options.phoneAccess && options.restart) && fromThisComputer(req),
+          ...(problem ? { error: problem.message } : {}),
+          ...(problem?.port ? { port: problem.port } : {}),
+        },
+      });
+    }
+    if (method === "POST" && resource === "phone" && id === "access" && options.phoneAccess) {
+      if (!options.restart) {
+        throw new HttpError(
+          409,
+          "Crosswise wasn't started with pnpm start, so it can't restart itself. Stop it and start it again with pnpm start --phone.",
+        );
+      }
+      if (!fromThisComputer(req)) {
+        throw new HttpError(403, "Turn phone access on or off on the computer that runs Crosswise");
+      }
+      const body = await readJson(req);
+      if (typeof body.on !== "boolean") throw new HttpError(400, "on must be true or false");
+      const port = body.port;
+      if (
+        port !== undefined &&
+        (!body.on || !Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535)
+      ) {
+        throw new HttpError(400, "port must be a port number, and only when turning it on");
+      }
+      const { token } = options.phoneAccess.request(body.on, port as number | undefined);
+      const restart = options.restart;
+      res.once("finish", () => restart());
+      return json(res, 202, { restarting: true, ...(token ? { token } : {}) });
     }
     if (resource === "ai" && !id && options.ai) {
       if (method === "GET") {

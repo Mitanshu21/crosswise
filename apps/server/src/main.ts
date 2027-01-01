@@ -32,6 +32,7 @@ import { Notes } from "./notes.js";
 import type { TailnetAccess } from "./origin.js";
 import { PgTaskStore } from "./pg-store.js";
 import { phoneStatus } from "./phone.js";
+import { phoneAccess } from "./phone-access.js";
 import { createPreview, type Preview } from "./preview.js";
 import { Projects } from "./projects.js";
 import { QueueService } from "./queue/service.js";
@@ -472,6 +473,16 @@ http = createHttpServer({
   ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
   ai,
   ...(env.CROSSWISE_RESTART === "1" ? { restart: () => void shutdown("restart", RESTART) } : {}),
+  ...(env.CROSSWISE_RESTART_FILE
+    ? {
+        phoneAccess: phoneAccess({
+          restartFile: env.CROSSWISE_RESTART_FILE,
+          tokenFile: join(homedir(), ".crosswise", "token"),
+          hasToken: Boolean(env.CROSSWISE_TOKEN),
+          ...(env.CROSSWISE_PHONE_ERROR ? { error: env.CROSSWISE_PHONE_ERROR } : {}),
+        }),
+      }
+    : {}),
 });
 http.server.on("error", (error) =>
   fail(`Could not listen on ${host}:${port}: ${error instanceof Error ? error.message : error}`),

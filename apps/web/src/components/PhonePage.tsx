@@ -1,14 +1,20 @@
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { encode } from "uqr";
-import { api, heldToken, onTailnetAddress } from "../api";
+import { api, heldToken, onTailnetAddress, RESTARTED, saveToken, waitForRestart } from "../api";
 import type { PhoneCheck, PhoneStatus } from "../types";
 import { Button } from "./ui";
 
-/** How often the checks run again while the page is open and in view. */
-const EVERY_MS = 5000;
+/** How often the checks run again while a step waits on you, and for how long. */
+const EVERY_MS = 4000;
+const WATCH_MS = 2 * 60_000;
 
 const check = <S extends PhoneCheck["step"]>(status: PhoneStatus, step: S) =>
   status.checks.find((c): c is Extract<PhoneCheck, { step: S }> => c.step === step);
+
+/** Every step passes, with a phone on Tailscale: nothing is left to watch for. */
+function done(status: PhoneStatus): boolean {
+  return status.checks.every((c) => c.ok) && status.phones.some((phone) => phone.online);
+}
 
 /** Using Crosswise on a phone: each step checked live, what to do for any that fails, and the link. */
 export function PhonePage() {
@@ -28,13 +34,32 @@ export function PhonePage() {
     }
   }, []);
 
-  useEffect(() => {
+  // Checks run when the page opens, when you come back to it and on Check again. In between they
+  // run only for a while, and only while a step still waits on you, such as connecting the phone.
+  const watchUntil = useRef(0);
+  const settled = useRef(false);
+  settled.current = status ? done(status) : false;
+  const look = useCallback(() => {
+    watchUntil.current = Date.now() + WATCH_MS;
     void refresh();
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void refresh();
-    }, EVERY_MS);
-    return () => clearInterval(timer);
   }, [refresh]);
+  useEffect(() => {
+    look();
+    const back = () => {
+      if (document.visibilityState === "visible") look();
+    };
+    const timer = setInterval(() => {
+      const watching = Date.now() < watchUntil.current && !settled.current;
+      if (watching && document.visibilityState === "visible") void refresh();
+    }, EVERY_MS);
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, [look, refresh]);
 
   const here = location.hostname;
   const onThePhone = (status?.name !== undefined && here === status.name) || onTailnetAddress(here);
@@ -52,7 +77,7 @@ export function PhonePage() {
       {error && (
         <div role="alert" className="space-y-2 rounded-xl bg-rose-500/10 p-4 text-sm">
           <p>Couldn't check the steps: {error}</p>
-          <Button className="h-8" disabled={checking} onClick={() => void refresh()}>
+          <Button className="h-8" disabled={checking} onClick={look}>
             Check again
           </Button>
         </div>
@@ -61,9 +86,7 @@ export function PhonePage() {
         <p className="text-sm text-zinc-500 dark:text-zinc-400">Checking Tailscale…</p>
       )}
       {status && onThePhone && <OnThePhone />}
-      {status && !onThePhone && (
-        <Steps status={status} checking={checking} onCheck={() => void refresh()} />
-      )}
+      {status && !onThePhone && <Steps status={status} checking={checking} onCheck={look} />}
     </div>
   );
 }
@@ -119,7 +142,9 @@ function Steps({
           }
           pending={!tailscale?.ok}
         >
-          {tailscale?.ok && serve?.problem === "other" ? (
+          {status.access?.button ? (
+            <ShareButton status={status} onDone={onCheck} />
+          ) : tailscale?.ok && serve?.problem === "other" ? (
             <>
               <p>
                 Tailscale already shares port {serve.port} on this computer for something else, so
@@ -161,19 +186,148 @@ function Steps({
         </Step>
       </ol>
 
-      <div className="flex items-center gap-3">
-        <Button className="h-8" disabled={checking} onClick={onCheck}>
-          {checking ? "Checking…" : "Check again"}
-        </Button>
-        <span className="text-xs text-zinc-500 dark:text-zinc-400">
-          It checks again every few seconds.
-        </span>
-      </div>
+      <Button className="h-8" disabled={checking} onClick={onCheck}>
+        {checking ? "Checking…" : "Check again"}
+      </Button>
 
       {sharing && status.url && <OpenOnPhone url={status.url} />}
       {sharing && <InstallSteps />}
       {sharing && <CantOpen fallback={status.fallback} />}
+      {sharing && status.access?.button && <StopSharing onDone={onCheck} />}
     </>
+  );
+}
+
+const RESTART_NOTE =
+  "Crosswise restarts to do this, which takes a few seconds. Commands running in Terminal stop, and a running task starts again.";
+
+/**
+ * Turns phone access on or off with a restart of Crosswise, as `pnpm start --phone` and
+ * `--no-phone` do, then checks again once it's back.
+ */
+function useSwitch(onDone: () => void) {
+  const [state, setState] = useState<"idle" | "confirm" | "restarting">("idle");
+  const [error, setError] = useState<string>();
+  const run = async (on: boolean, port?: number) => {
+    setState("restarting");
+    setError(undefined);
+    try {
+      const { token } = await api.phoneAccess(on, port);
+      // Every request needs the token from now on, so this browser keeps it.
+      if (token) saveToken(token);
+      if (!(await waitForRestart())) {
+        setError(
+          "Crosswise hasn't come back after a minute. Look at the terminal where you ran pnpm start.",
+        );
+      } else {
+        window.dispatchEvent(new Event(RESTARTED));
+      }
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Couldn't restart Crosswise");
+    }
+    setState("idle");
+    onDone();
+  };
+  return { state, setState, error, run };
+}
+
+/** Tailscale's own message, with its sign-in link to turn Serve on made a link. */
+function TailscaleSaid({ text }: { text: string }) {
+  const parts = text.split(/(https:\/\/login\.tailscale\.com\/[^\s]+)/);
+  return (
+    <p className="whitespace-pre-wrap break-words">
+      {parts.map((part, i) =>
+        i % 2 ? (
+          <a key={part} href={part} target="_blank" rel="noreferrer" className="underline">
+            {part}
+          </a>
+        ) : (
+          part
+        ),
+      )}
+    </p>
+  );
+}
+
+function ShareButton({ status, onDone }: { status: PhoneStatus; onDone: () => void }) {
+  const { state, setState, error, run } = useSwitch(onDone);
+  const serve = check(status, "serve");
+  const access = status.access;
+  // A port to move to: the one start found free, or the next one when Serve's is taken.
+  const port = access?.port ?? (serve?.problem === "other" ? serve.port + 1 : undefined);
+  if (state === "restarting") {
+    return <p role="status">Restarting Crosswise to turn on phone access…</p>;
+  }
+  return (
+    <>
+      {(access?.error || error) && (
+        <div role="alert" className="space-y-1 rounded-lg bg-rose-500/10 p-3">
+          <p className="font-medium">Couldn't turn on phone access.</p>
+          <TailscaleSaid text={error ?? access?.error ?? ""} />
+        </div>
+      )}
+      {serve?.problem === "unknown" && (
+        <p>Couldn't read Tailscale Serve's settings. Updating Tailscale may help.</p>
+      )}
+      <p>
+        It shares Crosswise with your own Tailscale devices only, never the internet, and makes an
+        access token for them.
+      </p>
+      {state === "confirm" ? (
+        <div className="space-y-2 rounded-lg bg-zinc-100 p-3 dark:bg-zinc-900">
+          <p>{RESTART_NOTE}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button className="h-8" variant="primary" onClick={() => void run(true, port)}>
+              Turn on and restart
+            </Button>
+            <Button className="h-8" onClick={() => setState("idle")}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Button className="h-8" variant="primary" onClick={() => setState("confirm")}>
+          {port
+            ? `Use port ${port} instead`
+            : access?.error || error
+              ? "Try again"
+              : "Turn on phone access"}
+        </Button>
+      )}
+    </>
+  );
+}
+
+function StopSharing({ onDone }: { onDone: () => void }) {
+  const { state, setState, error, run } = useSwitch(onDone);
+  return (
+    <section aria-label="Stop sharing" className="space-y-2 text-sm">
+      <h2 className="font-medium">Stop sharing with your devices</h2>
+      {error && (
+        <p role="alert" className="text-rose-700 dark:text-rose-300">
+          {error}
+        </p>
+      )}
+      {state === "restarting" ? (
+        <p role="status">Restarting Crosswise to turn off phone access…</p>
+      ) : state === "confirm" ? (
+        <div className="space-y-2 rounded-lg bg-zinc-100 p-3 dark:bg-zinc-900">
+          <p>Your phone and other devices lose access until you turn it on again. {RESTART_NOTE}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button className="h-8" variant="danger" onClick={() => void run(false)}>
+              Turn off and restart
+            </Button>
+            <Button className="h-8" onClick={() => setState("idle")}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Button className="h-8" onClick={() => setState("confirm")}>
+          Turn off phone access
+        </Button>
+      )}
+    </section>
   );
 }
 
