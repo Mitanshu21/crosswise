@@ -42,6 +42,8 @@ const SettingsPage = lazy(() =>
 
 /** How often each project's git status is read while the page is in view. */
 const GIT_EVERY_MS = 10_000;
+/** How long the server may be out of reach before the page says so, so a normal start doesn't flash it. */
+export const OFFLINE_AFTER_MS = 4000;
 
 export function App() {
   const route = useRoute();
@@ -60,6 +62,13 @@ export function App() {
   const refreshGit = useCallback(() => setGitRead((n) => n + 1), []);
   const closeAdd = useCallback(() => setAdding(false), []);
   const closeDrawer = useCallback(() => setDrawer(false), []);
+  const [unreachable, setUnreachable] = useState(false);
+  useEffect(() => {
+    setUnreachable(false);
+    if (connected) return;
+    const timer = setTimeout(() => setUnreachable(true), OFFLINE_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [connected]);
 
   // What this server can do, read again on each reconnect since its settings may have changed.
   // Adding or removing a project changes the folders commands may run in, so that too.
@@ -177,7 +186,7 @@ export function App() {
 
   return (
     <GitRefreshContext.Provider value={refreshGit}>
-      <div className="grid h-dvh grid-cols-1 md:grid-cols-[248px_1fr]">
+      <div className="grid h-dvh grid-cols-1 md:grid-cols-[248px_1fr] pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
         <aside className="hidden min-h-0 border-r border-zinc-200 md:block dark:border-zinc-800">
           {sidebar()}
         </aside>
@@ -202,6 +211,15 @@ export function App() {
               <span className="sr-only">{connected ? "Connected" : "Reconnecting"}</span>
             </span>
           </header>
+          {unreachable && !blocked && (
+            <p
+              role="status"
+              className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+            >
+              Can't reach Crosswise on your computer. Check that it's running and Tailscale is on.
+              Trying again…
+            </p>
+          )}
           {features?.tailnet && !blocked && (
             <TailnetHint url={features.tailnet.url} ip={features.tailnet.ip} />
           )}
@@ -266,7 +284,7 @@ function Drawer({ onClose, children }: { onClose: () => void; children: ReactNod
         role="dialog"
         aria-modal="true"
         aria-label="Menu"
-        className="relative h-full w-72 max-w-[85vw] bg-zinc-50 shadow-xl dark:bg-zinc-950"
+        className="relative h-full w-72 max-w-[85vw] bg-zinc-50 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] shadow-xl dark:bg-zinc-950"
       >
         {children}
       </div>

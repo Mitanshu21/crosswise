@@ -13,7 +13,10 @@ let tools: Record<string, Tool>;
 beforeAll(async () => {
   mkdirSync(join(root, "src"), { recursive: true });
   writeFileSync(join(top, "secret.txt"), "password=hunter2\n");
-  writeFileSync(join(root, ".gitignore"), "dist/\n");
+  writeFileSync(join(root, ".gitignore"), "dist/\n.env\n");
+  writeFileSync(join(root, ".env"), "API_KEY=sk-live-123\n");
+  writeFileSync(join(root, ".env.example"), "API_KEY=\n");
+  writeFileSync(join(root, "deploy.pem"), "-----BEGIN PRIVATE KEY----- sk-live-123\n");
   writeFileSync(join(root, "src", "a.ts"), "export const a = 1;\n// TODO fix\n");
   writeFileSync(
     join(root, "README.md"),
@@ -25,7 +28,7 @@ beforeAll(async () => {
   symlinkSync(join(top, "secret.txt"), join(root, "link.txt"));
   symlinkSync(top, join(root, "up"));
   execFileSync("git", ["init", "-q"], { cwd: root });
-  execFileSync("git", ["add", "src/a.ts", ".gitignore"], { cwd: root });
+  execFileSync("git", ["add", "src/a.ts", ".gitignore", "deploy.pem"], { cwd: root });
   writeFileSync(join(root, "src", "new.ts"), "// TODO new file\n");
   tools = Object.fromEntries((await workspaceTools(root)).map((tool) => [tool.name, tool]));
 });
@@ -84,6 +87,15 @@ describe("workspaceTools", () => {
     );
     expect(await run("search", { pattern: "hunter2" })).toBe("No matches.");
     await expect(run("search", { pattern: "(" })).rejects.toThrow("check the pattern");
+  });
+
+  it("never reads or searches files that may hold secrets, or git's own folder", async () => {
+    for (const file of [".env", "deploy.pem", ".git/config", "./src/../.env"]) {
+      await expect(run("read_file", { path: file })).rejects.toThrow("may hold secrets");
+    }
+    // A tracked key is kept out of searches as well.
+    expect(await run("search", { pattern: "sk-live" })).toBe("No matches.");
+    expect(await run("read_file", { path: ".env.example" })).toContain("API_KEY=");
   });
 
   it("checks its input", async () => {

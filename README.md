@@ -33,41 +33,54 @@ want to run, and check the result in the terminal and preview.
 
 ## Quick start
 
-You need Node 22.19 or newer, pnpm 10 and git.
+You need Node 22.19 or newer, pnpm 10 and git. Crosswise needs both Claude and GPT, one for each
+side of every check, so sign in to each first: either the CLI, `claude` (Claude Code, run it once
+to sign in) and `codex` (after `codex login`), or an API key. On a Mac, the Codex inside the
+ChatGPT app is found too.
 
 ```sh
 git clone https://github.com/Mitanshu21/crosswise.git
 cd crosswise
-pnpm install
-pnpm build
+pnpm start
 ```
 
-Crosswise needs both vendors: Claude for one side of every check and GPT for the other. Pick one
-way to reach each.
-
-**With your own sign-ins.** On your own machine, either side can use the CLI you're signed in to
-instead of an API key. This needs `claude` (Claude Code) and `codex` (after `codex login`) on the
-`PATH`. On a Mac, the Codex inside the ChatGPT app is found too.
-
-```sh
-CROSSWISE_CLAUDE_CODE=1 CROSSWISE_CODEX=1 node apps/server/dist/main.js
-```
-
-**With API keys.**
+Then open `http://127.0.0.1:8787`. `pnpm start` is also how you start it every time: it installs
+and builds only when something changed, then says how it reaches each model and starts the server.
+It uses what you set first, then an API key, then the CLI you're signed in to, and says plainly
+what's missing if it finds no way to one of them. For Claude, an `ant auth login` sign-in counts
+too:
 
 ```sh
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 export OPENAI_API_KEY=...
-node apps/server/dist/main.js
+pnpm start
 ```
 
-Then open `http://127.0.0.1:8787`. You can mix the two, such as Claude Code with an OpenAI key.
+You can mix the two, such as Claude Code with an OpenAI key. The CLI sign-ins are for personal
+use on your own computer.
 
-To let agents run commands, list your project folders, and set a token:
+To use it from your phone, with Tailscale on this computer:
 
 ```sh
-CROSSWISE_TOKEN=$(openssl rand -hex 24) CROSSWISE_PROJECTS=/path/to/project \
-CROSSWISE_CLAUDE_CODE=1 CROSSWISE_CODEX=1 node apps/server/dist/main.js
+pnpm start --phone
+```
+
+That finds this computer's Tailscale name and your login, makes an access token (kept in
+`~/.crosswise/token`), and runs the `tailscale serve` commands, so only your own devices on your
+tailnet can reach it. It leaves alone any port Serve already uses for something else. If
+another program holds port 443, use another:
+`CROSSWISE_TAILSCALE_PORT=8444 pnpm start --phone`. It's all remembered, so later a plain
+`pnpm start` does the same; `pnpm start --no-phone` stops sharing.
+The details are in [On your phone, over Tailscale](#on-your-phone-over-tailscale).
+
+You can also run the server yourself with your own settings, after `pnpm install` and
+`pnpm build`: `node apps/server/dist/main.js`.
+
+Add your projects in the app. Any setting from [Configuration](#configuration) still works with
+`pnpm start`, and wins over what it picks:
+
+```sh
+CROSSWISE_PROJECTS=/path/to/project pnpm start
 ```
 
 ## Using it
@@ -98,6 +111,9 @@ commits not pushed, with **Push**, and these tabs:
 
 - **Tasks:** its coding queue as a plain list: needs you, working, up next, done. Open a task to
   see its progress, checks and changes.
+- **Chat:** chats about the project. Both models can read its code, list its files and search
+  it, held to its folder; files that usually hold secrets, such as `.env` files and private keys,
+  are never read or searched. You can also pick a project in the ask box on **Home**.
 - **Changes:** the files not committed and the commits `origin` doesn't have.
 - **Terminal:** every command run in it, with live output, and a way to stop one. It shows output
   only: nothing typed there reaches the command.
@@ -225,6 +241,18 @@ without that identity. `CROSSWISE_HOST` stays 127.0.0.1, and `CROSSWISE_TAILSCAL
 than one name, comma-separated. `tailscale serve reset` turns off everything Serve shares. While `CROSSWISE_TAILSCALE` is set, Crosswise treats any
 request with `X-Forwarded-Host` or `X-Forwarded-Proto` as one through Serve, so put no other proxy
 in front of it then.
+
+### Install it as an app
+
+Opened at the `https://` link, Crosswise can be installed on your phone's home screen, where it
+opens full screen like any other app. On Android, in Chrome's menu choose **Add to Home screen**
+or **Install app**. On an iPhone, in Safari tap **Share**, then **Add to Home Screen**. The
+installed app keeps the token you entered, so you enter it only once.
+
+Without a connection it still opens, with the last page it loaded, and says it's reconnecting.
+It keeps only the page and the app's own files. Tasks, approvals, your token and everything else
+under `/api` always come from your computer and are never stored on the phone. The fallback link
+below is `http`, so phones don't offer to install from it.
 
 ### If your phone can't open the link
 

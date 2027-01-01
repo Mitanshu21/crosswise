@@ -35,6 +35,8 @@ export interface TaskView {
   updatedAt: number;
   /** Set when Crosswise started the task itself, such as the morning brief. */
   origin?: "brief";
+  /** The project folder the chat is about, whose code it can read. */
+  project?: string;
 }
 
 export interface ApprovalView {
@@ -84,6 +86,8 @@ export interface TaskServiceOptions {
   saveRetryMs?: readonly number[];
   /** The person's standing yeses for commands. */
   policy?: ApprovalPolicy;
+  /** The read-only tools for a project's code, given to chats about that project. */
+  projectTools?: (folder: string) => Promise<readonly Tool[]>;
 }
 
 export type TaskChange =
@@ -118,9 +122,13 @@ export class TaskService {
   readonly #tasks = new Map<string, TaskState>();
   readonly #approvals = new Map<string, PendingApproval>();
   readonly #options: Required<
-    Omit<TaskServiceOptions, "tools" | "onChange" | "store" | "saveRetryMs" | "notes" | "policy">
+    Omit<
+      TaskServiceOptions,
+      "tools" | "onChange" | "store" | "saveRetryMs" | "notes" | "policy" | "projectTools"
+    >
   > & {
     policy?: ApprovalPolicy;
+    projectTools?: (folder: string) => Promise<readonly Tool[]>;
     saveRetryMs: readonly number[];
     notes: () => string;
     tools: readonly Tool[];
@@ -189,7 +197,7 @@ export class TaskService {
     }
   }
 
-  create(ask: string, doer?: Vendor, extra: { origin?: "brief" } = {}): TaskView {
+  create(ask: string, doer?: Vendor, extra: { origin?: "brief"; project?: string } = {}): TaskView {
     const text = ask.trim();
     if (!text) throw new Error("The ask is empty");
     const vendor = doer ?? this.#takeNextDoer();
@@ -205,6 +213,7 @@ export class TaskService {
       createdAt: at,
       updatedAt: at,
       ...(extra.origin ? { origin: extra.origin } : {}),
+      ...(extra.project ? { project: extra.project } : {}),
     };
     const controller = new AbortController();
     const state: TaskState = { view, controller, done: Promise.resolve() };
@@ -379,8 +388,8 @@ export class TaskService {
     } catch (error) {
       console.error("[crosswise] could not read the notes:", error);
     }
-    const system = this.#options.system + notesPrompt(notes);
     const { view, controller } = state;
+    const system = this.#options.system + notesPrompt(notes) + projectPrompt(view.project);
     const doer = providers[view.doer];
     const reviewer = providers[view.reviewer];
     const budget = new TokenBudget(budgetTokens);
@@ -393,7 +402,9 @@ export class TaskService {
         agentId: agentIds.doer,
         system,
         ask: view.ask,
-        tools,
+        tools: view.project
+          ? [...tools, ...((await this.#options.projectTools?.(view.project)) ?? [])]
+          : tools,
         bus,
         budget,
         signal,
@@ -536,4 +547,10 @@ function formatEvidence({ tool, input, output, isError }: AgentEvidence): string
   const body =
     output.length > EVIDENCE_LIMIT ? `${output.slice(0, EVIDENCE_LIMIT)}\n[cut]` : output;
   return `${head}\n${body}`;
+}
+
+/** Tells the doer which project a chat is about, and how to read it and run commands there. */
+function projectPrompt(folder: string | undefined): string {
+  if (!folder) return "";
+  return `\n\nThis chat is about the project in ${folder}. Read its code with read_file, list_files and search, with paths relative to that folder. Run commands with cwd set to ${folder}. Don't guess at code you haven't read.`;
 }

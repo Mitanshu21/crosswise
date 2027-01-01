@@ -1,10 +1,25 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { useStore } from "../hooks";
 import type { TaskView, Vendor } from "../types";
 import { Button, VendorDot, vendorName } from "./ui";
 
-/** Where the person types a task. Ctrl/Cmd+K focuses it from anywhere. */
-export function Composer({ onCreated }: { onCreated: (task: TaskView) => void }) {
+/**
+ * Where the person types a task. Ctrl/Cmd+K focuses it from anywhere. A chat can be about one of
+ * the projects, so it reads that project's code: fixed by `project`, or picked here.
+ */
+export function Composer({
+  onCreated,
+  project,
+}: {
+  onCreated: (task: TaskView) => void;
+  project?: string;
+}) {
+  const projects = useStore((s) => s.projects);
+  const present = projects.filter((p) => !p.missing);
+  const [picked, setPicked] = useState("");
+  const about = project ?? (present.some((p) => p.folder === picked) ? picked : undefined);
+  const aboutName = projects.find((p) => p.folder === about)?.name;
   const [ask, setAsk] = useState("");
   const [doer, setDoer] = useState<Vendor | "auto">("auto");
   const [busy, setBusy] = useState(false);
@@ -28,7 +43,7 @@ export function Composer({ onCreated }: { onCreated: (task: TaskView) => void })
     setBusy(true);
     setError(undefined);
     try {
-      const task = await api.createTask(ask, doer === "auto" ? undefined : doer);
+      const task = await api.createTask(ask, doer === "auto" ? undefined : doer, about);
       setAsk("");
       onCreated(task);
     } catch (err) {
@@ -51,7 +66,11 @@ export function Composer({ onCreated }: { onCreated: (task: TaskView) => void })
         ref={input}
         value={ask}
         rows={2}
-        placeholder="Ask anything. Claude and GPT check each other's answer."
+        placeholder={
+          aboutName
+            ? `Ask about ${aboutName}. Claude and GPT can read its code and check each other's answer.`
+            : "Ask anything. Claude and GPT check each other's answer."
+        }
         onChange={(e) => setAsk(e.target.value)}
         onKeyDown={(e) => {
           // Enter while an input method is composing (Hindi, Japanese, ...) is not a send.
@@ -62,7 +81,22 @@ export function Composer({ onCreated }: { onCreated: (task: TaskView) => void })
         }}
         className="w-full resize-none bg-transparent text-[15px] leading-6 outline-none placeholder:text-zinc-500 dark:placeholder:text-zinc-400"
       />
-      <div className="mt-2 flex items-center justify-between gap-3">
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+        {!project && present.length > 0 && (
+          <select
+            aria-label="Project to ask about"
+            value={about ?? ""}
+            onChange={(e) => setPicked(e.target.value)}
+            className="max-w-[45%] truncate rounded-full border border-zinc-300 bg-white px-2.5 py-1 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+          >
+            <option value="">No project</option>
+            {present.map((p) => (
+              <option key={p.folder} value={p.folder}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        )}
         <fieldset className="flex items-center gap-1 text-xs" aria-label="Who does the work">
           {(["auto", "anthropic", "openai"] as const).map((option) => (
             <label
@@ -93,7 +127,7 @@ export function Composer({ onCreated }: { onCreated: (task: TaskView) => void })
             </label>
           ))}
         </fieldset>
-        <div className="flex items-center gap-3">
+        <div className="ml-auto flex items-center gap-3">
           <kbd className="hidden text-xs text-zinc-500 sm:inline dark:text-zinc-400">
             Enter to send
           </kbd>

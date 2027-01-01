@@ -17,6 +17,7 @@ import {
   fileRuleStore,
   ProcessManager,
   shellTools,
+  workspaceTools,
 } from "@crosswise/shell";
 import {
   checkTimeZone,
@@ -176,6 +177,7 @@ const tasks = new TaskService({
   onChange: (change) => http?.broadcast(change),
   tools,
   notes: () => notes.get().text,
+  projectTools: workspaceTools,
   ...(processes && rules ? { policy: commandPolicy(processes, rules) } : {}),
   ...(store ? { store } : {}),
 });
@@ -468,15 +470,20 @@ http.server.listen(port, host, () => {
   const queueNote = queue ? "; task queue on" : "";
   console.log(app + githubNote + commandsNote + queueNote);
   if (tailnetHosts.length) {
-    // Serve, never Funnel: only devices on the tailnet can reach these.
+    // Serve, never Funnel: only devices on the tailnet can reach these. `pnpm start --phone` has
+    // already run the commands.
     console.log(
-      [
-        `Tailscale: open ${tailnetUrl} on your devices once this has run here:`,
-        `  tailscale serve --bg --https=${tailnetPort} http://127.0.0.1:${port}`,
-        ...(preview
-          ? [`  tailscale serve --bg --https=${tailnetPreviewPort} http://127.0.0.1:${previewPort}`]
-          : []),
-      ].join("\n"),
+      env.CROSSWISE_SERVE_SET === "1"
+        ? `Tailscale: open ${tailnetUrl} on your devices`
+        : [
+            `Tailscale: open ${tailnetUrl} on your devices once this has run here:`,
+            `  tailscale serve --bg --https=${tailnetPort} http://127.0.0.1:${port}`,
+            ...(preview
+              ? [
+                  `  tailscale serve --bg --https=${tailnetPreviewPort} http://127.0.0.1:${previewPort}`,
+                ]
+              : []),
+          ].join("\n"),
     );
     if (tailnetIp && tailnet) void openDirect(tailnetIp, tailnet);
   }

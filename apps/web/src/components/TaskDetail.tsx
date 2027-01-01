@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "../api";
 import { useStore } from "../hooks";
+import { folderName, navigate } from "../routes";
 import type { TaskView, Verdict } from "../types";
 import { ApprovalCard } from "./ApprovalCard";
 import { Markdown } from "./Markdown";
@@ -25,6 +26,20 @@ export function TaskDetail({ task }: { task: TaskView }) {
           <span className="flex items-center gap-1.5">
             <VendorDot vendor={task.reviewer} /> {vendorName[task.reviewer]} checked it
           </span>
+          {task.project && (
+            <>
+              <span aria-hidden>·</span>
+              <button
+                type="button"
+                onClick={() =>
+                  task.project && navigate({ page: "project", folder: task.project, tab: "chat" })
+                }
+                className="underline-offset-2 hover:underline"
+              >
+                {folderName(task.project)}
+              </button>
+            </>
+          )}
           {running && (
             <Button
               variant="danger"

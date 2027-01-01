@@ -186,7 +186,7 @@ describe("workspace", () => {
       within(tabs)
         .getAllByRole("button")
         .map((b) => b.textContent),
-    ).toEqual(["Tasks", "Changes", "Terminal"]);
+    ).toEqual(["Tasks", "Chat", "Changes", "Terminal"]);
     expect(screen.getByText("Fix paging")).toBeTruthy();
     fireEvent.click(within(tabs).getByRole("button", { name: "Changes" }));
     await settle();
@@ -238,6 +238,104 @@ describe("workspace", () => {
     } finally {
       quiet.mockRestore();
     }
+  });
+
+  it("starts a chat about a project picked in the ask box, listing only projects that are here", async () => {
+    const { store, calls } = start({
+      answer: (url, init) =>
+        url === "/api/tasks" && init?.method === "POST"
+          ? json(
+              {
+                ...JSON.parse(String(init.body)),
+                id: "c9",
+                status: "working",
+                doer: "anthropic",
+                reviewer: "openai",
+                verdicts: [],
+                usage: { inputTokens: 0, outputTokens: 0 },
+                createdAt: 1,
+                updatedAt: 1,
+              },
+              201,
+            )
+          : undefined,
+    });
+    act(() =>
+      store.dispatch({
+        type: "projects",
+        projects: [
+          ...projects,
+          { folder: "/media/usb/old", name: "old", source: "app", missing: true },
+        ],
+      }),
+    );
+    await act(async () => store.dispatch({ type: "connection", connected: true }));
+    const picker = screen.getByLabelText("Project to ask about") as HTMLSelectElement;
+    expect([...picker.options].map((o) => o.textContent)).toEqual(["No project", "shop", "blog"]);
+    fireEvent.change(picker, { target: { value: "/home/mit/shop" } });
+    const box = screen.getByLabelText("What should Crosswise do?");
+    expect(box.getAttribute("placeholder")).toContain("Ask about shop.");
+    fireEvent.change(box, { target: { value: "Where is checkout?" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    });
+    expect(calls.find((c) => c.url === "/api/tasks")?.body).toEqual({
+      ask: "Where is checkout?",
+      project: "/home/mit/shop",
+    });
+    await settle();
+    expect(location.hash).toBe("#/chats/c9");
+  });
+
+  it("lists a project's own chats on its Chat tab and starts them there", async () => {
+    const { store, calls } = start({
+      hash: `#/p/${encodeURIComponent("/home/mit/shop")}/chat`,
+      answer: (url, init) =>
+        url === "/api/tasks" && init?.method === "POST"
+          ? json({ error: "stop here" }, 400)
+          : undefined,
+    });
+    const chat = (id: string, ask: string, project?: string) => ({
+      id,
+      ask,
+      status: "done" as const,
+      doer: "anthropic" as const,
+      reviewer: "openai" as const,
+      verdicts: [],
+      usage: { inputTokens: 0, outputTokens: 0 },
+      createdAt: 0,
+      updatedAt: 0,
+      ...(project ? { project } : {}),
+    });
+    act(() =>
+      store.dispatch({
+        type: "snapshot",
+        tasks: [
+          chat("a", "Where is checkout?", "/home/mit/shop"),
+          chat("b", "Blog question", "/home/mit/blog"),
+          chat("c", "No project"),
+        ],
+        approvals: [],
+        queue: queue([]),
+        projects,
+      }),
+    );
+    await act(async () => store.dispatch({ type: "connection", connected: true }));
+    expect(await screen.findByText("Where is checkout?")).toBeTruthy();
+    expect(screen.queryByText("Blog question")).toBeNull();
+    expect(screen.queryByText("No project")).toBeNull();
+    // The project is fixed here, so there's nothing to pick.
+    expect(screen.queryByLabelText("Project to ask about")).toBeNull();
+    fireEvent.change(screen.getByLabelText("What should Crosswise do?"), {
+      target: { value: "How is it tested?" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    });
+    expect(calls.find((c) => c.url === "/api/tasks")?.body).toEqual({
+      ask: "How is it tested?",
+      project: "/home/mit/shop",
+    });
   });
 
   it("says when a linked project isn't there", async () => {
