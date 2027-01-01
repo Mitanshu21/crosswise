@@ -216,11 +216,11 @@ function TaskRow({
 }) {
   const title = item.ask.split("\n")[0];
   return (
-    <div className="flex items-center gap-3 bg-white px-3 py-2.5 hover:bg-zinc-50 dark:bg-zinc-950 dark:hover:bg-zinc-900">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 bg-white px-3 py-2.5 hover:bg-zinc-50 dark:bg-zinc-950 dark:hover:bg-zinc-900">
       <button
         type="button"
         onClick={onOpen}
-        className="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-sky-500"
+        className="flex min-w-0 flex-[1_1_20rem] items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-sky-500"
       >
         <span
           className={`w-28 shrink-0 rounded-full px-2 py-0.5 text-center text-xs font-medium whitespace-nowrap ${pill(item.status)}`}
@@ -235,21 +235,23 @@ function TaskRow({
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium">{title}</span>
-          <span className="block truncate text-xs text-zinc-500 dark:text-zinc-400">
+          <span className="line-clamp-2 text-xs text-zinc-500 dark:text-zinc-400">
             {rowLine(item)}
           </span>
         </span>
       </button>
-      {item.status === "ready" && (
-        <Button
-          variant="primary"
-          className="h-8 shrink-0"
-          onClick={() => void run(() => api.queue.act(item.id, "merge"))}
-        >
-          Merge
-        </Button>
-      )}
-      <QueueFixButton item={item} onError={onError} />
+      <div className="ml-auto flex shrink-0 gap-2">
+        {item.status === "ready" && (
+          <Button
+            variant="primary"
+            className="h-8 shrink-0"
+            onClick={() => void run(() => api.queue.act(item.id, "merge"))}
+          >
+            Merge
+          </Button>
+        )}
+        <QueueFixButton item={item} onError={onError} />
+      </div>
     </div>
   );
 }

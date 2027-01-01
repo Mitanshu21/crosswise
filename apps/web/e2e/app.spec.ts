@@ -10,6 +10,15 @@ const isPhone = () => test.info().project.name === "phone";
 
 const shop = encodeURIComponent("/home/mit/shop");
 
+/** The text shows in full: on screen, and not cut off with an ellipsis. */
+async function expectWhole(text: ReturnType<Page["getByText"]>) {
+  await expect(text).toBeVisible();
+  const cut = await text.evaluate(
+    (el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1,
+  );
+  expect(cut, "the text is cut off").toBe(false);
+}
+
 test.beforeEach(async ({ page }) => {
   await page.request.post("/__reset");
   // Any error the page throws fails the test it happened in.
@@ -22,16 +31,17 @@ test.describe("why a task waits, and the fix", () => {
   test("Home names the reason and starts the task from the last commit", async ({ page }) => {
     await page.goto("/#/");
     const needs = page.getByRole("region", { name: "Needs you" });
-    await expect(needs.getByText("Uncommitted files")).toBeVisible();
+    await expect(needs.getByText("Uncommitted files", { exact: true })).toBeVisible();
     await expect(
       needs.getByText("shop · 31 uncommitted files, still changing: another app may be editing"),
     ).toBeVisible();
     await expect(needs.getByText("Waiting on you", { exact: true })).toHaveCount(0);
+    await expectWhole(needs.getByText(/^shop · 31 uncommitted files/));
 
     await needs.getByRole("button", { name: "Use last commit" }).click();
     await expect.poll(() => posted(page, "/api/queue/w1/from-last-commit")).toHaveLength(1);
     // The task is queued now, so it leaves the list of things that need him.
-    await expect(needs.getByText("Uncommitted files")).toHaveCount(0);
+    await expect(needs.getByText("Uncommitted files", { exact: true })).toHaveCount(0);
   });
 
   test("a task that made no changes offers a chat, which opens with the answer on its way", async ({
@@ -108,16 +118,21 @@ test.describe("typing and keys", () => {
   test("the task box adds on Enter, and a question goes to a chat", async ({ page }) => {
     await page.goto(`/#/p/${shop}/tasks`);
     const box = page.getByRole("textbox", { name: "A coding task for shop" });
+    // The task list below has its own Ask in Chat, for a task that made no changes.
+    const form = page.locator("form").filter({ has: box });
+    await expectWhole(
+      page.getByText("31 uncommitted files, still changing: another app may be editing"),
+    );
     await box.fill("Add a dark mode toggle");
     await expect(page.getByText(/This reads like a question/)).toHaveCount(0);
-    if (isPhone()) await page.getByRole("button", { name: "Add to queue" }).click();
+    if (isPhone()) await form.getByRole("button", { name: "Add to queue" }).click();
     else await box.press("Enter");
     await expect.poll(async () => (await posted(page, "/api/queue")).length).toBe(1);
     await expect(box).toHaveValue("");
 
     await box.fill("what tech stack we're using");
     await expect(page.getByText(/This reads like a question/)).toBeVisible();
-    if (isPhone()) await page.getByRole("button", { name: "Ask in Chat" }).click();
+    if (isPhone()) await form.getByRole("button", { name: "Ask in Chat" }).click();
     else await box.press("Enter");
     await expect.poll(async () => (await posted(page, "/api/tasks")).length).toBe(1);
     expect((await posted(page, "/api/queue")).length).toBe(1);
@@ -162,7 +177,8 @@ test.describe("every screen", () => {
   for (const [name, path, marker] of screens) {
     test(`${name} opens, fits the screen, and names every control`, async ({ page }) => {
       await page.goto(path);
-      await expect(page.getByText(marker, { exact: false }).first()).toBeVisible();
+      // The desktop sidebar is still in the page on a phone, hidden, so look for what shows.
+      await expect(page.getByText(marker).filter({ visible: true }).first()).toBeVisible();
       // Nothing wider than the screen, so a phone never scrolls sideways.
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
