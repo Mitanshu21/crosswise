@@ -29,6 +29,10 @@
     "./queue": {
       "types": "./dist/queue/types.d.ts",
       "default": "./dist/queue/types.js"
+    },
+    "./projects": {
+      "types": "./dist/projects.d.ts",
+      "default": "./dist/projects.js"
     }
   },
   "devDependencies": {

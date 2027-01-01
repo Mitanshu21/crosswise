@@ -254,6 +254,48 @@ describe("QueueService", () => {
     expect((await until(service, id, ["ready"])).base?.sha).toBe(sh(folder, "rev-parse", "HEAD"));
   });
 
+  it("waits for a first commit in a folder just made with git init", async () => {
+    rmSync(join(project, ".git"), { recursive: true, force: true });
+    rmSync(join(project, "README.md"));
+    sh(project, "init", "-q", "-b", "main");
+    sh(project, "config", "user.email", "me@example.com");
+    sh(project, "config", "user.name", "Me");
+    const agent = new FakeAgent("anthropic", writes("c.txt", "c\n"));
+    const { service, project: folder } = await setup({ anthropic: agent });
+    const { id } = service.add(folder, "Add c.txt");
+    const blocked = await until(service, id, ["blocked"]);
+    expect(blocked.note).toBe(
+      "app has no commits yet. Make a first commit, and the task starts by itself.",
+    );
+    expect(agent.requests).toHaveLength(0);
+    writeFileSync(join(folder, "README.md"), "# App\n");
+    sh(folder, "add", ".");
+    sh(folder, "commit", "-q", "-m", "Start");
+    expect((await until(service, id, ["ready"])).base?.sha).toBe(sh(folder, "rev-parse", "HEAD"));
+  });
+
+  it("cancels a task while its setup command runs, without starting the agent", async () => {
+    const agent = new FakeAgent("anthropic", writes("c.txt", "c\n"));
+    const { service, project: folder, processes } = await setup({ anthropic: agent });
+    service.setSettings(folder, { setup: `node -e "setTimeout(() => {}, 5000)"` });
+    const { id } = service.add(folder, "Add c.txt");
+    for (let i = 0; i < 200 && !processes.list().some((p) => p.status === "running"); i++)
+      await new Promise((r) => setTimeout(r, 25));
+    service.cancel(id);
+    const item = await until(service, id, ["cancelled", "parked"]);
+    expect(item.status).toBe("cancelled");
+    expect(agent.requests).toHaveLength(0);
+  });
+
+  it("doesn't start the agent when Crosswise stops while a task's folder is made", async () => {
+    const agent = new FakeAgent("anthropic", writes("c.txt", "c\n"));
+    const { service, project: folder } = await setup({ anthropic: agent });
+    const { id } = service.add(folder, "Add c.txt");
+    await service.close();
+    expect(service.get(id)?.status).toBe("queued");
+    expect(agent.requests).toHaveLength(0);
+  });
+
   it("flags sensitive paths and commits with the project's hooks off", async () => {
     const marker = join(top, "hook-ran");
     writeFileSync(join(project, ".git", "hooks", "pre-commit"), `#!/bin/sh\ntouch ${marker}\n`, {
@@ -276,6 +318,8 @@ describe("QueueService", () => {
     const agent = new FakeAgent("anthropic", (request, call) => {
       if (call === 1) {
         return new Promise((_, reject) => {
+          // Like a real CLI, it stops at once on a signal that's already aborted.
+          if (request.signal?.aborted) return reject(request.signal.reason);
           request.signal?.addEventListener("abort", () => reject(request.signal?.reason));
         });
       }
@@ -422,6 +466,8 @@ describe("QueueService", () => {
       "anthropic",
       (request) =>
         new Promise((_, reject) => {
+          // Like a real CLI, it stops at once on a signal that's already aborted.
+          if (request.signal?.aborted) return reject(request.signal.reason);
           request.signal?.addEventListener("abort", () => reject(request.signal?.reason));
         }),
     );
@@ -479,6 +525,8 @@ describe("QueueService", () => {
       "anthropic",
       (request) =>
         new Promise((_, reject) => {
+          // Like a real CLI, it stops at once on a signal that's already aborted.
+          if (request.signal?.aborted) return reject(request.signal.reason);
           request.signal?.addEventListener("abort", () => reject(request.signal?.reason));
         }),
     );
@@ -516,7 +564,10 @@ describe("QueueService", () => {
     const agent = new FakeAgent(
       "anthropic",
       ({ signal }) =>
-        new Promise((done) => signal?.addEventListener("abort", () => done("Stopped"))),
+        new Promise((done) => {
+          if (signal?.aborted) return done("Stopped");
+          signal?.addEventListener("abort", () => done("Stopped"));
+        }),
     );
     const first = await setup({ anthropic: agent }, [pass], { store: fileQueueStore(file) });
     const { id } = first.service.add(first.project, "Never finishes");

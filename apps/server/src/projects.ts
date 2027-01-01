@@ -2,8 +2,17 @@ import { randomBytes } from "node:crypto";
 import { mkdir, open, readdir, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { CommandRules, ProcessManager } from "@crosswise/shell";
-import { GitError, git } from "./queue/git.js";
-import type { QueueService } from "./queue/service.js";
+import {
+  changedFiles,
+  currentBranch,
+  GitError,
+  git,
+  projectGit,
+  pushBranch,
+  unpushedCommits,
+} from "./queue/git.js";
+import { QueueError, type QueueService } from "./queue/service.js";
+import type { ProjectGit } from "./queue/types.js";
 
 export interface ProjectInfo {
   /** The real path. */
@@ -15,6 +24,20 @@ export interface ProjectInfo {
   /** An added folder that isn't there now, like an unplugged drive. Its tasks wait for it. */
   missing?: boolean;
 }
+
+/** What a project's Changes tab shows. */
+export interface ProjectChanges {
+  files: Array<{ status: string; path: string }>;
+  /** True when there are more files than listed. */
+  more: boolean;
+  /** Commits origin doesn't have; left out when origin has no such branch. */
+  commits?: Array<{ sha: string; subject: string }>;
+}
+
+/** Most uncommitted files listed for one project. */
+const MAX_FILES = 300;
+/** Projects whose git status is read at the same time. */
+const GIT_AT_ONCE = 4;
 
 export class ProjectError extends Error {
   constructor(
@@ -60,6 +83,7 @@ const SKIP = new Set(["node_modules", "Library", "Applications", "Pictures", "Mu
  */
 export class Projects {
   readonly #options: ProjectsOptions;
+  #gitRead: Promise<ProjectGit[]> | undefined;
   /** Copied, since the list given may be the live one of commands, which grows as folders are added. */
   readonly #startup: string[];
   #added: Saved[] = [];
@@ -111,6 +135,75 @@ export class Projects {
       }),
     );
     return [...startup, ...added];
+  }
+
+  /**
+   * The git status of each project that is here now. A few projects are read at a time, and
+   * callers that ask while a read is under way share it, so many open pages cost one read.
+   */
+  git(): Promise<ProjectGit[]> {
+    this.#gitRead ??= (async () => {
+      try {
+        const folders = this.list()
+          .filter((p) => !p.missing)
+          .map((p) => p.folder);
+        const out: ProjectGit[] = new Array(folders.length);
+        let next = 0;
+        const worker = async () => {
+          for (let i = next++; i < folders.length; i = next++)
+            out[i] = await projectGit(folders[i] as string);
+        };
+        await Promise.all(Array.from({ length: Math.min(GIT_AT_ONCE, folders.length) }, worker));
+        return out;
+      } finally {
+        this.#gitRead = undefined;
+      }
+    })();
+    return this.#gitRead;
+  }
+
+  /** The files not committed and the commits not pushed in one project. */
+  async changes(folder: string): Promise<ProjectChanges> {
+    this.#present(folder);
+    try {
+      const files = await changedFiles(folder);
+      const branch = await currentBranch(folder);
+      const commits = branch ? await unpushedCommits(folder, branch) : undefined;
+      return {
+        files: files.slice(0, MAX_FILES),
+        more: files.length > MAX_FILES,
+        ...(commits ? { commits } : {}),
+      };
+    } catch (error) {
+      if (error instanceof GitError) throw new ProjectError(409, error.message);
+      throw error;
+    }
+  }
+
+  /** Sends the project's branch to origin, never forced; the queue then marks what went. */
+  async push(folder: string): Promise<void> {
+    this.#present(folder);
+    try {
+      if (this.#options.queue) await this.#options.queue.push(folder);
+      else await pushBranch(folder);
+    } catch (error) {
+      if (error instanceof QueueError) throw new ProjectError(error.status, error.message);
+      if (error instanceof GitError)
+        throw new ProjectError(
+          409,
+          `Push failed: ${error.message.replace(/^git push failed: /, "")}`,
+        );
+      throw error;
+    } finally {
+      // A read that began before the push finished would show the old count; start afresh.
+      this.#gitRead = undefined;
+    }
+  }
+
+  #present(folder: string): void {
+    const project = this.list().find((p) => p.folder === folder);
+    if (!project) throw new ProjectError(404, "No such project");
+    if (project.missing) throw new ProjectError(409, `${project.name} isn't there now`);
   }
 
   /** Adds a git project's top folder. `input` may start with ~ for the home folder. */

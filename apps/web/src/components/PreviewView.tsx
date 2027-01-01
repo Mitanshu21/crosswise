@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { api, type ProcessView } from "../api";
 import { useStore } from "../hooks";
 import { Button } from "./ui";
 
@@ -11,12 +11,16 @@ const previewUrl = (origin: string, ticket?: string) =>
 export function PreviewView({
   origin,
   reserved = [],
+  show,
 }: {
   /** The preview's origin, from `previewOrigin`. */
   origin: string;
   reserved?: readonly number[];
+  /** Keeps only some commands' servers, such as those of one project. */
+  show?: (process: ProcessView) => boolean;
 }) {
-  const processes = useStore((s) => s.processes);
+  const all = useStore((s) => s.processes);
+  const processes = show ? all.filter(show) : all;
   const servers = processes.flatMap((p) =>
     p.ports.filter((port) => !reserved.includes(port)).map((port) => ({ port, process: p })),
   );

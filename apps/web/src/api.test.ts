@@ -82,6 +82,22 @@ describe("connect", () => {
     stop();
   });
 
+  it("keeps the project list from the snapshot and its updates", () => {
+    const store = createStore();
+    const stop = connect(store);
+    const es = FakeEventSource.instances[0];
+    const shop = { folder: "/h/shop", name: "shop", source: "app", addedAt: 1 };
+    es?.emit("snapshot", { tasks: [], approvals: [], projects: [shop] });
+    expect(store.getState().projects).toEqual([shop]);
+    es?.emit("projects", { kind: "projects", projects: [] });
+    expect(store.getState().projects).toEqual([]);
+    // A server without projects leaves the list as it was.
+    es?.emit("projects", { kind: "projects", projects: [shop] });
+    es?.emit("snapshot", { tasks: [], approvals: [] });
+    expect(store.getState().projects).toEqual([shop]);
+    stop();
+  });
+
   it("reconnects with backoff after the browser gives up", async () => {
     vi.stubGlobal(
       "fetch",

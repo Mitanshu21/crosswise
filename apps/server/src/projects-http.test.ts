@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -108,5 +108,51 @@ describe("/api/projects", () => {
     expect((await call("POST", "/projects/remove", {})).status).toBe(400);
     expect((await call("DELETE", "/projects")).status).toBe(405);
     expect((await call("GET", "/projects/other")).status).toBe(404);
+  });
+
+  it("reads a project's git status and changes, and pushes its branch", async () => {
+    const { call, app } = await start();
+    const run = (...args: string[]) => execFileSync("git", ["-C", app, ...args]).toString();
+    run("config", "user.email", "t@example.com");
+    run("config", "user.name", "T");
+    writeFileSync(join(app, "a.txt"), "one\n");
+    run("add", ".");
+    run("commit", "-qm", "first");
+    const remote = `${app}-origin.git`;
+    execFileSync("git", ["init", "-q", "--bare", remote]);
+    run("remote", "add", "origin", remote);
+    const branch = run("rev-parse", "--abbrev-ref", "HEAD").trim();
+    run("push", "-q", "origin", branch);
+    await call("POST", "/projects", { folder: app, confirm: true });
+
+    writeFileSync(join(app, "a.txt"), "two\n");
+    writeFileSync(join(app, "b.txt"), "new\n");
+    run("commit", "-qam", "second");
+    writeFileSync(join(app, "c.txt"), "untracked\n");
+    expect((await call("GET", "/projects/git")).body).toEqual([
+      { folder: app, branch, uncommitted: 2, unpushed: 1, origin: true },
+    ]);
+    const changes = await call("GET", `/projects/changes?folder=${encodeURIComponent(app)}`);
+    expect(changes.body.files).toEqual([
+      { status: "??", path: "b.txt" },
+      { status: "??", path: "c.txt" },
+    ]);
+    expect(changes.body.more).toBe(false);
+    expect(changes.body.commits).toEqual([
+      { sha: expect.stringMatching(/^[0-9a-f]{7,}$/), subject: "second" },
+    ]);
+
+    expect(await call("POST", "/projects/push", { folder: app })).toEqual({
+      status: 200,
+      body: { ok: true },
+    });
+    expect((await call("GET", "/projects/git")).body[0].unpushed).toBe(0);
+    expect(execFileSync("git", ["-C", remote, "log", "--format=%s", branch]).toString()).toBe(
+      "second\nfirst\n",
+    );
+
+    expect((await call("GET", "/projects/changes")).status).toBe(400);
+    expect((await call("GET", "/projects/changes?folder=/nope")).status).toBe(404);
+    expect((await call("POST", "/projects/push", { folder: "/nope" })).status).toBe(404);
   });
 });
