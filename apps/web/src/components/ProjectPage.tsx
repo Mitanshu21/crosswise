@@ -3,7 +3,7 @@ import { api, type Features, type ProcessView, previewOrigin } from "../api";
 import { GitRefreshContext, useStore } from "../hooks";
 import { navigate, type ProjectTab } from "../routes";
 import { isActive } from "../store";
-import type { ProjectChanges as Changes, ProjectInfo } from "../types";
+import type { ProjectChanges as Changes, ProjectInfo, Vendor } from "../types";
 import { plural, within } from "../workspace";
 import { Composer } from "./Composer";
 import { PreviewView } from "./PreviewView";
@@ -60,6 +60,7 @@ export function ProjectPage({
         {settingsOpen && (
           <ProjectSettingsPanel
             project={project}
+            models={features?.models}
             queueOn={queueOn}
             canRemove={Boolean(features?.addProjects) && project.source === "app"}
           />
@@ -93,7 +94,7 @@ export function ProjectPage({
             {current === "tasks" ? (
               <ProjectTasks project={folder} taskId={task} onOpen={(id) => go("tasks", id)} />
             ) : current === "chat" ? (
-              <ProjectChats folder={folder} />
+              <ProjectChats folder={folder} models={features?.models} />
             ) : current === "changes" ? (
               <ProjectChanges folder={folder} />
             ) : current === "terminal" ? (
@@ -197,10 +198,12 @@ function Header({
 
 function ProjectSettingsPanel({
   project,
+  models,
   queueOn,
   canRemove,
 }: {
   project: ProjectInfo;
+  models?: Vendor[] | undefined;
   queueOn: boolean;
   canRemove: boolean;
 }) {
@@ -229,7 +232,7 @@ function ProjectSettingsPanel({
       aria-label="Project settings"
       className="space-y-5 rounded-xl border border-zinc-200 p-4 dark:border-zinc-800"
     >
-      {queueOn && !project.missing && <ProjectSettings project={project.folder} />}
+      {queueOn && !project.missing && <ProjectSettings project={project.folder} models={models} />}
       {canRemove ? (
         <div className="space-y-2">
           <h2 className="text-sm font-medium">Remove from Crosswise</h2>
@@ -361,12 +364,16 @@ function ProjectChanges({ folder }: { folder: string }) {
 }
 
 /** Chats about this project, which can read its code, and the box to start one. */
-function ProjectChats({ folder }: { folder: string }) {
+function ProjectChats({ folder, models }: { folder: string; models?: Vendor[] | undefined }) {
   const tasks = useStore((s) => s.tasks);
   const chats = useMemo(() => tasks.filter((t) => t.project === folder), [tasks, folder]);
   return (
     <div className="space-y-6">
-      <Composer project={folder} onCreated={(task) => navigate({ page: "chats", id: task.id })} />
+      <Composer
+        project={folder}
+        {...(models ? { models } : {})}
+        onCreated={(task) => navigate({ page: "chats", id: task.id })}
+      />
       {chats.length === 0 ? (
         <p className="py-6 text-center text-sm text-zinc-500 dark:text-zinc-400">
           Ask about this project and both models can read its code to answer.

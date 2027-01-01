@@ -108,43 +108,75 @@ export function findCommand(name, env, extra = []) {
   return extra.find((path) => existsSync(path));
 }
 
+const HOW_TO = {
+  claude:
+    "install Claude Code and sign in by running claude once, or run ant auth login, or set ANTHROPIC_API_KEY",
+  gpt: "install Codex and run codex login, or set OPENAI_API_KEY",
+};
+
 /**
  * How each side reaches its model: what you set wins, then an API key, then the CLI you're
- * signed in to. Returns the settings to add, a line for each side, and what's missing.
+ * signed in to. With only one found, that one reviews its own work. Returns the settings to add,
+ * a line for each side, and what's missing when neither is found.
  */
 export function chooseModels(env, { has, antProfile }) {
   const set = {};
-  const lines = [];
-  const missing = [];
-  if (env.CROSSWISE_CLAUDE_CODE !== undefined) {
-    lines.push(
-      env.CROSSWISE_CLAUDE_CODE === "1"
+  const claude = () => {
+    if (env.CROSSWISE_CLAUDE_CODE !== undefined) {
+      return env.CROSSWISE_CLAUDE_CODE === "1"
         ? "Claude: your Claude Code sign-in"
-        : "Claude: the Anthropic API",
-    );
-  } else if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_PROFILE) {
-    lines.push("Claude: the Anthropic API, with your key");
-  } else if (has("claude")) {
-    set.CROSSWISE_CLAUDE_CODE = "1";
-    lines.push("Claude: your Claude Code sign-in");
-  } else if (antProfile) {
-    lines.push("Claude: the Anthropic API, with your ant sign-in");
-  } else {
-    missing.push(
-      "Claude: install Claude Code and sign in by running claude once, or run ant auth login, or set ANTHROPIC_API_KEY.",
-    );
+        : "Claude: the Anthropic API";
+    }
+    if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_PROFILE) {
+      return "Claude: the Anthropic API, with your key";
+    }
+    if (has("claude")) {
+      set.CROSSWISE_CLAUDE_CODE = "1";
+      return "Claude: your Claude Code sign-in";
+    }
+    if (antProfile) return "Claude: the Anthropic API, with your ant sign-in";
+    return undefined;
+  };
+  const gpt = () => {
+    if (env.CROSSWISE_CODEX !== undefined) {
+      return env.CROSSWISE_CODEX === "1" ? "GPT: your Codex sign-in" : "GPT: the OpenAI API";
+    }
+    if (env.OPENAI_API_KEY) return "GPT: the OpenAI API, with your key";
+    if (has("codex")) {
+      set.CROSSWISE_CODEX = "1";
+      return "GPT: your Codex sign-in";
+    }
+    return undefined;
+  };
+  const chosen = env.CROSSWISE_ONE_AI?.trim().toLowerCase();
+  const found = {
+    claude: chosen === "gpt" ? undefined : claude(),
+    gpt: chosen === "claude" ? undefined : gpt(),
+  };
+  if (chosen === "claude" || chosen === "gpt") {
+    return found[chosen]
+      ? { set, lines: [found[chosen]], missing: [] }
+      : {
+          set,
+          lines: [],
+          missing: [`${chosen === "claude" ? "Claude" : "GPT"}: ${HOW_TO[chosen]}.`],
+        };
   }
-  if (env.CROSSWISE_CODEX !== undefined) {
-    lines.push(env.CROSSWISE_CODEX === "1" ? "GPT: your Codex sign-in" : "GPT: the OpenAI API");
-  } else if (env.OPENAI_API_KEY) {
-    lines.push("GPT: the OpenAI API, with your key");
-  } else if (has("codex")) {
-    set.CROSSWISE_CODEX = "1";
-    lines.push("GPT: your Codex sign-in");
-  } else {
-    missing.push("GPT: install Codex and run codex login, or set OPENAI_API_KEY.");
+  if (found.claude && found.gpt) return { set, lines: [found.claude, found.gpt], missing: [] };
+  const only = found.claude ? "claude" : found.gpt ? "gpt" : undefined;
+  if (!only) {
+    return { set, lines: [], missing: [`Claude: ${HOW_TO.claude}.`, `GPT: ${HOW_TO.gpt}.`] };
   }
-  return { set, lines, missing };
+  const [name, other] = only === "claude" ? ["Claude", "gpt"] : ["GPT", "claude"];
+  set.CROSSWISE_ONE_AI = only;
+  return {
+    set,
+    lines: [
+      found[only],
+      `Only ${name} found, so ${name} reviews its own work in a fresh session: a same-AI review, which catches less than a second AI. To add ${other === "gpt" ? "GPT" : "Claude"}, ${HOW_TO[other]}.`,
+    ],
+    missing: [],
+  };
 }
 
 export function readSettings(file) {
@@ -298,7 +330,9 @@ export function start(argv, deps = {}) {
     return 0;
   }
   if (nodeTooOld(nodeVersion)) {
-    return fail(`Crosswise needs Node ${MIN_NODE.join(".")} or newer; this is ${nodeVersion}.`);
+    return fail(
+      `Crosswise needs Node ${MIN_NODE.join(".")} or newer; this is ${nodeVersion}. With nvm, run nvm install here, which reads .nvmrc.`,
+    );
   }
   const git = findCommand("git", env);
   if (!git) return fail("Crosswise needs git, for its task queue. Install git and try again.");
@@ -329,7 +363,7 @@ export function start(argv, deps = {}) {
   if (models.missing.length > 0) {
     return fail(
       [
-        "Crosswise needs both Claude and GPT, so one side of each check can review the other.",
+        "Crosswise needs Claude, GPT or both. With both, each checks the other's work.",
         ...models.missing,
       ].join("\n  "),
     );

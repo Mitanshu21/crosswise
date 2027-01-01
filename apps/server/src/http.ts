@@ -58,6 +58,8 @@ export interface HttpOptions {
 
 export interface Features {
   github: boolean;
+  /** The AIs set up. With one, it reviews its own work. */
+  models?: readonly ("anthropic" | "openai")[];
   brief: { at: string; timeZone: string } | null;
   /** The normal link through Tailscale, and the address the fallback link uses, when it's on. */
   tailnet?: { url: string; ip?: string };
@@ -192,6 +194,12 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
         if (!ask.trim()) throw new HttpError(400, "ask must be a non-empty string");
         if (body.doer !== undefined && !VENDORS.has(String(body.doer))) {
           throw new HttpError(400, "doer must be anthropic or openai");
+        }
+        if (body.doer !== undefined && !tasks.models().includes(body.doer as Vendor)) {
+          throw new HttpError(
+            400,
+            `${body.doer === "anthropic" ? "Claude" : "GPT"} isn't set up here`,
+          );
         }
         let project: string | undefined;
         if (body.project !== undefined) {
@@ -595,7 +603,10 @@ async function queueRoute(
   }
   if (first === "settings" && !action && method === "PUT") {
     const body = await readJson(req);
-    const settings = { setup: body.setup, test: body.test } as Record<string, unknown>;
+    const settings = { setup: body.setup, test: body.test, review: body.review } as Record<
+      string,
+      unknown
+    >;
     return json(res, 200, queue.setSettings(text(body, "project"), settings as never));
   }
   if (!first || ["git", "pause", "resume", "push", "settings"].includes(first)) {

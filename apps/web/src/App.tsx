@@ -180,7 +180,12 @@ export function App() {
     );
   } else if (route.page === "home") {
     page = (
-      <Home canAddProjects={canAdd} onAddProject={() => setAdding(true)} onCreated={onCreated} />
+      <Home
+        canAddProjects={canAdd}
+        onAddProject={() => setAdding(true)}
+        onCreated={onCreated}
+        models={features?.models}
+      />
     );
   }
 

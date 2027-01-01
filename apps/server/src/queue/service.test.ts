@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CodeRequest, CodeResult, CodingAgent, Vendor } from "@crosswise/core";
-import { EventBus } from "@crosswise/core";
+import { EventBus, SAME_AI_REVIEW } from "@crosswise/core";
 import { ScriptedProvider } from "@crosswise/core/testing";
 import { CommandRules, fileRuleStore, ProcessManager } from "@crosswise/shell";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -157,6 +157,44 @@ describe("QueueService", () => {
     );
     expect(existsSync(ready.folder as string)).toBe(false);
     expect(sh(folder, "branch", "--list", ready.branch as string)).toBe("");
+  });
+
+  it("has the same AI review when the project is set that way, without the editor's summary", async () => {
+    const agent = new FakeAgent("anthropic", writes("hello.txt", "hello\n"));
+    const { service, reviewers, project: folder } = await setup({ anthropic: agent });
+    expect(() => service.setSettings(folder, { review: "both" as never })).toThrow(
+      "review must be same or other",
+    );
+    expect(service.setSettings(folder, { test: "true", review: "same" })).toEqual({
+      test: "true",
+      review: "same",
+    });
+    const { id } = service.add(folder, "Add hello.txt saying hello");
+    const ready = await until(service, id, ["ready", "parked"]);
+    expect(ready).toMatchObject({ status: "ready", doer: "anthropic", reviewer: "anthropic" });
+    expect(reviewers.openai.requests).toHaveLength(0);
+    const [review] = reviewers.anthropic.requests;
+    expect(review?.system).toContain(SAME_AI_REVIEW);
+    expect(review?.messages[0]?.content).toContain("+hello");
+    expect(review?.messages[0]?.content).not.toContain("Wrote hello.txt.");
+
+    // Set back to the other AI, the next task gets GPT again.
+    expect(service.setSettings(folder, { test: "true", review: "other" })).toEqual({
+      test: "true",
+    });
+    expect(service.add(folder, "Another").reviewer).toBe("openai");
+  });
+
+  it("has the one AI there is review its own changes", async () => {
+    const agent = new FakeAgent("openai", writes("hello.txt", "hello\n"));
+    const gpt = new ScriptedProvider("openai", [pass]);
+    const { service, project: folder } = await setup({ openai: agent }, [], {
+      reviewers: { openai: gpt },
+    });
+    const { id } = service.add(folder, "Add hello.txt saying hello");
+    const ready = await until(service, id, ["ready", "parked"]);
+    expect(ready).toMatchObject({ status: "ready", doer: "openai", reviewer: "openai" });
+    expect(gpt.requests[0]?.system).toContain(SAME_AI_REVIEW);
   });
 
   it("sends a change back once with the reviewer's issues, then accepts the fix", async () => {
