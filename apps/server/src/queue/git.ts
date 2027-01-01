@@ -20,6 +20,9 @@ export interface DiffStat {
   removed: number;
   /** The changed paths, at most 200. */
   paths: string[];
+  /** Files deleted, and files git counts no lines in, such as images. */
+  deleted?: number;
+  binary?: number;
 }
 
 /** Settings given to every git call: no pager, no prompt, and no hooks from the repository. */
@@ -130,15 +133,27 @@ export async function changedFiles(cwd: string): Promise<Array<{ status: string;
 
 export async function diffStat(cwd: string, from: string, to: string): Promise<DiffStat> {
   const out = await git(cwd, ["diff", "--numstat", "-z", "--no-renames", from, to, "--"]);
-  const stat: DiffStat = { files: 0, added: 0, removed: 0, paths: [] };
+  const stat: DiffStat = { files: 0, added: 0, removed: 0, paths: [], deleted: 0, binary: 0 };
   for (const line of out.split("\0")) {
     const match = /^(\d+|-)\t(\d+|-)\t(.+)$/s.exec(line);
     if (!match) continue;
     stat.files++;
+    if (match[1] === "-") stat.binary = (stat.binary ?? 0) + 1;
     stat.added += match[1] === "-" ? 0 : Number(match[1]);
     stat.removed += match[2] === "-" ? 0 : Number(match[2]);
     if (stat.paths.length < 200) stat.paths.push(match[3] as string);
   }
+  const deleted = await git(cwd, [
+    "diff",
+    "--name-only",
+    "-z",
+    "--no-renames",
+    "--diff-filter=D",
+    from,
+    to,
+    "--",
+  ]);
+  stat.deleted = deleted.split("\0").filter(Boolean).length;
   return stat;
 }
 

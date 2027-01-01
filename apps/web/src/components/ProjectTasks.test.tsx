@@ -205,10 +205,10 @@ describe("ProjectTasks", () => {
     expect(screen.getByText("That task isn't in the list any more.")).toBeTruthy();
   });
 
-  it("decides by itself: a change becomes a task, with nothing to choose", async () => {
+  it("decides by itself: a change becomes a task; the one choice is when it's reviewed", async () => {
     const { calls } = setup(queue(), () => item({}));
     const box = screen.getByLabelText("Ask about app, or describe a change");
-    // No Ask or Do to press, and no AI picker: the box decides, and the project sets the review.
+    // No Ask or Do to press, and no AI menu: the box decides, and the project says who reviews.
     expect(screen.queryByRole("button", { name: "Ask" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Do" })).toBeNull();
     expect(screen.queryByRole("combobox")).toBeNull();
@@ -221,13 +221,49 @@ describe("ProjectTasks", () => {
       project: "/code/app",
       ask: "Add a toggle",
       doer: "anthropic",
+      review: "auto",
     });
     expect((box as HTMLTextAreaElement).value).toBe("");
+
+    // The Review button: three plain choices, each with its line.
+    const chip = screen.getByRole("button", { name: "Review: Auto" });
+    fireEvent.click(chip);
+    const menu = screen.getByRole("menu", { name: "When to review" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitemradio")
+        .map((b) => b.textContent),
+    ).toEqual([
+      "AutoReviews only big or risky changes. Answers wait for Double-check.",
+      "AlwaysReviews every change and every answer.",
+      "OffOnly the tests check a change. Saves the review's tokens.",
+    ]);
+    expect(
+      within(menu).getByText("The other AI reviews. Change who in Project settings."),
+    ).toBeTruthy();
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: /^Always/ }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("button", { name: "Review: Always" })).toBeTruthy();
     fireEvent.change(box, { target: { value: "Another" } });
     await act(async () => {
       fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
     });
-    expect(calls.filter((c) => c.url === "/api/queue" && c.method === "POST")).toHaveLength(2);
+    expect(
+      calls.filter((c) => c.url === "/api/queue" && c.method === "POST")[1]?.body,
+    ).toMatchObject({
+      ask: "Another",
+      review: "always",
+    });
+  });
+
+  it("starts the Review button on the project's setting, and closes it with Escape", () => {
+    setup(queue({ settings: { "/code/app": { review: "none", reviewer: "same" } } }));
+    fireEvent.click(screen.getByRole("button", { name: "Review: Off" }));
+    expect(
+      screen.getByText("The same AI, in a fresh session, reviews. Change who in Project settings."),
+    ).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("adds a task on Enter, but not on Shift+Enter or while a word is being composed", async () => {
@@ -346,6 +382,7 @@ describe("ProjectTasks", () => {
       ask: "why doesn't the login button work?",
       doer: "anthropic",
       project: "/code/app",
+      review: "auto",
     });
     expect(calls.some((c) => c.url === "/api/queue")).toBe(false);
     // The answer opens in the project, never on the Chats page.
@@ -448,6 +485,22 @@ describe("ProjectTasks", () => {
     expect(screen.getByText("Tests passed; not reviewed, as you chose")).toBeTruthy();
     expect(screen.getByText("Not checked: no tests set, and you chose no review")).toBeTruthy();
     expect(screen.queryByText(/GPT's review passed/)).toBeNull();
+  });
+
+  it("says on the row and the task why Auto skipped the review", () => {
+    const skipped = {
+      tests: { ok: true, output: "" },
+      reviewNote: "Review skipped: 4 lines in 1 file, tests passed",
+      refused: [],
+      declined: [],
+    };
+    const list = setup(queue({ items: [item({ status: "ready", attempts: [skipped] })] }));
+    expect(screen.getByText("Review skipped: 4 lines in 1 file, tests passed")).toBeTruthy();
+    list.view.unmount();
+    setup(queue({ items: [item({ status: "ready", attempts: [skipped] })] }), undefined, "q1");
+    expect(screen.getByText("Not reviewed")).toBeTruthy();
+    expect(screen.getByText("Review skipped: 4 lines in 1 file, tests passed")).toBeTruthy();
+    expect(screen.queryByText(/GPT reviews/)).toBeNull();
   });
 
   it("shows Not reviewed on an opened task that skipped review", () => {
@@ -634,40 +687,44 @@ describe("ProjectPage", () => {
     });
   });
 
-  it("lets a project have the same AI review, and says so on its tasks", async () => {
+  it("reviews changes on Auto by default, and saves when and who with the commands", async () => {
     location.hash = "#/p/x";
     const { calls } = setupPage(queue({ settings: { "/code/app": { test: "pnpm test" } } }));
     fireEvent.click(screen.getByRole("button", { name: "Project settings" }));
-    const picker = screen.getByLabelText("Reviewed by") as HTMLSelectElement;
-    expect(picker.value).toBe("other");
+    const when = screen.getByLabelText("When to review") as HTMLSelectElement;
+    expect([...when.options].map((o) => o.text)).toEqual([
+      "Auto (recommended)",
+      "Every change",
+      "No review, only the tests",
+    ]);
+    expect(when.value).toBe("auto");
+    expect(screen.getByText(/up to 20 lines in up to 3 files/)).toBeTruthy();
+    const who = screen.getByLabelText("Reviewed by") as HTMLSelectElement;
+    expect(who.value).toBe("other");
     await act(async () => {
-      fireEvent.change(picker, { target: { value: "same" } });
+      fireEvent.change(who, { target: { value: "same" } });
     });
     // The saved commands go along, so picking a reviewer never clears them.
     expect(calls.find((c) => c.url === "/api/queue/settings")?.body).toEqual({
       project: "/code/app",
       test: "pnpm test",
-      review: "same",
+      review: "auto",
+      reviewer: "same",
     });
   });
 
-  it("lets a project skip the review, and says what that means", async () => {
+  it("lets a project skip the review, and hides who reviews then", async () => {
     location.hash = "#/p/x";
     const { calls } = setupPage(queue({ settings: { "/code/app": { test: "pnpm test" } } }));
     fireEvent.click(screen.getByRole("button", { name: "Project settings" }));
-    const picker = screen.getByLabelText("Reviewed by") as HTMLSelectElement;
-    expect([...picker.options].map((o) => o.text)).toEqual([
-      "The other AI (recommended)",
-      "The same AI, in a fresh session",
-      "No review, only the tests",
-    ]);
     await act(async () => {
-      fireEvent.change(picker, { target: { value: "none" } });
+      fireEvent.change(screen.getByLabelText("When to review"), { target: { value: "none" } });
     });
     expect(calls.find((c) => c.url === "/api/queue/settings")?.body).toEqual({
       project: "/code/app",
       test: "pnpm test",
       review: "none",
+      reviewer: "other",
     });
   });
 
@@ -675,7 +732,8 @@ describe("ProjectPage", () => {
     location.hash = "#/p/x";
     setupPage(queue({ settings: { "/code/app": { review: "none" } } }));
     fireEvent.click(screen.getByRole("button", { name: "Project settings" }));
-    expect((screen.getByLabelText("Reviewed by") as HTMLSelectElement).value).toBe("none");
+    expect((screen.getByLabelText("When to review") as HTMLSelectElement).value).toBe("none");
+    expect(screen.queryByLabelText("Reviewed by")).toBeNull();
     expect(screen.getByText(/Only the project's tests check a change/)).toBeTruthy();
   });
 
@@ -683,12 +741,9 @@ describe("ProjectPage", () => {
     location.hash = "#/p/x";
     setupPage(queue(), undefined, ["anthropic"]);
     fireEvent.click(screen.getByRole("button", { name: "Project settings" }));
-    const picker = screen.getByLabelText("Reviewed by") as HTMLSelectElement;
-    // With one AI there's no other to pick: the same AI, or no review.
-    expect([...picker.options].map((o) => o.value)).toEqual(["same", "none"]);
-    expect(picker.value).toBe("same");
+    expect(screen.queryByLabelText("Reviewed by")).toBeNull();
     expect(
-      screen.getByText(/Only Claude is set up, so Claude reviews its own work here, in a/),
+      screen.getByText(/Only Claude is set up, so Claude reviews its own work, in a fresh session/),
     ).toBeTruthy();
   });
 

@@ -217,9 +217,6 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
           project = found.folder;
         }
         const review = reviewChoice(body.review);
-        if (review === "other" && tasks.models().length < 2) {
-          throw new HttpError(400, "Only one AI is set up here, so no other AI can review");
-        }
         return json(
           res,
           201,
@@ -236,6 +233,17 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
       }
       if (method === "POST" && id && action === "cancel" && parts.length === 3) {
         if (!tasks.cancel(id)) throw new HttpError(409, "Task is not running");
+        return json(res, 202, { ok: true });
+      }
+      if (method === "POST" && id && action === "check" && parts.length === 3) {
+        // The review runs on; the app follows it on the live stream.
+        let done: Promise<unknown>;
+        try {
+          done = tasks.check(id);
+        } catch (error) {
+          throw new HttpError(409, error instanceof Error ? error.message : "It can't be checked");
+        }
+        done.catch((error) => console.error("[crosswise] double-check failed:", error));
         return json(res, 202, { ok: true });
       }
     }
@@ -520,10 +528,10 @@ function listProcesses(manager: ProcessManager): ProcessInfo[] {
 }
 
 /** Who reviews a new chat or task: the other AI, the same one afresh, or none; left out, the default. */
-function reviewChoice(value: unknown): "other" | "same" | "none" | undefined {
+function reviewChoice(value: unknown): "auto" | "always" | "none" | undefined {
   if (value === undefined) return undefined;
-  if (value === "other" || value === "same" || value === "none") return value;
-  throw new HttpError(400, "review must be other, same or none");
+  if (value === "auto" || value === "always" || value === "none") return value;
+  throw new HttpError(400, "review must be auto, always or none");
 }
 
 /** A bearer header, or `?token=` only on the event stream, since EventSource cannot set headers. */
@@ -624,10 +632,12 @@ async function queueRoute(
   }
   if (first === "settings" && !action && method === "PUT") {
     const body = await readJson(req);
-    const settings = { setup: body.setup, test: body.test, review: body.review } as Record<
-      string,
-      unknown
-    >;
+    const settings = {
+      setup: body.setup,
+      test: body.test,
+      review: body.review,
+      reviewer: body.reviewer,
+    } as Record<string, unknown>;
     return json(res, 200, queue.setSettings(text(body, "project"), settings as never));
   }
   if (!first || ["git", "pause", "resume", "push", "settings"].includes(first)) {

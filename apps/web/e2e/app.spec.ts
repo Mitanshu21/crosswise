@@ -64,7 +64,12 @@ test.describe("why a task waits, and the fix", () => {
         {
           method: "POST",
           path: "/api/tasks",
-          body: { ask: "Tidy the header", doer: "anthropic", project: "/home/mit/shop" },
+          body: {
+            ask: "Tidy the header",
+            doer: "anthropic",
+            project: "/home/mit/shop",
+            review: "auto",
+          },
         },
       ]);
     // Asked now, so the stopped task goes, and the answer opens in the project, not in Chats.
@@ -176,8 +181,9 @@ test.describe("typing and keys", () => {
     await expectWhole(
       page.getByText("31 uncommitted files, still changing: another app may be editing"),
     );
-    // Nothing to pick: no Ask or Do, and no AI menu.
-    await expect(form.getByRole("button")).toHaveCount(1);
+    // Nothing to pick but when it's reviewed: no Ask or Do, and no AI menu.
+    await expect(form.getByRole("button")).toHaveCount(2);
+    await expect(form.getByRole("button", { name: "Review: Auto" })).toBeVisible();
     await expect(form.getByRole("combobox")).toHaveCount(0);
 
     await box.fill("Add a dark mode toggle");
@@ -190,7 +196,12 @@ test.describe("typing and keys", () => {
         {
           method: "POST",
           path: "/api/queue",
-          body: { project: "/home/mit/shop", ask: "Add a dark mode toggle", doer: "anthropic" },
+          body: {
+            project: "/home/mit/shop",
+            ask: "Add a dark mode toggle",
+            doer: "anthropic",
+            review: "auto",
+          },
         },
       ]);
     await expect(box).toHaveValue("");
@@ -212,7 +223,7 @@ test.describe("typing and keys", () => {
     await page.goto(`/#/p/${shop}/tasks`);
     await page.getByRole("button", { name: "Project settings" }).click();
     await page
-      .getByRole("combobox", { name: "Reviewed by" })
+      .getByRole("combobox", { name: "When to review" })
       .selectOption({ label: "No review, only the tests" });
     await expect
       .poll(async () =>
@@ -221,9 +232,44 @@ test.describe("typing and keys", () => {
       .toHaveLength(1);
     await expect(page.getByText(/Only the project's tests check a change/)).toBeVisible();
     const box = page.getByRole("textbox", { name: "Ask about shop, or describe a change" });
+    const form = page.locator("form").filter({ has: box });
+    // The box starts on the project's setting.
+    await expect(form.getByRole("button", { name: "Review: Off" })).toBeVisible();
     await box.fill("Fix the typo in the footer");
-    await page.locator("form").filter({ has: box }).getByRole("button", { name: "Send" }).click();
+    await form.getByRole("button", { name: "Send" }).click();
     await expect(page.getByText("Claude edits; no review, only the tests")).toBeVisible();
+  });
+
+  test("the Review button offers three plain choices, and Always is sent with the task", async ({
+    page,
+  }) => {
+    await page.goto(`/#/p/${shop}/tasks`);
+    const box = page.getByRole("textbox", { name: "Ask about shop, or describe a change" });
+    const form = page.locator("form").filter({ has: box });
+    await form.getByRole("button", { name: "Review: Auto" }).click();
+    const menu = page.getByRole("menu", { name: "When to review" });
+    await expect(menu.getByRole("menuitemradio")).toHaveCount(3);
+    await expectWhole(
+      menu.getByText("Reviews only big or risky changes. Answers wait for Double-check."),
+    );
+    await expectWhole(menu.getByText("Only the tests check a change. Saves the review's tokens."));
+    await menu.getByRole("menuitemradio", { name: /^Always/ }).click();
+    await expect(menu).toHaveCount(0);
+    await box.fill("Add a footer link");
+    await form.getByRole("button", { name: "Send" }).click();
+    await expect
+      .poll(async () => (await posted(page, "/api/queue"))[0]?.body)
+      .toMatchObject({ ask: "Add a footer link", review: "always" });
+  });
+
+  test("an answer no AI reviewed can be double-checked in one press", async ({ page }) => {
+    await page.goto(`/#/p/${shop}/tasks/a/t2`);
+    await expect(page.getByText("Checkout is in src/checkout.ts.")).toBeVisible();
+    await expectWhole(page.getByText(/No AI reviewed this answer, to save tokens/));
+    await page.getByRole("button", { name: "Double-check with GPT" }).click();
+    await expect.poll(() => posted(page, "/api/tasks/t2/check")).toHaveLength(1);
+    await expect(page.getByText(/Checked by the other model · 85% confident/)).toBeVisible();
+    await expect(page.getByText("960 tokens used")).toBeVisible();
   });
 
   test("the project's answers sit beside its tasks, and one press makes the change", async ({

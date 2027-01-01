@@ -17,7 +17,7 @@ import { ScriptedProvider } from "@crosswise/core/testing";
 import { CommandRules, fileRuleStore, ProcessManager } from "@crosswise/shell";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { uncommitted } from "./git.js";
-import { QueueService, type QueueServiceOptions } from "./service.js";
+import { QueueService, type QueueServiceOptions, settingsFromOld } from "./service.js";
 import { fileQueueStore } from "./store.js";
 import type { QueueItem, QueueStatus } from "./types.js";
 
@@ -125,7 +125,7 @@ describe("QueueService", () => {
   it("edits in a folder of its own, tests, reviews the real diff, and merges on request", async () => {
     const agent = new FakeAgent("anthropic", writes("hello.txt", "hello\n"));
     const { service, reviewers, project: folder } = await setup({ anthropic: agent });
-    service.setSettings(folder, { test: "test -f hello.txt" });
+    service.setSettings(folder, { test: "test -f hello.txt", review: "always" });
     const { id } = service.add(folder, "Add hello.txt saying hello");
 
     const ready = await until(service, id, ["ready", "parked"]);
@@ -163,11 +163,17 @@ describe("QueueService", () => {
     const agent = new FakeAgent("anthropic", writes("hello.txt", "hello\n"));
     const { service, reviewers, project: folder } = await setup({ anthropic: agent });
     expect(() => service.setSettings(folder, { review: "both" as never })).toThrow(
-      "review must be other, same or none",
+      "review must be auto, always or none",
     );
-    expect(service.setSettings(folder, { test: "true", review: "same" })).toEqual({
+    expect(() => service.setSettings(folder, { reviewer: "both" as never })).toThrow(
+      "reviewer must be other or same",
+    );
+    expect(
+      service.setSettings(folder, { test: "true", review: "always", reviewer: "same" }),
+    ).toEqual({
       test: "true",
-      review: "same",
+      review: "always",
+      reviewer: "same",
     });
     const { id } = service.add(folder, "Add hello.txt saying hello");
     const ready = await until(service, id, ["ready", "parked"]);
@@ -179,7 +185,7 @@ describe("QueueService", () => {
     expect(review?.messages[0]?.content).not.toContain("Wrote hello.txt.");
 
     // Set back to the other AI, the next task gets GPT again.
-    expect(service.setSettings(folder, { test: "true", review: "other" })).toEqual({
+    expect(service.setSettings(folder, { test: "true", reviewer: "other" })).toEqual({
       test: "true",
     });
     expect(service.add(folder, "Another").reviewer).toBe("openai");
@@ -257,10 +263,51 @@ describe("QueueService", () => {
     expect(reviewers.openai.requests).toHaveLength(0);
     expect(reviewers.anthropic.requests).toHaveLength(0);
     // A task can still ask for a review over the setting.
-    expect(service.add(folder, "Another", "anthropic", "other").noReview).toBeUndefined();
-    // And back to the other AI: reviewed again.
-    service.setSettings(folder, { review: "other" });
+    expect(service.add(folder, "Another", "anthropic", "always")).toMatchObject({
+      alwaysReview: true,
+    });
+    expect(service.add(folder, "Again", "anthropic", "auto").noReview).toBeUndefined();
+    // And back to Auto: no longer marked unreviewed.
+    service.setSettings(folder, { review: "auto" });
     expect(service.add(folder, "Third", "anthropic").noReview).toBeUndefined();
+  });
+
+  it("in Auto, skips the review of a small change the tests passed, and says why", async () => {
+    const agent = new FakeAgent("anthropic", writes("hello.ts", "export const hello = 1;\n"));
+    const { service, reviewers, project: folder } = await setup({ anthropic: agent });
+    service.setSettings(folder, { test: "true" });
+    const { id, noReview, alwaysReview } = service.add(folder, "Add hello");
+    expect([noReview, alwaysReview]).toEqual([undefined, undefined]);
+    const item = await until(service, id, ["ready", "parked"]);
+    expect(item.status).toBe("ready");
+    expect(item.attempts[0]?.reviewNote).toBe("Review skipped: 1 line in 1 file, tests passed");
+    expect(reviewers.openai.requests).toHaveLength(0);
+  });
+
+  it("in Auto, reviews a change the tests can't check, or one that touches a risky path", async () => {
+    const untested = new FakeAgent("anthropic", writes("hello.ts", "export const hello = 1;\n"));
+    const first = await setup({ anthropic: untested }, [pass]);
+    const a = first.service.add(first.project, "Add hello");
+    const one = await until(first.service, a.id, ["ready", "parked"]);
+    expect(one.attempts[0]?.reviewNote).toBe("Reviewed: no tests are set to check it");
+    expect(first.reviewers.openai.requests).toHaveLength(1);
+
+    const risky = new FakeAgent("anthropic", writes("auth.ts", "export const ok = true;\n"));
+    const second = await setup({ anthropic: risky }, [pass]);
+    second.service.setSettings(second.project, { test: "true" });
+    const b = second.service.add(second.project, "Change auth");
+    const two = await until(second.service, b.id, ["ready", "parked"]);
+    expect(two.attempts[0]?.reviewNote).toBe("Reviewed: it touches auth.ts");
+    expect(second.reviewers.openai.requests).toHaveLength(1);
+  });
+
+  it("keeps a project saved with the same AI reviewing as it was: every change, same AI", () => {
+    const settings = { review: "same" as never, test: "true" };
+    settingsFromOld(settings);
+    expect(settings).toEqual({ review: "always", reviewer: "same", test: "true" });
+    const auto = { test: "true" };
+    settingsFromOld(auto);
+    expect(auto).toEqual({ test: "true" });
   });
 
   it("with no review, sends failing tests back once, then stops", async () => {
@@ -275,15 +322,24 @@ describe("QueueService", () => {
     expect(reviewers.openai.requests).toHaveLength(0);
   });
 
-  it("lets each task pick who reviews, over the project's setting", async () => {
+  it("lets each task choose when it's reviewed, over the project's setting; who is the project's", async () => {
     const { service, project: folder } = await setup({
       anthropic: new FakeAgent("anthropic", writes("a.txt", "a\n")),
     });
-    expect(service.add(folder, "A", "anthropic", "same").reviewer).toBe("anthropic");
-    expect(service.add(folder, "B", "anthropic", "other").reviewer).toBe("openai");
-    service.setSettings(folder, { review: "same" });
-    expect(service.add(folder, "C", "anthropic", "other").reviewer).toBe("openai");
-    expect(service.add(folder, "D", "anthropic").reviewer).toBe("anthropic");
+    expect(service.add(folder, "A", "anthropic")).toMatchObject({ reviewer: "openai" });
+    expect(service.add(folder, "B", "anthropic", "always")).toMatchObject({ alwaysReview: true });
+    expect(service.add(folder, "C", "anthropic", "none")).toMatchObject({ noReview: true });
+    service.setSettings(folder, { review: "always", reviewer: "same" });
+    expect(service.add(folder, "D", "anthropic")).toMatchObject({
+      reviewer: "anthropic",
+      alwaysReview: true,
+    });
+    const auto = service.add(folder, "E", "anthropic", "auto");
+    expect([auto.alwaysReview, auto.noReview, auto.reviewer]).toEqual([
+      undefined,
+      undefined,
+      "anthropic",
+    ]);
   });
 
   it("says the editor waits while the other model reviews", async () => {
@@ -294,7 +350,7 @@ describe("QueueService", () => {
     });
     const agent = new FakeAgent("anthropic", writes("hello.txt", "hello\n"));
     const { service, project: folder } = await setup({ anthropic: agent }, [pass], { bus });
-    service.setSettings(folder, { test: "true" });
+    service.setSettings(folder, { test: "true", review: "always" });
     const { id } = service.add(folder, "Add hello.txt");
     await until(service, id, ["ready"]);
     const tests = seen.indexOf("doer: Running tests");

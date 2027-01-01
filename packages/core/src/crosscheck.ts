@@ -274,6 +274,19 @@ export async function reviewOnce(
   return { verdict, usage: session.usage };
 }
 
+/**
+ * A single review, with no revision, of a finished answer that wasn't reviewed when it was
+ * given: what the person's Double-check runs.
+ */
+export async function reviewAnswer(
+  options: ReviewOnceOptions,
+): Promise<{ verdict: Verdict; usage: Usage }> {
+  const session = createSession(options, REVIEW_SYSTEM);
+  const verdict = await session.review(options.input.result, true);
+  session.reviewerDone();
+  return { verdict, usage: session.usage };
+}
+
 export interface ReviewChangeOptions extends Omit<ReviewOnceOptions, "input"> {
   input: CrossCheckInput & {
     /** The model's own summary of what it did. */

@@ -229,6 +229,12 @@ export function ProjectTasks({
         project={project}
         doers={queueOn ? (queue?.doers ?? []) : []}
         models={models}
+        startReview={queue?.settings[project]?.review ?? "auto"}
+        reviewer={
+          models.length === 1 || queue?.settings[project]?.reviewer === "same"
+            ? "The same AI, in a fresh session,"
+            : "The other AI"
+        }
         onError={(e) => setError(e)}
       />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,20rem)]">
@@ -327,6 +333,8 @@ function rowLine(item: QueueItem): string {
       ? "Tests passed; not reviewed, as you chose"
       : "Not checked: no tests set, and you chose no review";
   }
+  const last = item.attempts.at(-1);
+  if (item.status === "ready" && last && !last.verdict && last.reviewNote) return last.reviewNote;
   if (item.status === "ready")
     return `Tests and ${vendorName[item.reviewer]}'s ${same ? "same-AI " : ""}review passed`;
   if (item.status === "parked" || item.status === "blocked")
@@ -485,6 +493,7 @@ export function ProjectSettings({
         test,
         setup,
         ...(saved.review ? { review: saved.review } : {}),
+        ...(saved.reviewer ? { reviewer: saved.reviewer } : {}),
       });
       setState("saved");
     } catch (error) {
@@ -544,16 +553,18 @@ export function ProjectSettings({
   );
 }
 
-type Review = "other" | "same" | "none";
+type When = "auto" | "always" | "none";
 
-const REVIEW_HINT: Record<Review, string> = {
-  other:
-    "Claude's changes go to GPT and GPT's to Claude, so each is checked by a different model. Answers about this project follow the same choice.",
-  same: "The AI that made a change reviews it in a fresh session, from the diff and test results, not its own account. It catches less than a second AI, and its tasks say Same-AI review.",
-  none: "Only the project's tests check a change, which saves the review's tokens, and its tasks say Not reviewed. With no test command, nothing checks a change before you merge it. Answers are still reviewed.",
+const WHEN_HINT: Record<When, string> = {
+  auto: "Small changes the tests passed skip the review: up to 20 lines in up to 3 files, or documentation up to 200 lines. Larger changes, changes with no tests, and any that delete a file or touch dependencies, CI, secrets, sign-in, payments or migrations are reviewed. Each task says which, and why.",
+  always: "Every change is reviewed, however small, which costs a review's tokens each time.",
+  none: "Only the project's tests check a change, which saves the review's tokens, and its tasks say Not reviewed. With no test command, nothing checks a change before you merge it.",
 };
 
-/** Who reviews this project's changes: the other AI, the same one afresh, or none. */
+const select =
+  "rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900";
+
+/** When this project's changes are reviewed, and by which AI. */
 function ReviewChoice({
   project,
   saved,
@@ -566,14 +577,15 @@ function ReviewChoice({
   const [error, , onError] = useRun();
   const [saving, setSaving] = useState(false);
   const only = models.length === 1 ? models[0] : undefined;
-  const value: Review = saved.review ?? (only ? "same" : "other");
-  const choose = async (review: Review) => {
+  const when: When = saved.review ?? "auto";
+  const who = only || saved.reviewer === "same" ? "same" : "other";
+  const save = async (next: { review: When; reviewer: "other" | "same" }) => {
     setSaving(true);
     try {
       await api.queue.settings(project, {
         ...(saved.test ? { test: saved.test } : {}),
         ...(saved.setup ? { setup: saved.setup } : {}),
-        review,
+        ...next,
       });
     } catch (failure) {
       onError(failure instanceof Error ? failure.message : "Couldn't save who reviews");
@@ -584,23 +596,48 @@ function ReviewChoice({
   const hint = "text-sm text-zinc-500 dark:text-zinc-400";
   return (
     <section aria-label="Who reviews changes" className="space-y-2">
-      <h2 className="text-sm font-medium">Who reviews changes</h2>
+      <h2 className="text-sm font-medium">Review of changes</h2>
       <Problem error={error} />
-      <select
-        aria-label="Reviewed by"
-        value={value}
-        disabled={saving}
-        onChange={(e) => void choose(e.target.value as Review)}
-        className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
-      >
-        {!only && <option value="other">The other AI (recommended)</option>}
-        <option value="same">The same AI, in a fresh session</option>
-        <option value="none">No review, only the tests</option>
-      </select>
+      <div className="flex flex-wrap gap-2">
+        <select
+          aria-label="When to review"
+          value={when}
+          disabled={saving}
+          onChange={(e) => void save({ review: e.target.value as When, reviewer: who })}
+          className={select}
+        >
+          <option value="auto">Auto (recommended)</option>
+          <option value="always">Every change</option>
+          <option value="none">No review, only the tests</option>
+        </select>
+        {!only && when !== "none" && (
+          <select
+            aria-label="Reviewed by"
+            value={who}
+            disabled={saving}
+            onChange={(e) =>
+              void save({ review: when, reviewer: e.target.value as "other" | "same" })
+            }
+            className={select}
+          >
+            <option value="other">By the other AI (recommended)</option>
+            <option value="same">By the same AI, in a fresh session</option>
+          </select>
+        )}
+      </div>
+      <p className={hint}>{WHEN_HINT[when]}</p>
+      {when !== "none" && (
+        <p className={hint}>
+          {only
+            ? `Only ${vendorName[only]} is set up, so ${vendorName[only]} reviews its own work, in a fresh session. Set up ${vendorName[only === "anthropic" ? "openai" : "anthropic"]} too to have each AI check the other.`
+            : who === "same"
+              ? "The AI that made a change reviews it in a fresh session, from the diff and test results, not its own account. It catches less than a second AI, and its tasks say Same-AI review."
+              : "Claude's changes go to GPT and GPT's to Claude, so each is checked by a different model."}
+        </p>
+      )}
       <p className={hint}>
-        {only && value === "same"
-          ? `Only ${vendorName[only]} is set up, so ${vendorName[only]} reviews its own work here, in a fresh session. Set up ${vendorName[only === "anthropic" ? "openai" : "anthropic"]} too to have each AI check the other.`
-          : REVIEW_HINT[value]}
+        Answers to questions aren't reviewed, to save tokens; Double-check on an answer asks for one
+        review.
       </p>
     </section>
   );
@@ -679,8 +716,9 @@ function ItemCard({ item }: { item: QueueItem }) {
             <span className="inline-flex items-center gap-1.5">
               <VendorDot vendor={item.doer} /> {vendorName[item.doer]} edits
             </span>
-            {item.noReview ? (
-              <NoReviewBadge />
+            {item.noReview ||
+            (last && !last.verdict && last.reviewNote?.startsWith("Review skipped")) ? (
+              <NoReviewBadge {...(last?.reviewNote ? { note: last.reviewNote } : {})} />
             ) : (
               <>
                 <span className="inline-flex items-center gap-1.5">
@@ -838,6 +876,9 @@ function AttemptSummary({ attempt }: { attempt: QueueItem["attempts"][number] })
           <Chip tone="amber">{count(attempt.declined.length, "command")} refused</Chip>
         )}
       </div>
+      {attempt.reviewNote && (
+        <p className="text-zinc-600 dark:text-zinc-400">{attempt.reviewNote}</p>
+      )}
       {attempt.summary && (
         <div className="text-zinc-700 [overflow-wrap:anywhere] dark:text-zinc-300">
           <Markdown text={attempt.summary} />

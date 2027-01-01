@@ -33,7 +33,7 @@ export function queueFix(
         title:
           "Ask it as a question about the project: answered here from the code, and this task is removed",
         run: async () => {
-          const chat = await api.createTask(item.ask, item.doer, item.project);
+          const chat = await api.createTask(item.ask, item.doer, item.project, "auto");
           // It's asked now, so the stopped task has nothing left to do.
           await api.queue.discard(item.id);
           openChat(chat);

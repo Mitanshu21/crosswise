@@ -34,6 +34,7 @@ import {
   repoHead,
   uncommitted,
 } from "./git.js";
+import { reviewPlan } from "./review-plan.js";
 import type { QueueStore } from "./store.js";
 import type {
   ProjectSettings,
@@ -181,6 +182,7 @@ export class QueueService {
         this.#requeue(item);
         stopFromNote(item);
       }
+      for (const settings of Object.values(this.#state.settings)) settingsFromOld(settings);
     }
     this.#timer = setInterval(() => void this.#recheck(), this.#options.recheckMs ?? 30_000);
     this.#timer.unref();
@@ -238,7 +240,7 @@ export class QueueService {
 
   /** True when the project is set to have the same AI review its own work. */
   reviewsItself(project: string): boolean {
-    return this.#state.settings[project]?.review === "same";
+    return this.#state.settings[project]?.reviewer === "same";
   }
 
   get(id: string): QueueItem | undefined {
@@ -246,8 +248,8 @@ export class QueueService {
     return item && structuredClone(item);
   }
 
-  /** `review` is who checks the change; left out, the project's setting decides. */
-  add(project: string, ask: string, doer?: Vendor, review?: "other" | "same" | "none"): QueueItem {
+  /** `review` is when the change is reviewed, for this task; left out, the project's setting. */
+  add(project: string, ask: string, doer?: Vendor, review?: "auto" | "always" | "none"): QueueItem {
     const text = ask.trim();
     if (!this.#projects.has(project))
       throw new QueueError(400, "That isn't one of the project folders");
@@ -258,13 +260,9 @@ export class QueueService {
     if (doer && !doers.includes(doer)) throw new QueueError(400, `No coding agent for ${doer}`);
     const vendor = doer ?? (doers[this.#nextDoer++ % doers.length] as Vendor);
     const other = vendor === "anthropic" ? "openai" : "anthropic";
-    if (review === "other" && !this.#options.reviewers[other]) {
-      throw new QueueError(400, `No ${other} model is set up to review`);
-    }
-    const same =
-      review === "same" ||
-      !this.#options.reviewers[other] ||
-      (review === undefined && this.#state.settings[project]?.review === "same");
+    const settings = this.#state.settings[project] ?? {};
+    const same = !this.#options.reviewers[other] || settings.reviewer === "same";
+    const mode = review ?? settings.review ?? "auto";
     const at = this.#now();
     const item: QueueItem = {
       id: this.#options.newId?.() ?? randomUUID(),
@@ -278,10 +276,8 @@ export class QueueService {
       usage: { inputTokens: 0, outputTokens: 0 },
       createdAt: at,
       updatedAt: at,
-      ...(review === "none" ||
-      (review === undefined && this.#state.settings[project]?.review === "none")
-        ? { noReview: true as const }
-        : {}),
+      ...(mode === "none" ? { noReview: true as const } : {}),
+      ...(mode === "always" ? { alwaysReview: true as const } : {}),
     };
     this.#state.items.push(item);
     this.#changed();
@@ -303,18 +299,25 @@ export class QueueService {
     this.#changed();
   }
 
-  /** `review: "other"`, or none, has the other AI review again. */
+  /** `review` is when changes are reviewed, auto by default; `reviewer` is who, the other AI by default. */
   setSettings(
     project: string,
-    settings: Omit<ProjectSettings, "review"> & { review?: "same" | "other" | "none" },
+    settings: Omit<ProjectSettings, "review" | "reviewer"> & {
+      review?: "auto" | "always" | "none";
+      reviewer?: "other" | "same";
+    },
   ): ProjectSettings {
     if (!this.#projects.has(project))
       throw new QueueError(400, "That isn't one of the project folders");
     const clean: ProjectSettings = {};
     const review: unknown = settings.review;
-    if (review !== undefined && review !== "same" && review !== "other" && review !== "none")
-      throw new QueueError(400, "review must be other, same or none");
-    if (review === "same" || review === "none") clean.review = review;
+    if (review !== undefined && review !== "auto" && review !== "always" && review !== "none")
+      throw new QueueError(400, "review must be auto, always or none");
+    if (review === "always" || review === "none") clean.review = review;
+    const reviewer: unknown = settings.reviewer;
+    if (reviewer !== undefined && reviewer !== "other" && reviewer !== "same")
+      throw new QueueError(400, "reviewer must be other or same");
+    if (reviewer === "same") clean.reviewer = "same";
     for (const key of ["setup", "test"] as const) {
       const value = settings[key];
       if (value !== undefined && typeof value !== "string")
@@ -801,8 +804,19 @@ export class QueueService {
       if (limit === "parked") item.attempts.push(attempt);
       return "stop";
     }
-    if (item.noReview) {
-      // The person chose no review: the tests, when there are any, are the only check.
+    const plan = reviewPlan(
+      item.noReview ? "none" : item.alwaysReview ? "always" : "auto",
+      {
+        ...item.change,
+        deleted: item.change.deleted ?? 0,
+        binary: item.change.binary ?? 0,
+        sensitive: item.sensitive,
+      },
+      attempt.tests,
+    );
+    attempt.reviewNote = plan.note;
+    if (!plan.review) {
+      // No review, as the person chose or Auto decided: the tests, if any, are the only check.
       item.attempts.push(attempt);
       if (attempt.tests?.ok ?? true) {
         this.#set(item, "ready");
@@ -1025,6 +1039,17 @@ function hash(text: string): string {
  * Tasks saved before Crosswise kept why a task stopped have only the note it wrote; this reads
  * the reason back from it, so the app can say why and offer the right next step.
  */
+/**
+ * Settings saved before Auto review: "same" then meant the same AI reviews every change. Kept
+ * as it was: every change reviewed, by the same AI.
+ */
+export function settingsFromOld(settings: ProjectSettings): void {
+  if ((settings.review as string) === "same") {
+    settings.review = "always";
+    settings.reviewer = "same";
+  }
+}
+
 export function stopFromNote(item: QueueItem): void {
   if (item.status !== "parked" || item.stop) return;
   const note = item.note ?? "";

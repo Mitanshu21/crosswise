@@ -4,6 +4,7 @@ import {
   BudgetExceededError,
   crossCheck,
   type EventBus,
+  reviewAnswer,
   reviewOnce,
   runAgent,
   TokenBudget,
@@ -37,12 +38,19 @@ export interface TaskView {
   origin?: "brief";
   /** The project folder the chat is about, whose code it can read. */
   project?: string;
-  /** Set when the person chose no review: the answer wasn't checked by an AI. */
+  /** Set when the answer wasn't checked by an AI; Double-check runs the review later. */
   noReview?: true;
+  /** Set while a Double-check runs. */
+  checking?: true;
+  /** Why the last Double-check couldn't finish. */
+  checkError?: string;
 }
 
-/** Who checks the work: the other AI, the same AI in a fresh session, or nobody. */
-export type ReviewChoice = "other" | "same" | "none";
+/**
+ * Whether the answer is reviewed: "always" reviews it; "auto" and "none" leave it unreviewed,
+ * to save tokens, with Double-check to ask for one later. Who reviews is the project's choice.
+ */
+export type ReviewChoice = "auto" | "always" | "none";
 
 export interface ApprovalView {
   id: string;
@@ -115,6 +123,8 @@ interface TaskState {
   view: TaskView;
   controller: AbortController;
   done: Promise<void>;
+  /** What the answer rested on, kept in memory for a later Double-check. */
+  evidence?: string[];
 }
 
 interface PendingApproval {
@@ -234,15 +244,10 @@ export class TaskService {
     if (doer && !providers[doer]) throw new Error(`${VENDOR_NAME[doer]} isn't set up here`);
     const vendor = doer ?? this.#takeNextDoer();
     const other = vendor === "anthropic" ? "openai" : "anthropic";
-    if (extra.review === "other" && !providers[other]) {
-      throw new Error(`${VENDOR_NAME[other]} isn't set up here, so it can't review`);
-    }
-    // The other AI checks the work, unless the person chose, there is none, or the project is
-    // set to the same one. With no review, an action that changes something is still checked.
+    // The other AI checks the work, unless there is none or the project is set to the same one.
+    // With no review of the answer, an action that changes something is still checked.
     const same =
-      extra.review === "same" ||
-      !providers[other] ||
-      (extra.review === undefined && extra.project ? (sameAiFor?.(extra.project) ?? false) : false);
+      !providers[other] || (extra.project ? (sameAiFor?.(extra.project) ?? false) : false);
     const at = this.#options.now();
     const view: TaskView = {
       id: this.#options.newId(),
@@ -256,7 +261,7 @@ export class TaskService {
       updatedAt: at,
       ...(extra.origin ? { origin: extra.origin } : {}),
       ...(extra.project ? { project: extra.project } : {}),
-      ...(extra.review === "none" ? { noReview: true as const } : {}),
+      ...(extra.review === "none" || extra.review === "auto" ? { noReview: true as const } : {}),
     };
     const controller = new AbortController();
     const state: TaskState = { view, controller, done: Promise.resolve() };
@@ -265,6 +270,63 @@ export class TaskService {
     state.done = this.#run(state);
     this.#notifyTask(view);
     return snapshot(view);
+  }
+
+  /**
+   * Reviews an answer that wasn't reviewed when it was given, once, with no revision: the
+   * person's Double-check. It throws at once when the answer can't be checked, and otherwise
+   * returns when the review is done, with the verdict on the answer.
+   */
+  check(id: string): Promise<TaskView> {
+    const state = this.#tasks.get(id);
+    if (!state) throw new Error("No such chat");
+    const { view } = state;
+    if (view.status !== "done" || !view.noReview || !view.result) {
+      throw new Error("Only a finished answer that wasn't reviewed can be double-checked");
+    }
+    if (view.checking) throw new Error("It's being double-checked already");
+    const reviewer = this.#options.providers[view.reviewer];
+    if (!reviewer) throw new Error(`${VENDOR_NAME[view.reviewer]} isn't set up here now`);
+    return this.#check(state, reviewer);
+  }
+
+  async #check(state: TaskState, reviewer: ToolCallingProvider): Promise<TaskView> {
+    const { view } = state;
+    let notes = "";
+    try {
+      notes = this.#options.notes().trim();
+    } catch {}
+    const { checkError: _, ...rest } = view;
+    state.view = { ...rest, checking: true };
+    this.#update(state, {});
+    try {
+      const { verdict, usage } = await reviewAnswer({
+        doerVendor: view.doer,
+        reviewer,
+        sameAi: view.doer === view.reviewer,
+        input: {
+          taskId: view.id,
+          ask: view.ask,
+          result: view.result ?? "",
+          evidence: state.evidence ?? [],
+          ...(notes ? { notes } : {}),
+        },
+        agentIds: { reviewer: `${view.id}:reviewer` },
+        bus: this.#options.bus,
+        budget: new TokenBudget(this.#options.budgetTokens),
+      });
+      const { noReview: __, checking: ___, ...checked } = state.view;
+      state.view = checked;
+      addUsage(state.view.usage, usage);
+      this.#update(state, { verdicts: [verdict] });
+    } catch (error) {
+      const { checking: __, ...left } = state.view;
+      state.view = left;
+      this.#update(state, {
+        checkError: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return snapshot(state.view);
   }
 
   list(): TaskView[] {
@@ -459,6 +521,7 @@ export class TaskService {
       });
       addUsage(view.usage, run.usage);
       if (view.noReview) {
+        state.evidence = run.evidence.map(formatEvidence);
         this.#update(state, { status: "done", result: run.text });
         return;
       }

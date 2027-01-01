@@ -169,10 +169,68 @@ describe("App", () => {
           ask: "Summarize my open PRs",
           doer: "anthropic",
           project: "/code/app",
+          review: "always",
         }),
       }),
     );
     expect(location.hash).toBe("#/chats/t2");
+  });
+
+  it("double-checks an answer no AI reviewed, and shows what the reviewer found", async () => {
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ ok: true }), { status: 202 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const store = renderWith([task({ noReview: true, verdicts: [] })]);
+    expect(screen.getByText("Not reviewed")).toBeTruthy();
+    expect(screen.getByText(/No AI reviewed this answer, to save tokens/)).toBeTruthy();
+    expect(screen.getByText("120 tokens used")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Double-check with GPT" }));
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/tasks/t1/check",
+      expect.objectContaining({ method: "POST" }),
+    );
+    act(() =>
+      store.dispatch({
+        type: "task",
+        task: task({ noReview: true, verdicts: [], checking: true }),
+      }),
+    );
+    expect(screen.getByRole("button", { name: "Double-checking…" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    act(() =>
+      store.dispatch({
+        type: "task",
+        task: task({
+          verdicts: [
+            {
+              verdict: "revise",
+              issues: [
+                { claim: "2 open PRs", problem: "There are 3; one is a draft.", evidence: "" },
+              ],
+              confidence: 0.8,
+            },
+          ],
+          usage: { inputTokens: 300, outputTokens: 40 },
+        }),
+      }),
+    );
+    expect(screen.getByText(/GPT found problems with this answer/)).toBeTruthy();
+    expect(screen.getByText("There are 3; one is a draft.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Double-check/ })).toBeNull();
+    expect(screen.getByText("340 tokens used")).toBeTruthy();
+  });
+
+  it("says when a double-check couldn't finish, and offers it again", () => {
+    renderWith([task({ noReview: true, verdicts: [], checkError: "GPT timed out" })]);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "The double-check didn't finish: GPT timed out",
+    );
+    expect(screen.getByRole("button", { name: "Double-check with GPT" })).toBeTruthy();
   });
 
   it("says a stopped chat was stopped by the person, without repeating the server's words", () => {
@@ -402,7 +460,9 @@ describe("App", () => {
     });
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/tasks",
-      expect.objectContaining({ body: JSON.stringify({ ask: "Check my calendar" }) }),
+      expect.objectContaining({
+        body: JSON.stringify({ ask: "Check my calendar", review: "auto" }),
+      }),
     );
   });
 });
