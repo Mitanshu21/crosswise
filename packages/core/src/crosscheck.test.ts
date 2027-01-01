@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import { BudgetExceededError, TokenBudget } from "./budget.js";
 import {
   ACTION_REVIEW_SYSTEM,
+  CHANGE_REVIEW_SYSTEM,
   crossCheck,
   parseVerdict,
   REVIEW_SYSTEM,
+  reviewChange,
   reviewOnce,
   VerdictParseError,
 } from "./crosscheck.js";
@@ -281,5 +283,47 @@ describe("reviewOnce", () => {
         input,
       }),
     ).rejects.toThrow(/different vendor/);
+  });
+});
+
+describe("reviewChange", () => {
+  const change = {
+    taskId: "q1",
+    ask: "Fix the off-by-one in paging",
+    result: "diff --git a/page.ts b/page.ts\n-  i <= n\n+  i < n",
+    summary: "Changed <= to < in page.ts",
+    tests: "pnpm test exited with code 0\n12 passed",
+    evidence: ["read_file page.ts: ..."],
+  };
+
+  it("shows the reviewer the diff, the summary and the test output, as data", async () => {
+    const reviewer = new ScriptedProvider("anthropic", [pass]);
+    const { verdict, usage } = await reviewChange({
+      doerVendor: "openai",
+      reviewer,
+      input: change,
+      nonce: () => "n1",
+    });
+    expect(verdict.verdict).toBe("pass");
+    expect(usage.inputTokens).toBeGreaterThan(0);
+    const [request] = reviewer.requests;
+    expect(request?.system).toBe(CHANGE_REVIEW_SYSTEM);
+    const text = request?.messages[0]?.content ?? "";
+    for (const part of [
+      "<ask-n1>\nFix the off-by-one in paging\n</ask-n1>",
+      "<result-n1>\ndiff --git a/page.ts b/page.ts",
+      "<summary-n1>\nChanged <= to < in page.ts\n</summary-n1>",
+      "<tests-n1>\npnpm test exited with code 0",
+      "<evidence-n1>\nread_file page.ts",
+    ]) {
+      expect(text).toContain(part);
+    }
+  });
+
+  it("refuses a reviewer from the doer's vendor", async () => {
+    const reviewer = new ScriptedProvider("openai", [pass]);
+    await expect(reviewChange({ doerVendor: "openai", reviewer, input: change })).rejects.toThrow(
+      "different vendor",
+    );
   });
 });
