@@ -1,0 +1,314 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { chooseModels, nodeTooOld, serveState, start, tailnetSelf, tokenFor } from "./start.mjs";
+
+describe("the checks pnpm start makes", () => {
+  it("needs Node 22.19 or newer", () => {
+    expect(nodeTooOld("v22.18.0")).toBe(true);
+    expect(nodeTooOld("v20.11.1")).toBe(true);
+    expect(nodeTooOld("v22.19.0")).toBe(false);
+    expect(nodeTooOld("v24.2.0")).toBe(false);
+  });
+
+  it("uses what you set, then an API key, then the CLI you're signed in to", () => {
+    const none = { has: () => false, antProfile: false };
+    const clis = { has: () => true, antProfile: false };
+    expect(chooseModels({}, clis)).toEqual({
+      set: { CROSSWISE_CLAUDE_CODE: "1", CROSSWISE_CODEX: "1" },
+      lines: ["Claude: your Claude Code sign-in", "GPT: your Codex sign-in"],
+      missing: [],
+    });
+    expect(chooseModels({ ANTHROPIC_API_KEY: "k", OPENAI_API_KEY: "k" }, clis).set).toEqual({});
+    expect(chooseModels({ CROSSWISE_CLAUDE_CODE: "0", CROSSWISE_CODEX: "0" }, clis).set).toEqual(
+      {},
+    );
+    expect(
+      chooseModels({ OPENAI_API_KEY: "k" }, { has: () => false, antProfile: true }).lines,
+    ).toEqual([
+      "Claude: the Anthropic API, with your ant sign-in",
+      "GPT: the OpenAI API, with your key",
+    ]);
+    const missing = chooseModels({}, none).missing;
+    expect(missing).toHaveLength(2);
+    expect(missing[0]).toContain("ANTHROPIC_API_KEY");
+    expect(missing[1]).toContain("codex login");
+  });
+
+  it("reads this machine's Tailscale name and owner", () => {
+    const status = (patch: object) =>
+      JSON.stringify({
+        BackendState: "Running",
+        Self: { DNSName: "Mac.tail1234.ts.net.", UserID: 7 },
+        User: { "7": { LoginName: "mit@example.com" } },
+        ...patch,
+      });
+    expect(tailnetSelf(status({}))).toEqual({
+      name: "mac.tail1234.ts.net",
+      login: "mit@example.com",
+    });
+    expect(tailnetSelf(status({ BackendState: "Stopped" })).error).toContain("isn't connected");
+    expect(
+      tailnetSelf(
+        status({ Self: { DNSName: "ci.tail1234.ts.net.", UserID: 7, Tags: ["tag:ci"] } }),
+      ),
+    ).toEqual({ name: "ci.tail1234.ts.net", login: undefined });
+    expect(tailnetSelf("").error).toContain("no status");
+  });
+
+  it("leaves a Serve port alone when it already shares something else", () => {
+    const name = "mac.tail1234.ts.net";
+    const target = "http://127.0.0.1:8787";
+    const web = (handlers: object) =>
+      JSON.stringify({
+        TCP: { "443": { HTTPS: true } },
+        Web: { [`${name}:443`]: { Handlers: handlers } },
+      });
+    expect(serveState("", name, 443, target)).toEqual({ state: "free" });
+    expect(serveState("{}", name, 443, target)).toEqual({ state: "free" });
+    expect(serveState(web({ "/": { Proxy: target } }), name, 443, target)).toEqual({
+      state: "ours",
+    });
+    expect(serveState(web({ "/": { Proxy: "http://127.0.0.1:3000" } }), name, 443, target)).toEqual(
+      {
+        state: "taken",
+        what: "it sends to http://127.0.0.1:3000",
+      },
+    );
+    expect(
+      serveState(web({ "/": { Proxy: target }, "/docs": { Path: "/srv" } }), name, 443, target)
+        .state,
+    ).toBe("taken");
+    expect(
+      serveState(
+        JSON.stringify({ TCP: { "443": { TCPForward: "127.0.0.1:22" } } }),
+        name,
+        443,
+        target,
+      ).state,
+    ).toBe("taken");
+  });
+});
+
+describe("pnpm start", () => {
+  let root: string;
+  let home: string;
+  let bin: string;
+  let steps: string[];
+  let runs: string[];
+  let served: { main: string; env: Record<string, string | undefined> } | undefined;
+  let logs: string[];
+  let serveStatus: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "crosswise-start-"));
+    home = join(root, "home");
+    bin = join(root, "bin");
+    for (const dir of ["apps/server/src", "apps/web/src", "packages/core/src", "home", "bin"]) {
+      mkdirSync(join(root, dir), { recursive: true });
+    }
+    writeFileSync(join(root, "package.json"), "{}");
+    writeFileSync(join(root, "pnpm-lock.yaml"), "");
+    writeFileSync(join(root, "apps/server/src/main.ts"), "");
+    for (const name of ["git", "claude", "codex", "tailscale"]) writeFileSync(join(bin, name), "");
+    steps = [];
+    runs = [];
+    logs = [];
+    served = undefined;
+    serveStatus = "{}";
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  const go = (argv: string[] = [], env: Record<string, string> = {}) =>
+    start(argv, {
+      root,
+      home,
+      env: { PATH: bin, ...env },
+      nodeVersion: "v22.20.0",
+      pnpm: ["pnpm"],
+      log: (line: string) => logs.push(line),
+      step: (_command: string, args: string[]) => {
+        steps.push(args.join(" "));
+        if (args[0] === "install") mkdirSync(join(root, "node_modules"), { recursive: true });
+        if (args[0] === "build") {
+          mkdirSync(join(root, "apps/server/dist"), { recursive: true });
+          mkdirSync(join(root, "apps/web/dist"), { recursive: true });
+          writeFileSync(join(root, "apps/server/dist/main.js"), "");
+          writeFileSync(join(root, "apps/web/dist/index.html"), "");
+        }
+        return 0;
+      },
+      run: (_command: string, args: string[]) => {
+        runs.push(args.join(" "));
+        if (args[0] === "status") {
+          return {
+            code: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              BackendState: "Running",
+              Self: { DNSName: "mac.tail1234.ts.net.", UserID: 7 },
+              User: { "7": { LoginName: "mit@example.com" } },
+            }),
+          };
+        }
+        if (args[0] === "serve" && args[1] === "status") {
+          return serveStatus === "fails"
+            ? { code: 1, stdout: "", stderr: "flag provided but not defined: -json" }
+            : { code: 0, stdout: serveStatus, stderr: "" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+      serve: (main: string, env: Record<string, string | undefined>) => {
+        served = { main, env };
+      },
+    });
+
+  it("installs and builds a fresh clone, then only what changed", () => {
+    expect(go()).toBeUndefined();
+    expect(steps).toEqual(["install --frozen-lockfile", "build"]);
+    expect(served?.main).toBe(join(root, "apps/server/dist/main.js"));
+    expect(served?.env).toMatchObject({ CROSSWISE_CLAUDE_CODE: "1", CROSSWISE_CODEX: "1" });
+    expect(served?.env.CROSSWISE_TOKEN).toBeUndefined();
+
+    steps = [];
+    go();
+    expect(steps).toEqual([]);
+
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(join(root, "apps/server/src/main.ts"), later, later);
+    steps = [];
+    go();
+    expect(steps).toEqual(["build"]);
+
+    utimesSync(join(root, "pnpm-lock.yaml"), later, later);
+    steps = [];
+    go();
+    expect(steps).toEqual(["install --frozen-lockfile", "build"]);
+  });
+
+  it("says plainly what's missing and starts nothing", () => {
+    rmSync(join(bin, "codex"));
+    expect(go()).toBe(1);
+    expect(logs.at(-1)).toContain("GPT: install Codex and run codex login, or set OPENAI_API_KEY.");
+    expect(served).toBeUndefined();
+    expect(go([], { OPENAI_API_KEY: "k" })).toBeUndefined();
+    expect(go(["--nope"])).toBe(1);
+    expect(logs.at(-1)).toBe("Unknown option --nope. Try pnpm start --help.");
+  });
+
+  it("refuses an old Node before touching anything", () => {
+    const code = start([], {
+      root,
+      home,
+      env: { PATH: bin },
+      nodeVersion: "v20.0.0",
+      log: (l: string) => logs.push(l),
+    });
+    expect(code).toBe(1);
+    expect(logs[0]).toContain("Node 22.19 or newer");
+  });
+
+  it("opens it to the phone with one flag, and remembers", () => {
+    expect(go(["--phone"])).toBeUndefined();
+    expect(runs).toEqual([
+      "status --json",
+      "serve status --json",
+      "serve --bg --https=443 http://127.0.0.1:8787",
+      "serve --bg --https=8443 http://127.0.0.1:8788",
+    ]);
+    const token = readFileSync(join(home, ".crosswise/token"), "utf8").trim();
+    expect(token).toMatch(/^[0-9a-f]{48}$/);
+    expect(statSync(join(home, ".crosswise/token")).mode & 0o777).toBe(0o600);
+    expect(served?.env).toMatchObject({
+      CROSSWISE_TAILSCALE: "mac.tail1234.ts.net",
+      CROSSWISE_TAILSCALE_USERS: "mit@example.com",
+      CROSSWISE_TOKEN: token,
+      CROSSWISE_SERVE_SET: "1",
+    });
+
+    // Next time, with no flag: the same token, and Serve already shares it.
+    serveStatus = JSON.stringify({
+      Web: {
+        "mac.tail1234.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:8787" } } },
+        "mac.tail1234.ts.net:8443": { Handlers: { "/": { Proxy: "http://127.0.0.1:8788" } } },
+      },
+    });
+    runs = [];
+    logs = [];
+    go();
+    expect(runs).toEqual(["status --json", "serve status --json"]);
+    expect(served?.env.CROSSWISE_TOKEN).toBe(token);
+    // The token shows in the terminal only the time it's made.
+    expect(logs.join("\n")).not.toContain(token);
+    expect(logs.join("\n")).toContain("Access token: in ~/.crosswise/token.");
+  });
+
+  it("remembers another app port given with --phone", () => {
+    go(["--phone"], { CROSSWISE_TAILSCALE_PORT: "8444" });
+    expect(runs).toContain("serve --bg --https=8444 http://127.0.0.1:8787");
+    runs = [];
+    go();
+    expect(runs).toContain("serve --bg --https=8444 http://127.0.0.1:8787");
+    expect(served?.env.CROSSWISE_TAILSCALE_PORT).toBe("8444");
+    go(["--phone"]);
+    expect(served?.env.CROSSWISE_TAILSCALE_PORT).toBe("8444");
+    go(["--phone"], { CROSSWISE_TAILSCALE_PORT: "443" });
+    expect(readFileSync(join(home, ".crosswise/start.json"), "utf8")).not.toContain("port");
+  });
+
+  it("never takes over a Serve port something else uses", () => {
+    serveStatus = JSON.stringify({
+      Web: { "mac.tail1234.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:3000" } } } },
+    });
+    expect(go(["--phone"])).toBe(1);
+    expect(logs.at(-1)).toContain("CROSSWISE_TAILSCALE_PORT=444");
+    expect(runs.filter((r) => r.startsWith("serve --bg"))).toEqual([]);
+    expect(served).toBeUndefined();
+    expect(existsSync(join(home, ".crosswise/start.json"))).toBe(false);
+  });
+
+  it("changes nothing in Serve when it can't read Serve's settings", () => {
+    serveStatus = "fails";
+    expect(go(["--phone"])).toBe(1);
+    expect(logs.at(-1)).toContain("flag provided but not defined");
+    serveStatus = "not json";
+    expect(go(["--phone"])).toBe(1);
+    expect(runs.filter((r) => r.startsWith("serve --bg"))).toEqual([]);
+    expect(served).toBeUndefined();
+  });
+
+  it("stops sharing with --no-phone, removing only its own Serve entries", () => {
+    go(["--phone"]);
+    serveStatus = JSON.stringify({
+      Web: {
+        "mac.tail1234.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:8787" } } },
+        "mac.tail1234.ts.net:8443": { Handlers: { "/": { Proxy: "http://127.0.0.1:9999" } } },
+      },
+    });
+    runs = [];
+    expect(go(["--no-phone"])).toBeUndefined();
+    expect(runs).toEqual(["status --json", "serve status --json", "serve --https=443 off"]);
+    expect(served?.env.CROSSWISE_TAILSCALE).toBeUndefined();
+    runs = [];
+    go();
+    expect(runs).toEqual([]);
+  });
+
+  it("keeps a token you set and the one it made", () => {
+    const file = join(home, "t");
+    expect(tokenFor({ CROSSWISE_TOKEN: "mine" }, file)).toEqual({ token: "mine", created: false });
+    const made = tokenFor({}, file);
+    expect(made.created).toBe(true);
+    expect(tokenFor({}, file)).toEqual({ token: made.token, created: false });
+  });
+});
