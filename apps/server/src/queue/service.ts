@@ -141,6 +141,8 @@ export class QueueService {
   readonly #state: QueueState = { items: [], settings: {}, paused: false, runTokens: 0 };
   /** The project folders, as given, by their real path. */
   readonly #projects = new Map<string, string>();
+  /** Saved tasks of projects not here now, kept so a folder that comes back brings them back. */
+  #away: QueueItem[] = [];
   #running: { id: string; controller: AbortController; done: Promise<void> } | undefined;
   /** Serializes git work on each project, so a merge never crosses a task being set up. */
   readonly #locks = new Map<string, Promise<unknown>>();
@@ -166,15 +168,52 @@ export class QueueService {
         ...saved,
         items: saved.items.filter((item) => this.#projects.has(item.project)),
       });
-      for (const item of this.#state.items) {
-        if (RUNNING.has(item.status)) {
-          this.#set(item, "queued", "Started again after Crosswise restarted.");
-        }
-      }
+      this.#away = saved.items.filter((item) => !this.#projects.has(item.project));
+      for (const item of this.#state.items) this.#requeue(item);
     }
     this.#timer = setInterval(() => void this.#recheck(), this.#options.recheckMs ?? 30_000);
     this.#timer.unref();
     this.#kick();
+  }
+
+  /** A task cut off while it ran goes back in line. */
+  #requeue(item: QueueItem): void {
+    if (RUNNING.has(item.status)) {
+      this.#set(item, "queued", "Started again after Crosswise restarted.");
+    }
+  }
+
+  /** Takes a project folder, by its real path, with any saved tasks it had. */
+  addProject(folder: string): void {
+    if (this.#projects.has(folder)) return;
+    this.#projects.set(folder, folder);
+    const back = this.#away.filter((item) => item.project === folder);
+    this.#away = this.#away.filter((item) => item.project !== folder);
+    this.#state.items.push(...back);
+    for (const item of back) this.#requeue(item);
+    this.#changed();
+    this.#kick();
+  }
+
+  /**
+   * Lets go of a project folder. Its tasks must be merged, pushed or discarded first, since
+   * the others hold folders and branches someone may still want.
+   */
+  removeProject(folder: string): void {
+    if (!this.#projects.has(folder)) return;
+    const mine = this.#state.items.filter((item) => item.project === folder);
+    const open = mine.filter((item) => item.status !== "merged" && item.status !== "pushed");
+    if (open.length > 0) {
+      throw new QueueError(
+        409,
+        `Merge or discard its ${open.length === 1 ? "task" : `${open.length} tasks`} in the queue first`,
+      );
+    }
+    this.#projects.delete(folder);
+    this.#away.push(...mine);
+    this.#state.items = this.#state.items.filter((item) => item.project !== folder);
+    delete this.#state.settings[folder];
+    this.#changed();
   }
 
   view(): QueueView {
@@ -455,7 +494,10 @@ export class QueueService {
       const drop = new Set(finished.slice(0, finished.length - MAX_FINISHED));
       this.#state.items = this.#state.items.filter((item) => !drop.has(item));
     }
-    this.#options.store?.save(this.#state).catch((error) => {
+    const saved = this.#away.length
+      ? { ...this.#state, items: [...this.#state.items, ...this.#away] }
+      : this.#state;
+    this.#options.store?.save(saved).catch((error) => {
       console.error("[crosswise] could not save the queue:", error);
     });
     this.#options.onChange?.(this.view());

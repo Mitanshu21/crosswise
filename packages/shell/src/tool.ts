@@ -5,7 +5,8 @@ import { z } from "zod";
 export function defineTool<S extends z.ZodObject>(
   spec: {
     name: string;
-    description: string;
+    /** A function is read each time, for a description that changes, like a list of folders. */
+    description: string | (() => string);
     readOnly: boolean;
     schema: S;
     /** Throws when a well-formed input still can't run. */
@@ -20,9 +21,12 @@ export function defineTool<S extends z.ZodObject>(
     if (!parsed.success) throw new Error(z.prettifyError(parsed.error));
     return parsed.data as z.infer<S>;
   };
+  const { description } = spec;
   return {
     name: spec.name,
-    description: spec.description,
+    get description() {
+      return typeof description === "function" ? description() : description;
+    },
     inputSchema,
     readOnly: spec.readOnly,
     async check(input) {

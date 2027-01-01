@@ -76,7 +76,15 @@ shows both. Every model call counts against your token budget for the task.
 **Approvals.** When an agent wants to do something that changes anything, the task stops and
 shows the action with the other model's review. Nothing runs until you approve it.
 
-**Commands.** With `CROSSWISE_PROJECTS` set, agents can run commands in those folders, such as
+**Projects.** Your project folders come from `CROSSWISE_PROJECTS` and from the ones you add while
+Crosswise runs, at `/api/projects`. An added folder must be the top folder of a git project
+inside your home folder, not a hidden one or one inside another project; `/api/projects/candidates`
+lists the git projects it finds there, so you can pick one instead of typing a path. Removing an
+added project waits until nothing runs in it and its queued tasks are merged or discarded, and it
+also removes the commands you allowed there. Adding is on when Crosswise listens on this machine
+only; `CROSSWISE_ADD_PROJECTS=0` turns it off.
+
+**Commands.** In your project folders, agents can run commands, such as
 tests, a build or a dev server. **Always allow here** lets that exact command, with that tool,
 run in that folder without asking again. It is offered only for a short list of plain build and
 test commands, such as `pnpm test`, `npm run dev`, `cargo test`, `make` and `git status`;
@@ -98,9 +106,9 @@ and only you can change them: nothing a model reads or writes can.
 ## Task queue
 
 Add coding tasks one at a time, like a to-do list, and Crosswise works through them in order,
-one at a time, with the other vendor's model checking each one. It is on when
-`CROSSWISE_PROJECTS` is set and at least one of Claude Code or Codex is signed in
-(`CROSSWISE_CLAUDE_CODE=1` or `CROSSWISE_CODEX=1`).
+one at a time, with the other vendor's model checking each one. It is on when at least one of
+Claude Code or Codex is signed in (`CROSSWISE_CLAUDE_CODE=1` or `CROSSWISE_CODEX=1`) and works in
+your project folders.
 
 For each task:
 
@@ -273,6 +281,8 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | `CROSSWISE_BRIEF_AT`                | none                              | Starts a morning brief from GitHub every day at this 24-hour time, such as `08:30`; needs the GitHub token                                                            |
 | `CROSSWISE_TIMEZONE`                | the server's                      | Time zone for the brief, such as `Asia/Kolkata`                                                                                                                       |
 | `CROSSWISE_PROJECTS`                | none                              | Absolute folders, comma-separated, that agents may run commands in; each command waits for your approval                                                              |
+| `CROSSWISE_ADD_PROJECTS`            | on                                | `0` keeps the projects to `CROSSWISE_PROJECTS`, with none added while Crosswise runs                                                                                  |
+| `CROSSWISE_PROJECTS_FILE`           | `~/.crosswise/projects.json`      | Where the projects you added are kept                                                                                                                                 |
 | `CROSSWISE_QUEUE`                   | on                                | `0` turns off the task queue                                                                                                                                          |
 | `CROSSWISE_QUEUE_FILE`              | `~/.crosswise/queue.json`         | Where the task queue is kept                                                                                                                                          |
 | `CROSSWISE_WORKTREES`               | `~/.crosswise/worktrees`          | Where each queued task gets its own folder                                                                                                                            |

@@ -10,6 +10,7 @@ import {
 import { MAX_NOTES, type Notes, NotesConflictError } from "./notes.js";
 import { LOOPBACK, type TailnetAccess, tailnetAllowed, trustedSource } from "./origin.js";
 import type { Preview } from "./preview.js";
+import { ProjectError, type ProjectInfo, type Projects } from "./projects.js";
 import { QueueError, type QueueService, type QueueView } from "./queue/service.js";
 import type { StaticSite } from "./static.js";
 import type { TaskChange, TaskService, TaskView } from "./tasks.js";
@@ -51,6 +52,8 @@ export interface HttpOptions {
   features?: Features;
   /** The task queue, at /api/queue, when a coding agent and project folders are set. */
   queue?: QueueService;
+  /** The project folders, listed, added and removed at /api/projects. */
+  projects?: Projects;
 }
 
 export interface Features {
@@ -60,6 +63,8 @@ export interface Features {
   tailnet?: { url: string; ip?: string };
   /** The folders commands run in, when commands are on. */
   projects?: readonly string[];
+  /** True when projects can be added and removed in the app. */
+  addProjects?: boolean;
   /** True when the task queue is on. */
   queue?: boolean;
   /** Where the dev server preview listens, and Crosswise's own ports it never shows. */
@@ -87,7 +92,8 @@ class HttpError extends Error {
 export type StreamChange =
   | TaskChange
   | { kind: "processes"; processes: ProcessInfo[] }
-  | { kind: "queue"; queue: QueueView };
+  | { kind: "queue"; queue: QueueView }
+  | { kind: "projects"; projects: ProjectInfo[] };
 
 export interface CrosswiseHttp {
   server: Server;
@@ -159,7 +165,17 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
 
     if (method === "GET" && resource === "health" && !id) {
       const features = options.features ?? { github: false, brief: null };
-      return json(res, 200, { ok: true, features });
+      // Projects change while Crosswise runs, so the list is read each time.
+      const live = options.projects
+        ? {
+            projects: options.projects
+              .list()
+              .filter((p) => !p.missing)
+              .map((p) => p.folder),
+            addProjects: options.projects.canAdd,
+          }
+        : {};
+      return json(res, 200, { ok: true, features: { ...features, ...live } });
     }
     if (method === "POST" && resource === "brief" && !id && options.startBrief) {
       const running = options.briefRunning?.();
@@ -252,6 +268,15 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
       }
     }
 
+    if (resource === "projects" && options.projects) {
+      try {
+        return await projectsRoute(options.projects, req, res, method, parts.slice(1));
+      } catch (error) {
+        if (error instanceof ProjectError) throw new HttpError(error.status, error.message);
+        throw error;
+      }
+    }
+
     if (resource === "queue" && options.queue) {
       try {
         return await queueRoute(options.queue, req, res, method, parts.slice(1));
@@ -301,6 +326,7 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
       approvals: tasks.approvals(),
       ...(processes ? { processes: listProcesses(processes) } : {}),
       ...(options.queue ? { queue: options.queue.view() } : {}),
+      ...(options.projects ? { projects: options.projects.list() } : {}),
     };
     write(res, `event: snapshot\ndata: ${JSON.stringify(state)}\n\n`);
     const send = ({ id, event }: { id: number; event: unknown }) =>
@@ -467,6 +493,38 @@ function authorized(req: IncomingMessage, url: URL | undefined, token: string): 
   const a = Buffer.from(given);
   const b = Buffer.from(token);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+async function projectsRoute(
+  projects: Projects,
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  parts: string[],
+): Promise<void> {
+  const [action, ...rest] = parts;
+  if (rest.length > 0) throw new HttpError(404, "Not found");
+  if (!action && method === "GET") return json(res, 200, projects.list());
+  if (action === "candidates" && method === "GET")
+    return json(res, 200, await projects.candidates());
+  const folder = async () => {
+    const body = await readJson(req);
+    if (typeof body.folder !== "string") throw new HttpError(400, "folder must be a string");
+    return body;
+  };
+  if (!action && method === "POST") {
+    const body = await folder();
+    // The app asks the person first; this makes a plain request without that step fail.
+    if (body.confirm !== true) throw new HttpError(400, "Confirm adding the project");
+    return json(res, 201, await projects.add(body.folder as string));
+  }
+  if (action === "remove" && method === "POST") {
+    await projects.remove((await folder()).folder as string);
+    return json(res, 200, { ok: true });
+  }
+  if (action && action !== "candidates" && action !== "remove")
+    throw new HttpError(404, "Not found");
+  throw new HttpError(405, "Method not allowed");
 }
 
 async function queueRoute(

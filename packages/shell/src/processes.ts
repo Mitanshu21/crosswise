@@ -28,7 +28,7 @@ export type ProcessEvent =
   | { type: "process.exited"; process: ProcessInfo };
 
 export interface ProcessManagerOptions {
-  /** Folders commands may run in; each must exist. The first is the default. */
+  /** Folders commands may run in; each must exist. The first is the default. More can be added. */
   projects: readonly string[];
   /** Most processes running at once. */
   maxRunning?: number;
@@ -161,15 +161,35 @@ export class ProcessManager {
 
   /** Resolves the project folders first, so later checks compare real paths. */
   static async create(options: ProcessManagerOptions): Promise<ProcessManager> {
-    if (options.projects.length === 0) throw new Error("Give at least one project folder");
-    const projects: string[] = [];
-    for (const folder of options.projects) {
-      if (!isAbsolute(folder)) throw new Error(`Project folders must be absolute: ${folder}`);
-      const real = await realpath(folder);
-      if (!(await stat(real)).isDirectory()) throw new Error(`Not a folder: ${folder}`);
-      projects.push(real);
+    const manager = new ProcessManager([], options);
+    for (const folder of options.projects) await manager.addProject(folder);
+    return manager;
+  }
+
+  /** Adds a project folder and returns its real path. Folders can't overlap. */
+  async addProject(folder: string): Promise<string> {
+    if (!isAbsolute(folder)) throw new Error(`Project folders must be absolute: ${folder}`);
+    const real = await realpath(folder);
+    if (!(await stat(real)).isDirectory()) throw new Error(`Not a folder: ${folder}`);
+    const overlap = this.#projects.find(
+      (root) => root === real || real.startsWith(root + sep) || root.startsWith(real + sep),
+    );
+    if (overlap === real) throw new Error(`${real} is already a project`);
+    if (overlap) throw new Error(`${real} overlaps the project ${overlap}`);
+    this.#projects.push(real);
+    return real;
+  }
+
+  /** Removes a project folder, once nothing runs in it. */
+  removeProject(folder: string): void {
+    const at = this.#projects.indexOf(folder);
+    if (at === -1) throw new Error(`${folder} isn't a project`);
+    const inside = (cwd: string) => cwd === folder || cwd.startsWith(folder + sep);
+    const running = this.list().filter((p) => p.status === "running" && inside(p.cwd));
+    if (running.length > 0) {
+      throw new Error(`Stop the ${running.length} running command(s) in it first`);
     }
-    return new ProcessManager(projects, options);
+    this.#projects.splice(at, 1);
   }
 
   /** Calls `listener` with every start, output and exit until the returned function is called. */
@@ -187,7 +207,8 @@ export class ProcessManager {
    * one of the project folders or inside one, also after following symlinks.
    */
   async resolveCwd(cwd?: string): Promise<string> {
-    const base = this.#projects[0] as string;
+    const base = this.#projects[0];
+    if (!base) throw new Error("There are no project folders yet: add one in Crosswise first");
     let real: string;
     try {
       real = await realpath(resolve(base, cwd ?? "."));
