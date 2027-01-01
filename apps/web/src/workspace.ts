@@ -7,16 +7,62 @@ export const QUEUE_NEEDS_YOU: ReadonlySet<QueueStatus> = new Set(["ready", "park
 
 export const queueLabel: Record<QueueStatus, string> = {
   queued: "Up next",
-  blocked: "Waiting on you",
+  blocked: "Waiting",
   editing: "Editing",
   testing: "Testing",
   reviewing: "Reviewing",
   ready: "Ready to merge",
-  parked: "Parked",
+  parked: "Stopped",
   cancelled: "Cancelled",
   merged: "Merged",
   pushed: "Pushed",
 };
+
+const VENDOR = { anthropic: "Claude", openai: "GPT" } as const;
+const files = (n: number) => `${n} uncommitted ${n === 1 ? "file" : "files"}`;
+const CLI = { claude: "Claude Code", codex: "Codex" } as const;
+
+/** Which checks failed on the last try: the tests, the review or both. */
+function failedChecks(item: QueueItem): string {
+  const last = item.attempts.at(-1);
+  const tests = last?.tests?.ok === false;
+  const review = last?.verdict !== undefined && last.verdict.verdict !== "pass";
+  if (tests && review) return "Tests and review";
+  if (tests) return "Tests";
+  if (review) return `${VENDOR[item.reviewer]}'s review`;
+  return "The checks";
+}
+
+/**
+ * The line under a waiting or stopped task's title. It starts with why, in plain words, then says
+ * what to do, so the one-word status beside it never stands alone.
+ */
+export function queueReason(item: QueueItem): string | undefined {
+  const firstLine = item.note?.split("\n").find(Boolean);
+  if (item.status === "blocked") {
+    const { wait } = item;
+    if (wait?.kind === "uncommitted") {
+      return wait.changing
+        ? `${files(wait.count)}, still changing: another app may be editing`
+        : `${files(wait.count)}: commit ${wait.count === 1 ? "it" : "them"}, or start from the last commit`;
+    }
+    if (wait?.kind === "no-commits") return "No commits yet: make a first commit, and it starts";
+    if (wait?.kind === "no-branch") return "No branch checked out: check one out, and it starts";
+    return firstLine;
+  }
+  if (item.status === "parked") {
+    if (item.stop === "no-changes") return "No changes made. To ask about the code, use Chat";
+    if (item.stop === "still-wrong")
+      return `${failedChecks(item)} failed twice: open it to see why`;
+    if (item.stop === "setup") return "Setup command failed: check Project settings";
+    if (item.stop === "limit") return "Token limit reached";
+    const missing = /^(claude|codex) failed: command not found/.exec(firstLine ?? "");
+    if (missing)
+      return `${CLI[missing[1] as keyof typeof CLI]} isn't installed here, or isn't on the PATH`;
+    return firstLine;
+  }
+  return undefined;
+}
 
 export type ProjectState = "needs" | "working" | "idle" | "missing";
 
@@ -82,3 +128,21 @@ export const within = (path: string, folder: string) =>
   path === folder || path.startsWith(folder.endsWith("/") ? folder : `${folder}/`);
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+const QUESTION =
+  /^(what|what's|whats|which|why|where|who|when|how|is|are|does|did|was|were|explain|describe|tell me|show me|list|summari[sz]e|walk me through)\b/i;
+/** A polite ask to do something, like "Can you add dark mode?", is a task, not a question. */
+const ASKS_TO_DO = /^((can|could|would|will) you|please|pls)\b/i;
+const CHANGE_WORDS =
+  /\b(add|fix|make|change|update|remove|delete|create|implement|refactor|rename|write|build|move|replace|upgrade|set up)\b/i;
+
+/**
+ * True when a queue task reads like a question about the code, which a chat answers without
+ * changing files: a queued task that changes nothing just stops.
+ */
+export function looksLikeQuestion(text: string): boolean {
+  const ask = text.trim();
+  if (!ask || ASKS_TO_DO.test(ask)) return false;
+  if (QUESTION.test(ask)) return true;
+  return ask.endsWith("?") && !CHANGE_WORDS.test(ask);
+}

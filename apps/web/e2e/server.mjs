@@ -1,0 +1,211 @@
+// A stand-in Crosswise for the browser tests: it serves the built app and answers the API with
+// fixed data, so no model is ever called. It records each call for the tests to check, and
+// sends new chats and queue changes down the live stream the way the real server does.
+import { createReadStream, existsSync, statSync } from "node:fs";
+import { createServer } from "node:http";
+import { extname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const dist = fileURLToPath(new URL("../dist", import.meta.url));
+const port = Number(process.env.PORT ?? 4173);
+const shop = "/home/mit/shop";
+
+const types = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".webmanifest": "application/manifest+json",
+};
+
+const task = (patch) => ({
+  id: "t1",
+  ask: "Summarize my open PRs",
+  status: "done",
+  doer: "anthropic",
+  reviewer: "openai",
+  result: "You have 2 open PRs.",
+  verdicts: [{ verdict: "pass", issues: [], confidence: 0.9 }],
+  usage: { inputTokens: 10, outputTokens: 5 },
+  createdAt: 1,
+  updatedAt: 1,
+  ...patch,
+});
+const item = (patch) => ({
+  project: shop,
+  status: "queued",
+  doer: "anthropic",
+  reviewer: "openai",
+  sensitive: [],
+  attempts: [],
+  usage: { inputTokens: 0, outputTokens: 0 },
+  createdAt: 1,
+  updatedAt: 1,
+  ...patch,
+});
+
+function fresh() {
+  return {
+    calls: [],
+    tasks: [task({})],
+    projects: [{ folder: shop, name: "shop", source: "app", addedAt: 1 }],
+    queue: {
+      items: [
+        item({
+          id: "w1",
+          ask: "Add a dark mode toggle",
+          status: "blocked",
+          note: "31 files in shop aren't committed.",
+          wait: {
+            kind: "uncommitted",
+            count: 31,
+            files: Array.from({ length: 20 }, (_, i) => `src/file${i}.ts`),
+            changing: true,
+          },
+          updatedAt: 3,
+        }),
+        item({
+          id: "n1",
+          ask: "what tech stack we're using",
+          status: "parked",
+          stop: "no-changes",
+          note: "The agent made no changes. Its summary says why.",
+          updatedAt: 2,
+        }),
+      ],
+      settings: {},
+      paused: false,
+      runTokens: 0,
+      projects: [shop],
+      doers: ["anthropic", "openai"],
+      limits: { taskTokens: 5_000_000, runTokens: 30_000_000 },
+    },
+  };
+}
+
+let state = fresh();
+const streams = new Set();
+const send = (event, data) => {
+  for (const res of streams) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+};
+
+const json = (res, status, body) => {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+};
+
+async function body(req) {
+  let text = "";
+  for await (const chunk of req) text += chunk;
+  return text ? JSON.parse(text) : undefined;
+}
+
+function api(req, res, url, data) {
+  const path = url.pathname.slice(4);
+  const method = req.method;
+  if (path === "/health") {
+    return json(res, 200, {
+      ok: true,
+      features: {
+        github: false,
+        brief: null,
+        queue: true,
+        addProjects: true,
+        projects: [shop],
+      },
+    });
+  }
+  if (path === "/events") {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+    res.write(
+      `event: snapshot\ndata: ${JSON.stringify({
+        tasks: state.tasks,
+        approvals: [],
+        processes: [],
+        queue: state.queue,
+        projects: state.projects,
+      })}\n\n`,
+    );
+    streams.add(res);
+    req.on("close", () => streams.delete(res));
+    return;
+  }
+  if (path === "/tasks" && method === "POST") {
+    const created = task({
+      id: `c${state.tasks.length}`,
+      ask: data.ask,
+      status: "working",
+      result: undefined,
+      verdicts: [],
+      ...(data.project ? { project: data.project } : {}),
+    });
+    state.tasks.unshift(created);
+    send("task", { kind: "task", task: created });
+    return json(res, 201, created);
+  }
+  if (path === "/queue" && method === "POST") {
+    const added = item({ id: `q${state.queue.items.length}`, ask: data.ask });
+    state.queue.items.push(added);
+    send("queue", { kind: "queue", queue: state.queue });
+    return json(res, 201, added);
+  }
+  if (path === "/queue/settings" && method === "PUT") {
+    const { project, ...settings } = data;
+    state.queue.settings[project] = settings;
+    send("queue", { kind: "queue", queue: state.queue });
+    return json(res, 200, settings);
+  }
+  const action = /^\/queue\/([^/]+)\/([a-z-]+)$/.exec(path);
+  if (action && method === "POST") {
+    const found = state.queue.items.find((i) => i.id === action[1]);
+    if (!found) return json(res, 404, { error: "No such task" });
+    if (action[2] === "from-last-commit" || action[2] === "retry") {
+      Object.assign(found, { status: "queued", fromLastCommit: action[2] === "from-last-commit" });
+      delete found.wait;
+      delete found.stop;
+      delete found.note;
+      send("queue", { kind: "queue", queue: state.queue });
+    }
+    return json(res, 200, { ok: true });
+  }
+  if (path === "/projects/git") {
+    return json(res, 200, [
+      { folder: shop, branch: "main", uncommitted: 31, unpushed: 0, origin: true },
+    ]);
+  }
+  if (path === "/queue/git") return json(res, 200, { projects: [], items: {} });
+  if (path.startsWith("/projects/changes")) return json(res, 200, { files: [], more: false });
+  if (path === "/notes") return json(res, 200, { text: "", updatedAt: 0 });
+  if (path === "/command-rules" || path === "/processes" || path === "/projects/candidates") {
+    return json(res, 200, []);
+  }
+  if (path === "/projects") return json(res, 200, state.projects);
+  return json(res, 404, { error: "Not found" });
+}
+
+createServer(async (req, res) => {
+  const url = new URL(req.url ?? "/", "http://localhost");
+  // The tests' own controls: what the app sent, and a fresh start.
+  if (url.pathname === "/__calls") return json(res, 200, state.calls);
+  if (url.pathname === "/__reset") {
+    state = fresh();
+    for (const stream of streams) stream.end();
+    streams.clear();
+    return json(res, 200, { ok: true });
+  }
+  if (url.pathname.startsWith("/api/")) {
+    const data = req.method === "GET" ? undefined : await body(req);
+    if (url.pathname !== "/api/events") {
+      state.calls.push({ method: req.method, path: url.pathname, body: data });
+    }
+    return api(req, res, url, data);
+  }
+  const file = normalize(join(dist, url.pathname === "/" ? "index.html" : url.pathname));
+  const served =
+    file.startsWith(dist) && existsSync(file) && statSync(file).isFile()
+      ? file
+      : join(dist, "index.html");
+  res.writeHead(200, { "content-type": types[extname(served)] ?? "application/octet-stream" });
+  createReadStream(served).pipe(res);
+}).listen(port, "127.0.0.1", () => console.log(`e2e server on ${port}`));

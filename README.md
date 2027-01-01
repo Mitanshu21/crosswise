@@ -85,8 +85,10 @@ CROSSWISE_PROJECTS=/path/to/project pnpm start
 
 ## Using it
 
-**Tasks.** Type what you want done. The doer works on it, the reviewer checks it, and the board
-shows both. Every model call counts against your token budget for the task.
+**Tasks.** Type what you want done and press Enter; Shift+Enter starts a new line. On a phone,
+Enter adds a line and the button sends. The doer works on it, the reviewer checks it, and the board
+shows both. Every model call counts against your token budget for the task. A chat that ends
+without an answer says why and has **Ask again**.
 
 **Approvals.** When an agent wants to do something that changes anything, the task stops and
 shows the action with the other model's review. Nothing runs until you approve it.
@@ -140,21 +142,29 @@ For each task:
 
 1. **Its own folder.** Crosswise makes a git worktree and branch for it, under
    `~/.crosswise/worktrees`, from the commit your project is on. It waits while your project has
-   uncommitted changes, and starts by itself once they're committed.
+   uncommitted changes, and starts by itself once they're committed. The task shows how many
+   files and which ones, and says when they keep changing, as when an editor, a dev server or
+   another agent is writing there. **Use last commit** starts it now from your last commit
+   without those files, and leaves them as they are; merging it later still needs them committed
+   or stashed. Crosswise never commits your files for you.
 2. **The agent edits.** Claude Code gets only its file tools and Codex only its patch tool, both
    held to that folder, with no shell and no web. Commands go through Crosswise, and only ones
    you allowed for good in that project, or its test and setup commands, run; anything else is
    refused. Each command shows in **Terminal**.
 3. **Crosswise checks.** It commits the change, runs the project's test command, and the other
    vendor's model reviews the real diff with the test output.
-4. **One send-back.** If the tests fail or the reviewer objects, the agent gets one more try with
-   the reasons. Failing again parks the task, with its folder kept for you to look at.
+4. **One more try.** If the tests fail or the reviewer objects, the agent gets one more try with
+   the reasons. Failing again stops the task, with its folder kept for you to look at.
 5. **You merge.** A ready task merges into the branch it started from, in your project folder, on
    your tap, when that branch is checked out with nothing uncommitted. **Push** sends that branch
    to `origin`, never forced.
 
 Add and follow tasks on the project's **Tasks** tab. Each row shows where the task is and one line
-about it; a ready task can be merged from the row. Open a task to see its stages, how many files it
+about it; a task that is Waiting or Stopped says why, such as "Review failed twice" or "Codex
+isn't installed here", with the fix one press away, and a ready task can
+be merged from the row. A task that reads like a question, such as "what tech stack are we
+using?", is offered as a chat about the project instead, since a queued task is for changes; **Add
+to queue** still queues it. A task that made no changes offers the same. Open a task to see its stages, how many files it
 changed with lines added and removed, the test result, the review and the diff. A project with no
 commits yet waits for its first one. Pause and resume the queue beside the project page on a wide
 screen, or in **Settings**.
@@ -165,7 +175,7 @@ trust there. Crosswise commits with the project's git hooks off. Changes to CI s
 files and dependency lists are flagged on the task.
 
 Spend is capped in tokens, counted from what each CLI reports when it finishes. A task that
-passes `CROSSWISE_QUEUE_TASK_TOKENS` is parked. When the queue passes
+passes `CROSSWISE_QUEUE_TASK_TOKENS` stops. When the queue passes
 `CROSSWISE_QUEUE_RUN_TOKENS` since you last resumed it, it pauses, and the task it was on waits to
 start again. Cache reads count, so the numbers run high; the defaults, 5,000,000 and 30,000,000,
 are starting points to change, not estimates. The queue is kept in `~/.crosswise/queue.json`, and
@@ -297,6 +307,10 @@ Tailscale first. A firewall on the computer may ask to let `node` accept connect
 pnpm install
 pnpm check   # lint, build, typecheck, tests
 ```
+
+`pnpm --filter @crosswise/web e2e` runs the app in a real browser, at a desktop and a phone size,
+against a stand-in server with fixed data, so no model is called. It needs Chromium from
+`pnpm --filter @crosswise/web exec playwright install chromium`; CI runs it on every change.
 
 To work on the app with hot reload, run `pnpm --filter @crosswise/web dev` beside the server and
 open `http://localhost:5173`; it sends `/api` calls to the server.

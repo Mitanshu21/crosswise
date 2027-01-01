@@ -611,6 +611,7 @@ async function queueRoute(
   if (method === "POST") {
     if (action === "cancel") queue.cancel(id);
     else if (action === "retry") await queue.retry(id);
+    else if (action === "from-last-commit") queue.startFromLastCommit(id);
     else if (action === "up" || action === "down") queue.move(id, action === "up" ? -1 : 1);
     else if (action === "merge") return json(res, 200, await queue.merge(id));
     else throw new HttpError(404, "Not found");

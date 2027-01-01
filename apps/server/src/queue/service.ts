@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, realpath } from "node:fs/promises";
+import { mkdir, realpath, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import {
   type AgentEventPayload,
@@ -22,6 +22,7 @@ import {
 import { z } from "zod";
 import { notesPrompt } from "../notes.js";
 import {
+  changedFiles,
   commitAll,
   diffStat,
   diffText,
@@ -41,7 +42,9 @@ import type {
   QueueItem,
   QueueState,
   QueueStatus,
+  QueueStop,
   QueueView,
+  QueueWait,
 } from "./types.js";
 
 export type { QueueView } from "./types.js";
@@ -146,6 +149,8 @@ export class QueueService {
   #running: { id: string; controller: AbortController; done: Promise<void> } | undefined;
   /** Serializes git work on each project, so a merge never crosses a task being set up. */
   readonly #locks = new Map<string, Promise<unknown>>();
+  /** What a blocked task's uncommitted files looked like last time, to tell when they keep changing. */
+  readonly #seen = new Map<string, string>();
   #timer: NodeJS.Timeout | undefined;
   #closed = false;
   #nextDoer = 0;
@@ -462,10 +467,19 @@ export class QueueService {
     return item;
   }
 
-  #set(item: QueueItem, status: QueueStatus, note?: string): void {
+  #set(
+    item: QueueItem,
+    status: QueueStatus,
+    note?: string,
+    why: { wait?: QueueWait; stop?: QueueStop } = {},
+  ): void {
     item.status = status;
     if (note) item.note = note;
     else delete item.note;
+    if (why.wait) item.wait = why.wait;
+    else delete item.wait;
+    if (why.stop) item.stop = why.stop;
+    else delete item.stop;
     item.updatedAt = Math.max(this.#now(), item.updatedAt);
     this.#changed();
   }
@@ -508,18 +522,88 @@ export class QueueService {
     this.#running = { id: item.id, controller, done };
   }
 
-  /** Puts blocked tasks back in line once what blocked them is fixed. */
+  /** Puts blocked tasks back in line once what blocked them is fixed, or says what's left. */
   async #recheck(): Promise<void> {
     for (const item of this.#state.items) {
-      if (item.status !== "blocked") continue;
+      if (item.status !== "blocked" || !item.wait) continue;
       try {
-        const dirty = await uncommitted(item.project);
-        const { branch } = await repoHead(item.project);
-        if (dirty.length === 0 && branch) this.#set(item, "queued");
+        const waiting = await this.#waitFor(item);
+        if (!waiting) {
+          this.#seen.delete(item.id);
+          this.#set(item, "queued");
+        } else this.#block(item, waiting.wait, waiting.seen);
       } catch {
         // Still blocked.
       }
     }
+    this.#kick();
+  }
+
+  /**
+   * What the project must have before a task can branch from it: a first commit, a branch, and
+   * nothing uncommitted, unless the person chose to start from the last commit without it.
+   */
+  async #waitFor(item: QueueItem): Promise<{ wait: QueueWait; seen?: string } | undefined> {
+    // A folder just made with git init has nothing to branch from yet.
+    if (!(await gitTest(item.project, ["rev-parse", "--verify", "-q", "HEAD"]))) {
+      return { wait: { kind: "no-commits" } };
+    }
+    if (!(await repoHead(item.project)).branch) return { wait: { kind: "no-branch" } };
+    if (item.fromLastCommit) return undefined;
+    const dirty = await changedFiles(item.project);
+    if (dirty.length === 0) return undefined;
+    const files = dirty.slice(0, 20).map((f) => f.path);
+    // When each of those files last changed, so rewrites of the same files count too.
+    const times = await Promise.all(
+      files.map((file) =>
+        stat(join(item.project, file)).then(
+          (info) => info.mtimeMs,
+          () => 0,
+        ),
+      ),
+    );
+    return {
+      wait: { kind: "uncommitted", count: dirty.length, files },
+      seen: `${dirty.length}\0${files.join("\0")}\0${Math.max(0, ...times)}`,
+    };
+  }
+
+  /**
+   * Blocks a task, or says what changed since the last look. Uncommitted files that changed
+   * between two looks, in name or content, mean another app is probably writing there.
+   */
+  #block(item: QueueItem, wait: QueueWait, seen?: string): void {
+    if (wait.kind === "uncommitted" && seen !== undefined) {
+      const before = this.#seen.get(item.id);
+      this.#seen.set(item.id, seen);
+      if (item.status === "blocked" && before !== undefined) {
+        if (before === seen && !(item.wait?.kind === "uncommitted" && item.wait.changing)) return;
+        if (before !== seen) wait.changing = true;
+      }
+    } else this.#seen.delete(item.id);
+    const name = basename(item.project);
+    const files = (n: number) => (n === 1 ? "file" : "files");
+    const them = (n: number) => (n === 1 ? "it" : "them");
+    const note =
+      wait.kind === "no-commits"
+        ? `${name} has no commits yet. Make a first commit, and the task starts by itself.`
+        : wait.kind === "no-branch"
+          ? `${name} isn't on a branch. Check one out, and the task starts by itself.`
+          : `${wait.count} ${files(wait.count)} in ${name} ${wait.count === 1 ? "isn't" : "aren't"} committed. Commit or stash ${them(wait.count)}, or start from the last commit without ${them(wait.count)}.${wait.changing ? ` ${wait.count === 1 ? "It keeps" : "They keep"} changing, so another app, such as an editor, a dev server or another agent, may be writing there.` : ""}`;
+    this.#set(item, "blocked", note, { wait });
+  }
+
+  /**
+   * Starts a task blocked by uncommitted files from the project's last commit, leaving those
+   * files out and untouched. Merging it later still needs them committed or stashed.
+   */
+  startFromLastCommit(id: string): void {
+    const item = this.#find(id);
+    if (item.status !== "blocked" || item.wait?.kind !== "uncommitted") {
+      throw new QueueError(409, "Only a task waiting on uncommitted files can start without them");
+    }
+    item.fromLastCommit = true;
+    this.#set(item, "queued");
     this.#kick();
   }
 
@@ -548,7 +632,9 @@ export class QueueService {
         if (outcome === "ready" || outcome === "stop") break;
       }
       if (item.status !== "ready" && item.status !== "parked" && item.status !== "queued") {
-        this.#set(item, "parked", "It still wasn't right after one send-back.");
+        this.#set(item, "parked", "It failed the tests or the review twice, so it stopped.", {
+          stop: "still-wrong",
+        });
       }
       this.#emit(item, { type: "agent.state", state: "done", label: item.status });
     } catch (error) {
@@ -561,7 +647,7 @@ export class QueueService {
         );
       } else {
         const message = error instanceof Error ? error.message : String(error);
-        this.#set(item, "parked", message);
+        this.#set(item, "parked", message, { stop: "error" });
       }
       this.#emit(item, { type: "agent.state", state: "error", label: item.status });
     } finally {
@@ -587,33 +673,12 @@ export class QueueService {
       Object.assign(item, { attempts: [], sensitive: [] });
       for (const key of ["base", "branch", "head", "change"] as const) delete item[key];
     }
-    const dirty = await uncommitted(item.project);
-    // A folder just made with git init has nothing to branch from yet.
-    if (!(await gitTest(item.project, ["rev-parse", "--verify", "-q", "HEAD"]))) {
-      this.#set(
-        item,
-        "blocked",
-        `${basename(item.project)} has no commits yet. Make a first commit, and the task starts by itself.`,
-      );
+    const waiting = await this.#waitFor(item);
+    if (waiting) {
+      this.#block(item, waiting.wait, waiting.seen);
       return false;
     }
     const head = await repoHead(item.project);
-    if (dirty.length > 0) {
-      this.#set(
-        item,
-        "blocked",
-        `${basename(item.project)} has ${dirty.length} uncommitted ${dirty.length === 1 ? "file. Commit or stash it" : "files. Commit or stash them"}, and the task starts by itself.`,
-      );
-      return false;
-    }
-    if (!head.branch) {
-      this.#set(
-        item,
-        "blocked",
-        `${basename(item.project)} isn't on a branch. Check one out, and the task starts by itself.`,
-      );
-      return false;
-    }
     const real = await realpath(item.project);
     const folder = join(this.#options.worktrees, `${basename(real)}-${hash(real)}`, item.id);
     await mkdir(join(folder, ".."), { recursive: true, mode: 0o700 });
@@ -630,7 +695,7 @@ export class QueueService {
     if (setup) {
       const result = await this.#command(item, setup, signal);
       if (!result.ok) {
-        this.#set(item, "parked", `The setup command failed:\n${result.output}`);
+        this.#set(item, "parked", `The setup command failed:\n${result.output}`, { stop: "setup" });
         return false;
       }
     }
@@ -684,7 +749,9 @@ export class QueueService {
     );
     if (item.change.files === 0) {
       item.attempts.push(attempt);
-      this.#set(item, "parked", "The agent made no changes. Its summary says why.");
+      this.#set(item, "parked", "The agent made no changes. Its summary says why.", {
+        stop: "no-changes",
+      });
       return "stop";
     }
 
@@ -742,7 +809,7 @@ export class QueueService {
     const spent = item.usage.inputTokens + item.usage.outputTokens;
     if (spent >= this.#limits.taskTokens) {
       const limit = this.#limits.taskTokens.toLocaleString("en");
-      this.#set(item, "parked", `It spent its limit of ${limit} tokens.`);
+      this.#set(item, "parked", `It spent its limit of ${limit} tokens.`, { stop: "limit" });
       return "parked";
     }
     if (this.#state.runTokens >= this.#limits.runTokens) {

@@ -34,6 +34,22 @@ export interface QueueAttempt {
   declined: string[];
 }
 
+/** Why a task waits, so the app can say it plainly and offer the fix. */
+export type QueueWait =
+  | {
+      kind: "uncommitted";
+      /** How many files aren't committed, and the first of them. */
+      count: number;
+      files: string[];
+      /** True when the files changed since the last look: another app may be writing there. */
+      changing?: boolean;
+    }
+  | { kind: "no-commits" }
+  | { kind: "no-branch" };
+
+/** Why a task stopped, so the app can offer the right next step. */
+export type QueueStop = "still-wrong" | "no-changes" | "setup" | "limit" | "error";
+
 export interface QueueItem {
   id: string;
   /** The project folder, one of CROSSWISE_PROJECTS. */
@@ -42,6 +58,12 @@ export interface QueueItem {
   status: QueueStatus;
   /** Why it's blocked or parked, or what went wrong. */
   note?: string;
+  /** What a blocked task waits for. */
+  wait?: QueueWait;
+  /** Why a parked task stopped. */
+  stop?: QueueStop;
+  /** The person chose to start from the last commit, leaving uncommitted files out. */
+  fromLastCommit?: boolean;
   doer: Vendor;
   reviewer: Vendor;
   /** The branch it was started from and the commit it started at. */
