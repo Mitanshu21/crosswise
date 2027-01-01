@@ -254,6 +254,48 @@ describe("QueueService", () => {
     expect((await until(service, id, ["ready"])).base?.sha).toBe(sh(folder, "rev-parse", "HEAD"));
   });
 
+  it("waits for a first commit in a folder just made with git init", async () => {
+    rmSync(join(project, ".git"), { recursive: true, force: true });
+    rmSync(join(project, "README.md"));
+    sh(project, "init", "-q", "-b", "main");
+    sh(project, "config", "user.email", "me@example.com");
+    sh(project, "config", "user.name", "Me");
+    const agent = new FakeAgent("anthropic", writes("c.txt", "c\n"));
+    const { service, project: folder } = await setup({ anthropic: agent });
+    const { id } = service.add(folder, "Add c.txt");
+    const blocked = await until(service, id, ["blocked"]);
+    expect(blocked.note).toBe(
+      "app has no commits yet. Make a first commit, and the task starts by itself.",
+    );
+    expect(agent.requests).toHaveLength(0);
+    writeFileSync(join(folder, "README.md"), "# App\n");
+    sh(folder, "add", ".");
+    sh(folder, "commit", "-q", "-m", "Start");
+    expect((await until(service, id, ["ready"])).base?.sha).toBe(sh(folder, "rev-parse", "HEAD"));
+  });
+
+  it("cancels a task while its setup command runs, without starting the agent", async () => {
+    const agent = new FakeAgent("anthropic", writes("c.txt", "c\n"));
+    const { service, project: folder, processes } = await setup({ anthropic: agent });
+    service.setSettings(folder, { setup: `node -e "setTimeout(() => {}, 5000)"` });
+    const { id } = service.add(folder, "Add c.txt");
+    for (let i = 0; i < 200 && !processes.list().some((p) => p.status === "running"); i++)
+      await new Promise((r) => setTimeout(r, 25));
+    service.cancel(id);
+    const item = await until(service, id, ["cancelled", "parked"]);
+    expect(item.status).toBe("cancelled");
+    expect(agent.requests).toHaveLength(0);
+  });
+
+  it("doesn't start the agent when Crosswise stops while a task's folder is made", async () => {
+    const agent = new FakeAgent("anthropic", writes("c.txt", "c\n"));
+    const { service, project: folder } = await setup({ anthropic: agent });
+    const { id } = service.add(folder, "Add c.txt");
+    await service.close();
+    expect(service.get(id)?.status).toBe("queued");
+    expect(agent.requests).toHaveLength(0);
+  });
+
   it("flags sensitive paths and commits with the project's hooks off", async () => {
     const marker = join(top, "hook-ran");
     writeFileSync(join(project, ".git", "hooks", "pre-commit"), `#!/bin/sh\ntouch ${marker}\n`, {
@@ -276,6 +318,8 @@ describe("QueueService", () => {
     const agent = new FakeAgent("anthropic", (request, call) => {
       if (call === 1) {
         return new Promise((_, reject) => {
+          // Like a real CLI, it stops at once on a signal that's already aborted.
+          if (request.signal?.aborted) return reject(request.signal.reason);
           request.signal?.addEventListener("abort", () => reject(request.signal?.reason));
         });
       }
@@ -422,6 +466,8 @@ describe("QueueService", () => {
       "anthropic",
       (request) =>
         new Promise((_, reject) => {
+          // Like a real CLI, it stops at once on a signal that's already aborted.
+          if (request.signal?.aborted) return reject(request.signal.reason);
           request.signal?.addEventListener("abort", () => reject(request.signal?.reason));
         }),
     );
@@ -479,6 +525,8 @@ describe("QueueService", () => {
       "anthropic",
       (request) =>
         new Promise((_, reject) => {
+          // Like a real CLI, it stops at once on a signal that's already aborted.
+          if (request.signal?.aborted) return reject(request.signal.reason);
           request.signal?.addEventListener("abort", () => reject(request.signal?.reason));
         }),
     );
@@ -494,5 +542,62 @@ describe("QueueService", () => {
     const done = await until(second.service, id, ["ready"]);
     expect(done.change?.paths).toEqual(["z.txt"]);
     expect(again.requests[0]?.cwd).toBe(done.folder);
+  });
+
+  it("lets go of a project only once its tasks are merged or discarded", async () => {
+    const agent = new FakeAgent("anthropic", writes("a.txt", "a\n"));
+    const { service, project: folder } = await setup({ anthropic: agent });
+    const { id } = await until(service, service.add(folder, "Add a.txt").id, ["ready"]);
+    service.setSettings(folder, { test: "true" });
+    expect(() => service.removeProject(folder)).toThrow(
+      "Merge or discard its task in the queue first",
+    );
+    await service.discard(id);
+    service.removeProject(folder);
+    expect(service.view().projects).toEqual([]);
+    expect(service.view().settings).toEqual({});
+    expect(() => service.add(folder, "More")).toThrow("isn't one of the project folders");
+  });
+
+  it("keeps the tasks of a project that isn't here on restart, and brings them back with it", async () => {
+    const file = join(top, "queue.json");
+    const agent = new FakeAgent(
+      "anthropic",
+      ({ signal }) =>
+        new Promise((done) => {
+          if (signal?.aborted) return done("Stopped");
+          signal?.addEventListener("abort", () => done("Stopped"));
+        }),
+    );
+    const first = await setup({ anthropic: agent }, [pass], { store: fileQueueStore(file) });
+    const { id } = first.service.add(first.project, "Never finishes");
+    await until(first.service, id, ["editing"]);
+    const saved = () => JSON.parse(readFileSync(file, "utf8")).items.map((i: QueueItem) => i.id);
+    // The next start has no project folders at all, as when a project's drive is unplugged.
+    const processes = await ProcessManager.create({ projects: [] });
+    const rules = new CommandRules(fileRuleStore(join(top, "rules.json")));
+    await rules.load();
+    const later = new QueueService({
+      agents: { anthropic: new FakeAgent("anthropic", writes("b.txt", "b\n")) },
+      reviewers: {
+        anthropic: new ScriptedProvider("anthropic", [pass]),
+        openai: new ScriptedProvider("openai", [pass]),
+      },
+      processes,
+      rules,
+      worktrees: join(top, "worktrees"),
+      store: fileQueueStore(file),
+      recheckMs: 50,
+    });
+    services.push(later);
+    await later.restore();
+    expect(later.view().items).toEqual([]);
+    later.pause();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(saved()).toEqual([id]);
+    later.addProject(first.project);
+    expect(later.get(id)?.status).toBe("queued");
+    expect(later.get(id)?.note).toBe("Started again after Crosswise restarted.");
+    expect(later.view().projects).toEqual([first.project]);
   });
 });

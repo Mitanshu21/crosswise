@@ -9,8 +9,12 @@ const budgets = [
   // Loaded only when the terminal view opens.
   { match: /^XTerm-.*\.js$/, kb: 90 },
   { match: /^XTerm-.*\.css$/, kb: 4 },
-  // Loaded only when the queue view opens.
-  { match: /^QueueView-.*\.js$/, kb: 8 },
+  // Loaded only when a project page opens.
+  { match: /^ProjectPage-.*\.js$/, kb: 10 },
+  // The task list and queue switch, shared by the two above.
+  { match: /^ProjectTasks-.*\.js$/, kb: 8 },
+  // Loaded only when Settings opens.
+  { match: /^SettingsPage-.*\.js$/, kb: 6 },
   // Loaded only when the live view opens.
   { match: /^AgentScene-.*\.js$/, kb: 270 },
 ];

@@ -49,7 +49,7 @@ const ended = (info: ProcessInfo) =>
  * processes Crosswise started.
  */
 export function shellTools(manager: ProcessManager): Tool[] {
-  const folders = ` Project folders: ${manager.projects.join(", ")}.`;
+  const folders = () => ` Project folders: ${manager.projects.join(", ") || "none yet"}.`;
 
   // Checked before asking, so no one approves a command its folder rules out, and again on running.
   const inProject = ({ cwd }: { cwd?: string | undefined }) => manager.resolveCwd(cwd);
@@ -58,7 +58,8 @@ export function shellTools(manager: ProcessManager): Tool[] {
     defineTool(
       {
         name: "run_command",
-        description: `Runs a shell command to completion and returns its exit code and output, such as tests or a build. The person approves each command.${folders} For servers that keep running, use start_process.`,
+        description: () =>
+          `Runs a shell command to completion and returns its exit code and output, such as tests or a build. The person approves each command.${folders()} For servers that keep running, use start_process.`,
         readOnly: false,
         schema: z.object({
           command,
@@ -90,7 +91,8 @@ export function shellTools(manager: ProcessManager): Tool[] {
     defineTool(
       {
         name: "start_process",
-        description: `Starts a command that keeps running, such as a dev server, and returns its id and first output. The person approves each command.${folders}`,
+        description: () =>
+          `Starts a command that keeps running, such as a dev server, and returns its id and first output. The person approves each command.${folders()}`,
         readOnly: false,
         schema: z.object({ command, cwd }),
         check: inProject,

@@ -1,5 +1,13 @@
 import type { ProcessView } from "./api";
-import type { AgentEvent, ApprovalView, QueueView, TaskView, Vendor } from "./types";
+import type {
+  AgentEvent,
+  ApprovalView,
+  ProjectGit,
+  ProjectInfo,
+  QueueView,
+  TaskView,
+  Vendor,
+} from "./types";
 
 export type AgentLiveState = "thinking" | "tool" | "waiting" | "done" | "error";
 
@@ -35,6 +43,10 @@ export interface State {
   processes: ProcessView[];
   /** The task queue, when the server has one. */
   queue?: QueueView;
+  /** The project folders, when the server has any or can add them. */
+  projects: ProjectInfo[];
+  /** Each project's branch and what isn't committed or pushed, read now and then. */
+  projectGit: Record<string, ProjectGit>;
 }
 
 export type Action =
@@ -48,8 +60,11 @@ export type Action =
       approvals: ApprovalView[];
       processes?: ProcessView[];
       queue?: QueueView;
+      projects?: ProjectInfo[];
     }
   | { type: "processes"; processes: ProcessView[] }
+  | { type: "projects"; projects: ProjectInfo[] }
+  | { type: "project-git"; git: ProjectGit[] }
   | { type: "queue"; queue: QueueView }
   | { type: "task"; task: TaskView }
   | { type: "approvals"; approvals: ApprovalView[] }
@@ -64,6 +79,8 @@ export const initialState: State = {
   approvals: [],
   agents: {},
   processes: [],
+  projects: [],
+  projectGit: {},
 };
 
 const running = (task: TaskView) => task.status === "working" || task.status === "needs_you";
@@ -109,11 +126,19 @@ export function reduce(state: State, action: Action): State {
         approvals: action.approvals,
         agents: pruneAgents(state.agents, action.tasks, queue),
         processes: action.processes ?? state.processes,
+        projects: action.projects ?? state.projects,
         ...(queue ? { queue } : {}),
       };
     }
     case "processes":
       return { ...state, processes: action.processes };
+    case "projects":
+      return { ...state, projects: action.projects };
+    case "project-git":
+      return {
+        ...state,
+        projectGit: Object.fromEntries(action.git.map((git) => [git.folder, git])),
+      };
     case "queue":
       return {
         ...state,

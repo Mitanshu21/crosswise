@@ -1,8 +1,14 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../hooks";
-import type { QueueView as Queue, QueueGit, QueueItem, QueueStatus, Vendor } from "../types";
-import { Button, VendorDot, vendorName } from "./ui";
+import type { QueueView as Queue, QueueItem, QueueStatus, Vendor } from "../types";
+import {
+  plural as count,
+  QUEUE_NEEDS_YOU,
+  queueLabel,
+  QUEUE_RUNNING as RUNNING,
+} from "../workspace";
+import { Button, Chip, VendorDot, vendorName } from "./ui";
 
 const STEPS: Array<{ status: QueueStatus; label: string }> = [
   { status: "queued", label: "Queued" },
@@ -26,16 +32,31 @@ const BADGES: Partial<Record<QueueStatus, { label: string; className: string }>>
 /** Most diff lines drawn at once, so a huge change can't freeze the page. */
 const MAX_LINES = 4000;
 
-const RUNNING = new Set<QueueStatus>(["editing", "testing", "reviewing"]);
 const GROUPS: Array<{ title: string; statuses: QueueStatus[] }> = [
-  { title: "Working", statuses: ["editing", "testing", "reviewing"] },
   { title: "Needs you", statuses: ["ready", "parked", "blocked"] },
+  { title: "Working", statuses: ["editing", "testing", "reviewing"] },
   { title: "Up next", statuses: ["queued"] },
   { title: "Done", statuses: ["merged", "pushed", "cancelled"] },
 ];
 
+const PILLS: Record<"needs" | "working" | "next" | "done", string> = {
+  needs: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+  working: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  next: "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400",
+  done: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+};
+const pill = (status: QueueStatus) =>
+  QUEUE_NEEDS_YOU.has(status)
+    ? PILLS.needs
+    : RUNNING.has(status)
+      ? PILLS.working
+      : status === "queued"
+        ? PILLS.next
+        : status === "cancelled"
+          ? PILLS.next
+          : PILLS.done;
+
 const folderName = (folder: string) => folder.split("/").filter(Boolean).at(-1) ?? folder;
-const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const tokens = (n: number) =>
   n >= 1_000_000
     ? `${(n / 1_000_000).toFixed(1)}M`
@@ -43,43 +64,11 @@ const tokens = (n: number) =>
       ? `${Math.round(n / 1000)}k`
       : String(n);
 
-/** The coding queue: add tasks, watch each move through its checks, and merge what passed. */
-export function QueueView() {
-  const queue = useStore((s) => s.queue);
-  const [project, setProject] = useState<string>();
-  const [git, setGit] = useState<QueueGit>();
+type Run = (work: () => Promise<unknown>) => Promise<void>;
+
+function useRun(): [string | undefined, Run, (error: string | undefined) => void] {
   const [error, setError] = useState<string>();
-  const [pushing, setPushing] = useState(false);
-  const [gitRead, setGitRead] = useState(0);
-  const current = project && queue?.projects.includes(project) ? project : queue?.projects[0];
-
-  // Git changes outside Crosswise too, so it's read again now and then while this is open.
-  const version = `${gitRead}|${queue?.items.map((item) => `${item.id}:${item.updatedAt}`).join() ?? ""}`;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` is the trigger
-  useEffect(() => {
-    let live = true;
-    const read = () => {
-      if (document.visibilityState !== "visible") return;
-      api.queue
-        .git()
-        .then((status) => live && setGit(status))
-        .catch(() => {});
-    };
-    read();
-    const timer = setInterval(read, 10_000);
-    document.addEventListener("visibilitychange", read);
-    return () => {
-      live = false;
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", read);
-    };
-  }, [version]);
-
-  if (!queue)
-    return <p className="p-4 text-sm text-zinc-500 dark:text-zinc-400">Loading the queue…</p>;
-  if (!current) return null;
-
-  const run = async (work: () => Promise<unknown>) => {
+  const run: Run = async (work) => {
     setError(undefined);
     try {
       await work();
@@ -87,96 +76,80 @@ export function QueueView() {
       setError(failure instanceof Error ? failure.message : "That didn't work");
     }
   };
-  const items = queue.items.filter((item) => item.project === current);
-  const projectGit = git?.projects.find((p) => p.folder === current);
-  // Pushing makes sense with commits ahead of origin, or a branch origin doesn't have yet.
-  const neverPushed = projectGit?.branch && projectGit.unpushed === undefined && projectGit.origin;
-  const canPush = neverPushed || (projectGit?.unpushed ?? 0) > 0;
+  return [error, run, setError];
+}
+
+function Problem({ error }: { error: string | undefined }) {
+  if (!error) return null;
+  return (
+    <p
+      role="alert"
+      className="rounded-lg bg-rose-500/10 px-3 py-2 text-sm text-rose-700 dark:text-rose-300"
+    >
+      {error}
+    </p>
+  );
+}
+
+/**
+ * A project's coding tasks as a plain list grouped by what they need; a task opens to show its
+ * progress, checks and changes.
+ */
+export function ProjectTasks({
+  project,
+  taskId,
+  onOpen,
+}: {
+  project: string;
+  taskId: string | undefined;
+  onOpen: (id: string | undefined) => void;
+}) {
+  const queue = useStore((s) => s.queue);
+  const [error, run, setError] = useRun();
+  if (!queue) return <p className="text-sm text-zinc-500 dark:text-zinc-400">Loading the tasks…</p>;
+  const items = queue.items.filter((item) => item.project === project);
+  const open = taskId ? items.find((item) => item.id === taskId) : undefined;
+
+  if (taskId) {
+    return (
+      <div className="space-y-4">
+        <button
+          type="button"
+          onClick={() => onOpen(undefined)}
+          className="text-sm text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+        >
+          ← All tasks
+        </button>
+        {open ? (
+          <ItemCard key={open.id} item={open} />
+        ) : (
+          <p className="text-sm text-zinc-500 dark:text-zinc-400">
+            That task isn't in the list any more.
+          </p>
+        )}
+      </div>
+    );
+  }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6">
-      <header className="flex flex-wrap items-center gap-3">
-        <h1 className="text-xl font-semibold tracking-tight">Queue</h1>
-        <QueueState queue={queue} />
-        <div className="ml-auto flex items-center gap-2">
-          <Spend queue={queue} />
-          <Button onClick={() => void run(queue.paused ? api.queue.resume : api.queue.pause)}>
-            {queue.paused ? "Resume" : "Pause"}
+    <div className="space-y-6">
+      {queue.paused && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-3 rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-200"
+        >
+          <span className="min-w-0 flex-1">
+            {queue.pauseNote
+              ? `${queue.pauseNote} Resume to go on with a fresh count.`
+              : "The queue is paused: no new task starts."}
+          </span>
+          <Button className="h-8" onClick={() => void run(api.queue.resume)}>
+            Resume
           </Button>
         </div>
-      </header>
-      {queue.pauseNote && (
-        <p
-          role="status"
-          className="rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-200"
-        >
-          {queue.pauseNote} Resume to go on with a fresh count.
-        </p>
       )}
-      {error && (
-        <p
-          role="alert"
-          className="rounded-lg bg-rose-500/10 px-3 py-2 text-sm text-rose-700 dark:text-rose-300"
-        >
-          {error}
-        </p>
-      )}
-
-      <section
-        aria-label="Project"
-        className="space-y-3 rounded-xl border border-zinc-200 p-4 dark:border-zinc-800"
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          {queue.projects.length > 1 ? (
-            <select
-              aria-label="Project"
-              value={current}
-              onChange={(e) => setProject(e.target.value)}
-              className="rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm font-medium dark:border-zinc-700 dark:bg-zinc-900"
-            >
-              {queue.projects.map((folder) => (
-                <option key={folder} value={folder}>
-                  {folderName(folder)}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="font-medium" title={current}>
-              {folderName(current)}
-            </span>
-          )}
-          {projectGit?.branch && <Chip>on {projectGit.branch}</Chip>}
-          {projectGit && projectGit.uncommitted > 0 && (
-            <Chip tone="amber">{count(projectGit.uncommitted, "uncommitted file")}</Chip>
-          )}
-          {projectGit?.unpushed !== undefined && (
-            <Chip tone={projectGit.unpushed > 0 ? "sky" : "green"}>
-              {projectGit.unpushed > 0
-                ? `${count(projectGit.unpushed, "commit")} not pushed`
-                : "Pushed"}
-            </Chip>
-          )}
-          {neverPushed && <Chip tone="sky">Not on origin yet</Chip>}
-          {canPush && (
-            <Button
-              className="ml-auto"
-              disabled={pushing}
-              onClick={async () => {
-                setPushing(true);
-                await run(() => api.queue.push(current));
-                setPushing(false);
-                setGitRead((n) => n + 1);
-              }}
-            >
-              {pushing ? "Pushing…" : "Push to origin"}
-            </Button>
-          )}
-        </div>
-        <Settings key={current} project={current} queue={queue} onError={setError} />
-      </section>
-
-      <AddTask project={current} doers={queue.doers} onError={setError} />
-
+      <Problem error={error} />
+      <AddTask project={project} doers={queue.doers} onError={setError} />
       {items.length === 0 ? (
         <p className="py-8 text-center text-sm text-zinc-500 dark:text-zinc-400">
           Add a task and it starts as soon as the one before it is done.
@@ -186,21 +159,100 @@ export function QueueView() {
           const group = items.filter((item) => statuses.includes(item.status));
           if (group.length === 0) return null;
           return (
-            <section key={title} aria-label={title} className="space-y-3">
-              <h2 className="text-sm font-medium text-zinc-500 dark:text-zinc-400">
-                {title} <span className="tabular-nums">({group.length})</span>
+            <section key={title} aria-label={title} className="space-y-1">
+              <h2 className="px-1 pb-1 text-sm font-medium text-zinc-500 dark:text-zinc-400">
+                {title} <span className="tabular-nums">· {group.length}</span>
               </h2>
-              <ol className="space-y-3">
+              <ul className="divide-y divide-zinc-200 overflow-hidden rounded-xl border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
                 {group.map((item) => (
                   <li key={item.id}>
-                    <ItemCard item={item} git={git} run={run} />
+                    <TaskRow item={item} onOpen={() => onOpen(item.id)} run={run} />
                   </li>
                 ))}
-              </ol>
+              </ul>
             </section>
           );
         })
       )}
+    </div>
+  );
+}
+
+/** What a row says under its title: the one thing to know about where the task is. */
+function rowLine(item: QueueItem): string {
+  const firstLine = (text: string | undefined) => text?.split("\n").find(Boolean);
+  if (item.status === "ready") return `Tests and ${vendorName[item.reviewer]}'s review passed`;
+  if (item.status === "parked" || item.status === "blocked")
+    return firstLine(item.note) ?? "It stopped: open it to see why";
+  if (item.status === "editing") return `${vendorName[item.doer]} is editing`;
+  if (item.status === "testing") return "Running the tests";
+  if (item.status === "reviewing") return `${vendorName[item.reviewer]} is reviewing the change`;
+  if (item.status === "queued")
+    return `${vendorName[item.doer]} edits, ${vendorName[item.reviewer]} reviews`;
+  if (item.status === "merged")
+    return `Merged into ${item.base?.branch ?? "its branch"}, not pushed`;
+  if (item.status === "pushed") return "Merged and pushed";
+  return firstLine(item.note) ?? "Cancelled";
+}
+
+function TaskRow({ item, onOpen, run }: { item: QueueItem; onOpen: () => void; run: Run }) {
+  const title = item.ask.split("\n")[0];
+  return (
+    <div className="flex items-center gap-3 bg-white px-3 py-2.5 hover:bg-zinc-50 dark:bg-zinc-950 dark:hover:bg-zinc-900">
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-sky-500"
+      >
+        <span
+          className={`w-28 shrink-0 rounded-full px-2 py-0.5 text-center text-xs font-medium whitespace-nowrap ${pill(item.status)}`}
+        >
+          {RUNNING.has(item.status) && (
+            <span
+              aria-hidden
+              className="mr-1.5 inline-block size-1.5 animate-pulse rounded-full bg-current align-middle motion-reduce:animate-none"
+            />
+          )}
+          {queueLabel[item.status]}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium">{title}</span>
+          <span className="block truncate text-xs text-zinc-500 dark:text-zinc-400">
+            {rowLine(item)}
+          </span>
+        </span>
+      </button>
+      {item.status === "ready" && (
+        <Button
+          variant="primary"
+          className="h-8 shrink-0"
+          onClick={() => void run(() => api.queue.act(item.id, "merge"))}
+        >
+          Merge
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** Pause and resume the whole queue, with how much it spent since it was last resumed. */
+export function QueueControls() {
+  const queue = useStore((s) => s.queue);
+  const [error, run] = useRun();
+  if (!queue) return null;
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2">
+        <QueueState queue={queue} />
+        <Button
+          className="ml-auto h-8"
+          onClick={() => void run(queue.paused ? api.queue.resume : api.queue.pause)}
+        >
+          {queue.paused ? "Resume queue" : "Pause queue"}
+        </Button>
+      </div>
+      <Spend queue={queue} />
+      <Problem error={error} />
     </div>
   );
 }
@@ -220,13 +272,10 @@ function QueueState({ queue }: { queue: Queue }) {
 function Spend({ queue }: { queue: Queue }) {
   const share = Math.min(1, queue.runTokens / queue.limits.runTokens);
   return (
-    <div
-      className="hidden items-center gap-2 sm:flex"
-      title="Tokens spent since the queue was last resumed"
-    >
+    <div className="flex items-center gap-2" title="Tokens spent since the queue was last resumed">
       <div
         aria-hidden
-        className="h-1.5 w-24 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800"
+        className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800"
       >
         <div
           className={`h-full rounded-full ${share > 0.9 ? "bg-rose-500" : "bg-zinc-500 dark:bg-zinc-400"}`}
@@ -241,38 +290,11 @@ function Spend({ queue }: { queue: Queue }) {
   );
 }
 
-function Chip({
-  children,
-  tone = "zinc",
-}: {
-  children: React.ReactNode;
-  tone?: "zinc" | "amber" | "sky" | "green";
-}) {
-  const tones = {
-    zinc: "bg-zinc-500/10 text-zinc-700 dark:text-zinc-300",
-    amber: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
-    sky: "bg-sky-500/10 text-sky-700 dark:text-sky-300",
-    green: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-  };
-  return (
-    <span
-      className={`rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${tones[tone]}`}
-    >
-      {children}
-    </span>
-  );
-}
-
-function Settings({
-  project,
-  queue,
-  onError,
-}: {
-  project: string;
-  queue: Queue;
-  onError: (e: string) => void;
-}) {
-  const saved = queue.settings[project] ?? {};
+/** The commands that get a fresh task folder ready and test each change. */
+export function ProjectSettings({ project }: { project: string }) {
+  const settings = useStore((s) => s.queue?.settings);
+  const [error, , onError] = useRun();
+  const saved = settings?.[project] ?? {};
   const [test, setTest] = useState(saved.test ?? "");
   const [setup, setSetup] = useState(saved.setup ?? "");
   const [state, setState] = useState<"idle" | "saving" | "saved">("idle");
@@ -296,16 +318,15 @@ function Settings({
   const field =
     "w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm dark:border-zinc-700 dark:bg-zinc-900";
   return (
-    <details className="group">
-      <summary className="cursor-pointer text-sm text-zinc-600 select-none hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100">
-        Test and setup commands{" "}
-        <span className="text-zinc-500 dark:text-zinc-400">
-          {saved.test
-            ? `· tests: ${saved.test}`
-            : "· no tests set, so only the review checks a task"}
-        </span>
-      </summary>
-      <form onSubmit={save} className="mt-3 grid gap-3 sm:grid-cols-2">
+    <section aria-label="Test and setup commands" className="space-y-3">
+      <h2 className="text-sm font-medium">Test and setup commands</h2>
+      {!saved.test && (
+        <p className="text-sm text-zinc-500 dark:text-zinc-400">
+          No tests set, so only the other model's review checks a task.
+        </p>
+      )}
+      <Problem error={error} />
+      <form onSubmit={save} className="grid gap-3 sm:grid-cols-2">
         <label className="space-y-1 text-sm">
           <span className="font-medium">Test command</span>
           <input
@@ -339,7 +360,7 @@ function Settings({
           )}
         </div>
       </form>
-    </details>
+    </section>
   );
 }
 
@@ -451,19 +472,26 @@ function Stages({ status }: { status: QueueStatus }) {
   );
 }
 
-function ItemCard({
-  item,
-  git,
-  run,
-}: {
-  item: QueueItem;
-  git: QueueGit | undefined;
-  run: (work: () => Promise<unknown>) => Promise<void>;
-}) {
+/** One task opened: its progress, checks, changes and every action it allows. */
+function ItemCard({ item }: { item: QueueItem }) {
   const [diffOpen, setDiffOpen] = useState(false);
+  const [error, run] = useRun();
+  const [uncommitted, setUncommitted] = useState(0);
   const last = item.attempts.at(-1);
   const badge = BADGES[item.status];
-  const uncommitted = git?.items[item.id]?.uncommitted ?? 0;
+  // Files the agent left in the task's folder without committing, read again as the task moves.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `updatedAt` is the trigger
+  useEffect(() => {
+    if (!item.folder) return;
+    let live = true;
+    api.queue
+      .git()
+      .then((git) => live && setUncommitted(git.items[item.id]?.uncommitted ?? 0))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [item.id, item.folder, item.updatedAt]);
   const [title, ...rest] = item.ask.split("\n");
   const act = (action: "cancel" | "retry" | "merge" | "up" | "down") => () =>
     void run(() => api.queue.act(item.id, action));
@@ -474,7 +502,7 @@ function ItemCard({
     <article className="space-y-3 rounded-xl border border-zinc-200 p-4 dark:border-zinc-800">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1 space-y-1">
-          <h3 className="font-medium break-words">{title}</h3>
+          <h2 className="text-lg font-semibold tracking-tight break-words">{title}</h2>
           {rest.length > 0 && (
             <p className="line-clamp-2 text-sm text-zinc-500 dark:text-zinc-400">
               {rest.join(" ")}
@@ -574,6 +602,7 @@ function ItemCard({
           ))}
       </div>
 
+      <Problem error={error} />
       {diffOpen && <Diff id={item.id} />}
     </article>
   );

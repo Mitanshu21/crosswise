@@ -2,6 +2,9 @@ import type { Store } from "./store";
 import type {
   AgentEvent,
   ApprovalView,
+  ProjectChanges,
+  ProjectGit,
+  ProjectInfo,
   ProjectSettings,
   QueueGit,
   QueueItem,
@@ -65,6 +68,8 @@ export interface Features {
   projects?: string[];
   /** True when the task queue is on. */
   queue?: boolean;
+  /** True when project folders can be added and removed in the app. */
+  addProjects?: boolean;
   /** Where the dev server preview listens, and Crosswise's own ports it never shows. */
   preview?: {
     port: number;
@@ -137,6 +142,25 @@ export const api = {
       body: JSON.stringify({ port }),
     }),
   commandRules: () => request<CommandRule[]>("/command-rules"),
+  projects: {
+    list: () => request<ProjectInfo[]>("/projects"),
+    candidates: () => request<string[]>("/projects/candidates"),
+    add: (folder: string) =>
+      request<ProjectInfo>("/projects", {
+        method: "POST",
+        body: JSON.stringify({ folder, confirm: true }),
+      }),
+    remove: (folder: string) =>
+      request<{ ok: true }>("/projects/remove", {
+        method: "POST",
+        body: JSON.stringify({ folder }),
+      }),
+    git: () => request<ProjectGit[]>("/projects/git"),
+    changes: (folder: string) =>
+      request<ProjectChanges>(`/projects/changes?folder=${encodeURIComponent(folder)}`),
+    push: (folder: string) =>
+      request<{ ok: true }>("/projects/push", { method: "POST", body: JSON.stringify({ folder }) }),
+  },
   queue: {
     add: (project: string, ask: string, doer?: Vendor) =>
       request<QueueItem>("/queue", {
@@ -275,11 +299,12 @@ export function connect(store: Store): () => void {
     };
     es.addEventListener("gap", () => store.dispatch({ type: "gap" }));
     es.addEventListener("snapshot", (e) => {
-      const { tasks, approvals, processes, queue } = parse<{
+      const { tasks, approvals, processes, queue, projects } = parse<{
         tasks: TaskView[];
         approvals: ApprovalView[];
         processes?: ProcessView[];
         queue?: QueueView;
+        projects?: ProjectInfo[];
       }>(e);
       store.dispatch({
         type: "snapshot",
@@ -287,7 +312,12 @@ export function connect(store: Store): () => void {
         approvals,
         processes: processes ?? [],
         ...(queue ? { queue } : {}),
+        ...(projects ? { projects } : {}),
       });
+    });
+    es.addEventListener("projects", (e) => {
+      const { projects } = parse<{ projects: ProjectInfo[] }>(e);
+      store.dispatch({ type: "projects", projects });
     });
     es.addEventListener("queue", (e) => {
       const { queue } = parse<{ queue: QueueView }>(e);

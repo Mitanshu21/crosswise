@@ -184,36 +184,51 @@ describe("LiveView", () => {
   });
 });
 
+/** Lets the browser tell the app that the address after # changed. */
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
 describe("App live view", () => {
-  it("switches to the live view and back to a task picked there", () => {
+  afterEach(() => {
+    location.hash = "";
+  });
+
+  it("opens the live view from the sidebar, and a chat picked there", async () => {
     withWebGL(false);
     render(
       <StoreContext.Provider value={storeWithAgents()}>
         <App />
       </StoreContext.Provider>,
     );
-    const [toggle] = screen.getAllByRole("button", { name: "Live view" });
-    if (!toggle) throw new Error("no toggle");
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    const live = screen.getByRole("button", { name: /^Live agents/ });
+    expect(live.textContent).toContain("3");
+    fireEvent.click(live);
+    await settle();
+    expect(live.getAttribute("aria-current")).toBe("page");
     const liveList = screen.getByText("3 agents on 2 tasks").closest("div");
     if (!liveList) throw new Error("no list");
     fireEvent.click(within(liveList).getByRole("button", { name: /Draft the release notes/ }));
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    await settle();
+    expect(live.getAttribute("aria-current")).toBeNull();
     expect(screen.getByRole("heading", { level: 1, name: "Draft the release notes" })).toBeTruthy();
   });
 
-  it("names a queued coding task in the live view and opens the queue from it", async () => {
+  it("names a queued coding task in the live view and opens it on its project's page", async () => {
     withWebGL(false);
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
         url === "/api/health"
           ? new Response(JSON.stringify({ ok: true, features: { queue: true } }))
-          : new Response(JSON.stringify({ projects: [], items: {} })),
+          : new Response(
+              JSON.stringify(url === "/api/projects/git" ? [] : { projects: [], items: {} }),
+            ),
       ),
     );
     const store = createStore();
+    store.dispatch({
+      type: "projects",
+      projects: [{ folder: "/app", name: "app", source: "startup" }],
+    });
     store.dispatch({
       type: "queue",
       queue: {
@@ -258,13 +273,14 @@ describe("App live view", () => {
       </StoreContext.Provider>,
     );
     await act(async () => store.dispatch({ type: "connection", connected: true }));
-    const [toggle] = screen.getAllByRole("button", { name: "Live view" });
-    if (!toggle) throw new Error("no toggle");
-    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: /^Live agents/ }));
+    await settle();
     fireEvent.click(screen.getByRole("button", { name: /Queue: Add a dark mode toggle/ }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Queue" })).toBeTruthy();
-    // The chat box belongs to tasks, not to the queue.
-    expect(screen.queryByPlaceholderText(/Ask anything/)).toBeNull();
-    expect(screen.getByLabelText("A coding task for app")).toBeTruthy();
+    await settle();
+    expect(location.hash).toBe("#/p/%2Fapp/tasks/q1");
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Add a dark mode toggle" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "← All tasks" })).toBeTruthy();
   });
 });

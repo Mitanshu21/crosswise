@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { QueueState } from "./types.js";
 
@@ -20,12 +21,14 @@ export function fileQueueStore(path: string): QueueStore {
     if (!latest) return;
     const state = latest;
     latest = undefined;
+    // A name of its own for each write, so no other writer of this file can write into it.
+    const temp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
     try {
       await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      const temp = `${path}.${process.pid}.tmp`;
       await writeFile(temp, JSON.stringify(state), { mode: 0o600 });
       await rename(temp, path);
     } catch (error) {
+      await unlink(temp).catch(() => {});
       // Kept for the next save, unless a newer state is already waiting.
       latest ??= state;
       throw error;
