@@ -8,7 +8,7 @@ import {
   type ProcessManager,
 } from "@crosswise/shell";
 import { MAX_NOTES, type Notes, NotesConflictError } from "./notes.js";
-import { LOOPBACK, trustedSource } from "./origin.js";
+import { LOOPBACK, type TailnetAccess, tailnetAllowed, trustedSource } from "./origin.js";
 import type { Preview } from "./preview.js";
 import type { StaticSite } from "./static.js";
 import type { TaskChange, TaskService, TaskView } from "./tasks.js";
@@ -38,6 +38,8 @@ export interface HttpOptions {
   rules?: CommandRules;
   /** Commands agents started, listed, streamed and stopped at /api/processes. */
   processes?: ProcessManager;
+  /** Who may in through `tailscale serve`. */
+  tailnet?: TailnetAccess;
   /** The dev server preview, picked at /api/preview. */
   preview?: Preview;
   /** How often new output is sent to a terminal; chunks in between are joined. */
@@ -54,7 +56,12 @@ export interface Features {
   /** The folders commands run in, when commands are on. */
   projects?: readonly string[];
   /** Where the dev server preview listens, and Crosswise's own ports it never shows. */
-  preview?: { port: number; reserved: number[] };
+  preview?: {
+    port: number;
+    reserved: number[];
+    /** The preview's address through `tailscale serve`, by tailnet host name. */
+    tailnet?: { hosts: string[]; port: number };
+  };
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -107,6 +114,10 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
+      // Before anything, the page included, since Funnel or a tagged device may have sent it.
+      if (!tailnetAllowed(req, options.tailnet)) {
+        throw new HttpError(403, "This Tailscale account may not use Crosswise");
+      }
       if (url.pathname !== "/api" && !url.pathname.startsWith("/api/")) {
         if (options.site?.serve(req, res, url.pathname)) return;
         throw new HttpError(404, "Not found");

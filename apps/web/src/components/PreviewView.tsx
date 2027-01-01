@@ -3,16 +3,17 @@ import { api } from "../api";
 import { useStore } from "../hooks";
 import { Button } from "./ui";
 
-/** The preview's own address: this host on the preview port, so it is another origin. */
-const previewUrl = (port: number, ticket?: string) =>
-  `${location.protocol}//${location.hostname}:${port}/${ticket ? `?crosswise_ticket=${encodeURIComponent(ticket)}` : ""}`;
+/** The preview's own address, another origin than the app's, with a pass when one is needed. */
+const previewUrl = (origin: string, ticket?: string) =>
+  `${origin}/${ticket ? `?crosswise_ticket=${encodeURIComponent(ticket)}` : ""}`;
 
 /** The dev servers agents started, shown live in a frame, at full width or a phone's. */
 export function PreviewView({
-  previewPort,
+  origin,
   reserved = [],
 }: {
-  previewPort: number;
+  /** The preview's origin, from `previewOrigin`. */
+  origin: string;
   reserved?: readonly number[];
 }) {
   const processes = useStore((s) => s.processes);
@@ -34,12 +35,12 @@ export function PreviewView({
     setError(undefined);
     api
       .previewPort(port)
-      .then(({ ticket }) => live && setSrc(previewUrl(previewPort, ticket)))
+      .then(({ ticket }) => live && setSrc(previewUrl(origin, ticket)))
       .catch((e) => live && setError(e instanceof Error ? e.message : "Couldn't open the preview"));
     return () => {
       live = false;
     };
-  }, [port, previewPort, loads]);
+  }, [port, origin, loads]);
 
   async function openTab() {
     if (port === undefined) return;
@@ -49,7 +50,7 @@ export function PreviewView({
     try {
       const { ticket } = await api.previewPort(port);
       tab.opener = null;
-      tab.location.href = previewUrl(previewPort, ticket);
+      tab.location.href = previewUrl(origin, ticket);
     } catch (e) {
       tab.close();
       setError(e instanceof Error ? e.message : "Couldn't open the preview");

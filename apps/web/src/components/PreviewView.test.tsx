@@ -30,7 +30,7 @@ function show(processes: ProcessView[]) {
   store.dispatch({ type: "snapshot", tasks: [], approvals: [], processes });
   render(
     <StoreContext.Provider value={store}>
-      <PreviewView previewPort={8788} />
+      <PreviewView origin="http://localhost:8788" />
     </StoreContext.Provider>,
   );
   return store;
@@ -124,7 +124,7 @@ describe("PreviewView", () => {
     });
     render(
       <StoreContext.Provider value={store}>
-        <PreviewView previewPort={8788} reserved={[8787, 8788]} />
+        <PreviewView origin="http://localhost:8788" reserved={[8787, 8788]} />
       </StoreContext.Provider>,
     );
     const first = await screen.findByTitle("Preview");

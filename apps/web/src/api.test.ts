@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connect } from "./api";
+import { connect, previewOrigin } from "./api";
 import { createStore } from "./store";
 
 class FakeEventSource {
@@ -133,5 +133,22 @@ describe("connect", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(FakeEventSource.instances).toHaveLength(1);
     expect(first.closed).toBe(true);
+  });
+
+  it("finds the preview through Tailscale on a tailnet name, and on its own port elsewhere", () => {
+    const preview = {
+      port: 8788,
+      reserved: [],
+      tailnet: { hosts: ["mac.tail1.ts.net"], port: 8443 },
+    };
+    expect(previewOrigin(preview, { protocol: "https:", hostname: "mac.tail1.ts.net" })).toBe(
+      "https://mac.tail1.ts.net:8443",
+    );
+    expect(previewOrigin(preview, { protocol: "http:", hostname: "127.0.0.1" })).toBe(
+      "http://127.0.0.1:8788",
+    );
+    expect(
+      previewOrigin({ port: 8788, reserved: [] }, { protocol: "http:", hostname: "[::1]" }),
+    ).toBe("http://[::1]:8788");
   });
 });

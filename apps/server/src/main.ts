@@ -165,6 +165,51 @@ try {
 /** Host names in the form `URL.hostname` gives: lowercase, IPv6 in brackets. */
 const toHostname = (name: string) =>
   new URL(`http://${name.includes(":") && !name.startsWith("[") ? `[${name}]` : name}`).hostname;
+// Phone and other devices reach Crosswise through `tailscale serve`, which only the tailnet sees.
+const tailnetHosts = (env.CROSSWISE_TAILSCALE ?? "")
+  .split(",")
+  .map((name) => name.trim().toLowerCase())
+  .filter(Boolean);
+const tailnetPreviewPort = Number(env.CROSSWISE_TAILSCALE_PREVIEW_PORT ?? 8443);
+if (tailnetHosts.length > 0) {
+  if (!tailnetHosts.every((name) => /^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$/.test(name))) {
+    fail("CROSSWISE_TAILSCALE takes this machine's Tailscale name, like mac.tail1234.ts.net.");
+  }
+  if (!env.CROSSWISE_TOKEN) {
+    fail("Set CROSSWISE_TOKEN before opening Crosswise to your tailnet with CROSSWISE_TAILSCALE.");
+  }
+  if (host !== "127.0.0.1") fail("With CROSSWISE_TAILSCALE, set CROSSWISE_HOST to 127.0.0.1.");
+  if (!(env.CROSSWISE_TAILSCALE_USERS ?? "").split(",").some((login) => login.trim())) {
+    fail(
+      "Set CROSSWISE_TAILSCALE_USERS to the Tailscale logins that may use Crosswise, like you@example.com.",
+    );
+  }
+  if (
+    !Number.isInteger(tailnetPreviewPort) ||
+    tailnetPreviewPort < 1 ||
+    tailnetPreviewPort > 65535 ||
+    tailnetPreviewPort === 443
+  ) {
+    fail(
+      "CROSSWISE_TAILSCALE_PREVIEW_PORT must be a port number other than 443, which the app uses.",
+    );
+  }
+} else if (env.CROSSWISE_TAILSCALE_USERS || env.CROSSWISE_TAILSCALE_PREVIEW_PORT) {
+  console.warn(
+    "[crosswise] CROSSWISE_TAILSCALE isn't set, so the other Tailscale settings do nothing",
+  );
+}
+const tailnet = tailnetHosts.length
+  ? {
+      hosts: new Set(tailnetHosts),
+      users: new Set(
+        (env.CROSSWISE_TAILSCALE_USERS ?? "")
+          .split(",")
+          .map((login) => login.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    }
+  : undefined;
 let allowedHostnames: string[];
 try {
   allowedHostnames = [
@@ -173,6 +218,7 @@ try {
     "[::1]",
     ...(loopback ? [] : [host]),
     ...(env.CROSSWISE_ALLOWED_HOSTS ?? "").split(","),
+    ...tailnetHosts,
   ]
     .map((name) => name.trim())
     .filter(Boolean)
@@ -191,8 +237,15 @@ if (
     "The preview needs a port of its own: set CROSSWISE_PREVIEW_PORT (by default CROSSWISE_PORT + 1) to a free port.",
   );
 }
-// The app frames the preview, which is this host on the preview port.
-const frames = processes ? allowedHostnames.map((name) => `http://${name}:${previewPort}`) : [];
+// The app frames the preview: this host on the preview port, or through Tailscale on its own port.
+const frames = processes
+  ? [
+      ...allowedHostnames
+        .filter((name) => !tailnetHosts.includes(name))
+        .map((name) => `http://${name}:${previewPort}`),
+      ...tailnetHosts.map((name) => `https://${name}:${tailnetPreviewPort}`),
+    ]
+  : [];
 const site = createStaticSite(webDir, { frames });
 if (!site && env.CROSSWISE_WEB_DIR)
   fail(`CROSSWISE_WEB_DIR has no built app (index.html) at ${webDir}.`);
@@ -202,6 +255,7 @@ if (processes) {
     processes,
     allowedHostnames,
     reservedPorts: [port, previewPort],
+    ...(tailnet ? { tailnet } : {}),
     ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
   });
   preview.server.on("error", (error) =>
@@ -221,7 +275,11 @@ http = createHttpServer({
     ...(processes
       ? {
           projects: processes.projects,
-          preview: { port: previewPort, reserved: [port, previewPort] },
+          preview: {
+            port: previewPort,
+            reserved: [port, previewPort],
+            ...(tailnet ? { tailnet: { hosts: tailnetHosts, port: tailnetPreviewPort } } : {}),
+          },
         }
       : {}),
     brief: briefTime && briefAt ? { at: briefAt, timeZone } : null,
@@ -233,6 +291,7 @@ http = createHttpServer({
   ...(rules ? { rules } : {}),
   ...(processes ? { processes } : {}),
   ...(preview ? { preview } : {}),
+  ...(tailnet ? { tailnet } : {}),
   ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
 });
 http.server.on("error", (error) =>
@@ -249,6 +308,18 @@ http.server.listen(port, host, () => {
     : "";
   const commandsNote = processes ? `; commands in ${processes.projects.join(", ")}` : "";
   console.log(app + githubNote + commandsNote);
+  if (tailnetHosts.length) {
+    // Serve, never Funnel: only devices on the tailnet can reach these.
+    console.log(
+      [
+        `Tailscale: open https://${tailnetHosts[0]}/ on your devices once this has run here:`,
+        `  tailscale serve --bg --https=443 http://127.0.0.1:${port}`,
+        ...(preview
+          ? [`  tailscale serve --bg --https=${tailnetPreviewPort} http://127.0.0.1:${previewPort}`]
+          : []),
+      ].join("\n"),
+    );
+  }
   if (briefTime) {
     const schedule = scheduleBriefs({ tasks, time: briefTime, timeZone });
     briefs = schedule;

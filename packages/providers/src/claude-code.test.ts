@@ -100,11 +100,12 @@ const config = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.cro
 const token = config.headers.Authorization.replace("\${CROSSWISE_MCP_TOKEN}", process.env.CROSSWISE_MCP_TOKEN);
 const out = await mcpCall(config.url, token.slice(7), "send", { to: "a" });
 const leaked = args.join(" ").includes(process.env.CROSSWISE_MCP_TOKEN);
-reply({ result: JSON.stringify({ args, out, leaked, timeout: process.env.MCP_TOOL_TIMEOUT }) });`);
+reply({ result: JSON.stringify({ args, out, leaked, timeout: process.env.MCP_TOOL_TIMEOUT,
+  idle: process.env.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT }) });`);
     const callTool = vi.fn(async () => ({ callId: "c", content: "sent", isError: false }));
     const tools = [{ name: "send", description: "Sends", inputSchema: {} }];
     const { turn } = await provider.step({ ...request, tools, callTool });
-    const { args, out, leaked, timeout } = JSON.parse(turn.text);
+    const { args, out, leaked, timeout, idle } = JSON.parse(turn.text);
     expect(leaked).toBe(false);
     expect(out).toBe("ok: sent");
     expect(callTool).toHaveBeenCalledWith(
@@ -120,6 +121,8 @@ reply({ result: JSON.stringify({ args, out, leaked, timeout: process.env.MCP_TOO
     // The token reaches the CLI only through its environment.
     expect(args.join(" ")).toContain(["Bearer $", "{CROSSWISE_MCP_TOKEN}"].join(""));
     expect(timeout).toBe("3600000");
+    // A call may wait for approval longer than the CLI's own 5-minute idle limit.
+    expect(idle).toBe("0");
   });
 
   it("says a CLI that ran too long timed out", async () => {

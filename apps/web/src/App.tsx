@@ -1,5 +1,5 @@
 import { type FormEvent, useContext, useEffect, useState } from "react";
-import { api, type Features, saveToken } from "./api";
+import { api, type Features, previewOrigin, saveToken } from "./api";
 import { CommandRulesPanel } from "./components/CommandRulesPanel";
 import { Composer } from "./components/Composer";
 import { LiveAgents } from "./components/LiveAgents";
@@ -183,7 +183,10 @@ export function App() {
           ) : view === "terminal" ? (
             <TerminalView onOpenTask={openTask} />
           ) : view === "preview" && features?.preview ? (
-            <PreviewView previewPort={features.preview.port} reserved={features.preview.reserved} />
+            <PreviewView
+              origin={previewOrigin(features.preview)}
+              reserved={features.preview.reserved}
+            />
           ) : view === "notes" ? null : task ? (
             <TaskDetail key={task.id} task={task} />
           ) : (
