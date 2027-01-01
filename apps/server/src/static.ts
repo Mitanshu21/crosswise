@@ -75,18 +75,25 @@ const extension = (name: string) => {
  * Serves the built web app from memory. Files are read once at start, so no request can reach
  * the file system, and a path that isn't one of them can't name anything outside `root`.
  */
-/** The policy with `frames` allowed in frames, such as the dev server preview's own origin. */
-export function contentSecurityPolicy(frames: readonly string[] = []): string {
-  return frames.length
-    ? `${CONTENT_SECURITY_POLICY}; frame-src ${frames.join(" ")}`
+/**
+ * The policy with `frames` allowed in frames, such as the dev server preview's own origin, and
+ * `connect` as other addresses of this same server the page may call.
+ */
+export function contentSecurityPolicy(
+  frames: readonly string[] = [],
+  connect: readonly string[] = [],
+): string {
+  const policy = connect.length
+    ? CONTENT_SECURITY_POLICY.replace("connect-src 'self'", `$& ${connect.join(" ")}`)
     : CONTENT_SECURITY_POLICY;
+  return frames.length ? `${policy}; frame-src ${frames.join(" ")}` : policy;
 }
 
 export function createStaticSite(
   root: string,
-  { frames = [] }: { frames?: readonly string[] } = {},
+  { frames = [], connect = [] }: { frames?: readonly string[]; connect?: readonly string[] } = {},
 ): StaticSite | undefined {
-  const policy = contentSecurityPolicy(frames);
+  const policy = contentSecurityPolicy(frames, connect);
   let files: string[];
   try {
     if (!statSync(root).isDirectory()) return undefined;

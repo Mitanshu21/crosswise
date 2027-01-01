@@ -1,11 +1,12 @@
 import { type FormEvent, useContext, useEffect, useState } from "react";
-import { api, type Features, previewOrigin, saveToken } from "./api";
+import { api, type Features, onTailnetAddress, previewOrigin, saveToken } from "./api";
 import { CommandRulesPanel } from "./components/CommandRulesPanel";
 import { Composer } from "./components/Composer";
 import { LiveAgents } from "./components/LiveAgents";
 import { LiveView } from "./components/LiveView";
 import { NotesPanel } from "./components/NotesPanel";
 import { PreviewView } from "./components/PreviewView";
+import { TailnetHint } from "./components/TailnetHint";
 import { TaskDetail } from "./components/TaskDetail";
 import { TaskList } from "./components/TaskList";
 import { TerminalView } from "./components/TerminalView";
@@ -168,6 +169,9 @@ export function App() {
             {briefError}
           </p>
         )}
+        {features?.tailnet && !forbidden && !authRequired && (
+          <TailnetHint url={features.tailnet.url} ip={features.tailnet.ip} />
+        )}
         <div
           className={`min-h-0 flex-1 overflow-y-auto px-4 md:px-10 ${(view === "live" || view === "terminal" || view === "preview") && !forbidden && !authRequired ? "py-4" : "py-8"}`}
         >
@@ -238,8 +242,10 @@ function TokenPrompt() {
     <form onSubmit={submit} className="mx-auto mt-24 max-w-sm space-y-3">
       <h1 className="text-lg font-semibold">Enter your access token</h1>
       <p className="text-sm text-zinc-500 dark:text-zinc-400">
-        This Crosswise server needs the token set in CROSSWISE_TOKEN. It is saved in this browser
-        only.
+        This Crosswise server needs the token set in CROSSWISE_TOKEN.{" "}
+        {onTailnetAddress()
+          ? "On this fallback link it is kept until you close the tab. Use the link only with Tailscale on."
+          : "It is saved in this browser only."}
       </p>
       <label htmlFor="token" className="sr-only">
         Access token
