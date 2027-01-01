@@ -8,7 +8,7 @@ import { ScriptedToolProvider } from "@crosswise/core/testing";
 import { CommandRules, fileRuleStore } from "@crosswise/shell";
 import { afterEach, describe, expect, it } from "vitest";
 import { runningBrief, startBrief } from "./brief.js";
-import { createHttpServer } from "./http.js";
+import { createHttpServer, type HttpOptions } from "./http.js";
 import { MAX_NOTES, Notes } from "./notes.js";
 import { TaskService } from "./tasks.js";
 
@@ -74,6 +74,7 @@ async function start(
     withBrief?: boolean;
     /** The doer never answers, so tasks stay running. */
     slowDoer?: boolean;
+    phone?: NonNullable<HttpOptions["phone"]>;
   } = {},
 ) {
   const bus = new EventBus();
@@ -320,6 +321,16 @@ describe("HTTP API", () => {
     expect((await post(`${base}/approvals/x`, { approved: true })).status).toBe(404);
     expect((await post(`${base}/approvals/x`, { approved: true, remember: "y" })).status).toBe(400);
     expect((await fetch(`${base}/nothing`)).status).toBe(404);
+  });
+
+  it("reports the phone checks behind the token, and only when they're set up", async () => {
+    const phone = async () => ({ checks: [{ step: "token" as const, ok: true }], phones: [] });
+    const { base } = await start({ token: "s3cret", phone });
+    expect((await fetch(`${base}/phone`)).status).toBe(401);
+    const answer = await fetch(`${base}/phone`, { headers: { authorization: "Bearer s3cret" } });
+    expect(await answer.json()).toEqual({ checks: [{ step: "token", ok: true }], phones: [] });
+    const without = await start({});
+    expect((await fetch(`${without.base}/phone`)).status).toBe(404);
   });
 
   it("requires the token when one is set, by header, or by query on the stream only", async () => {

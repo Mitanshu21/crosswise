@@ -33,6 +33,12 @@ const ProjectPage = lazy(() =>
     () => ({ default: failed("the project") }),
   ),
 );
+const PhonePage = lazy(() =>
+  import("./components/PhonePage").then(
+    (m) => ({ default: m.PhonePage }),
+    () => ({ default: failed("the phone guide") }),
+  ),
+);
 const SettingsPage = lazy(() =>
   import("./components/SettingsPage").then(
     (m) => ({ default: m.SettingsPage }),
@@ -178,12 +184,15 @@ export function App() {
         {connected ? "That project isn't in Crosswise." : "Connecting…"}
       </p>
     );
+  } else if (route.page === "phone") {
+    page = <PhonePage />;
   } else if (route.page === "home") {
     page = (
       <Home
         canAddProjects={canAdd}
         onAddProject={() => setAdding(true)}
         onCreated={onCreated}
+        phoneSetUp={Boolean(features?.tailnet)}
         models={features?.models}
       />
     );

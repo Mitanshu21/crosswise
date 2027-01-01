@@ -30,6 +30,7 @@ import { createHttpServer } from "./http.js";
 import { Notes } from "./notes.js";
 import type { TailnetAccess } from "./origin.js";
 import { PgTaskStore } from "./pg-store.js";
+import { phoneStatus } from "./phone.js";
 import { createPreview, type Preview } from "./preview.js";
 import { Projects } from "./projects.js";
 import { QueueService } from "./queue/service.js";
@@ -402,6 +403,20 @@ http = createHttpServer({
   tasks,
   allowedHostnames,
   notes,
+  phone: phoneStatus({
+    port,
+    token: Boolean(env.CROSSWISE_TOKEN),
+    ...(tailnetUrl && tailnetHosts[0]
+      ? {
+          tailnet: {
+            name: tailnetHosts[0],
+            port: tailnetPort,
+            url: tailnetUrl,
+            ...(tailnetIp ? { ip: tailnetIp } : {}),
+          },
+        }
+      : {}),
+  }),
   features: {
     github: github.length > 0,
     models: tasks.models(),

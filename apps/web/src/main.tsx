@@ -1,11 +1,12 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import { connect } from "./api";
+import { connect, takeTokenFromLink } from "./api";
 import { ReconnectContext, StoreContext } from "./hooks";
 import { createStore } from "./store";
 import "./index.css";
 
+takeTokenFromLink();
 const store = createStore();
 let stop = connect(store);
 const reconnect = () => {

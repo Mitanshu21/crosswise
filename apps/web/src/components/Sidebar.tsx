@@ -100,6 +100,7 @@ export function Sidebar({
         </nav>
       )}
       <div className="mt-auto space-y-0.5">
+        {item({ page: "phone" }, "Use on your phone")}
         {item({ page: "settings" }, "Settings")}
         <p
           role="status"

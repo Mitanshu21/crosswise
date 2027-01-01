@@ -9,6 +9,7 @@ import {
 } from "@crosswise/shell";
 import { MAX_NOTES, type Notes, NotesConflictError } from "./notes.js";
 import { LOOPBACK, type TailnetAccess, tailnetAllowed, trustedSource } from "./origin.js";
+import type { PhoneStatus } from "./phone.js";
 import type { Preview } from "./preview.js";
 import { ProjectError, type ProjectInfo, type Projects } from "./projects.js";
 import { QueueError, type QueueService, type QueueView } from "./queue/service.js";
@@ -32,6 +33,8 @@ export interface HttpOptions {
   site?: StaticSite;
   /** The person's notes, read and written at /api/notes. */
   notes?: Notes;
+  /** Each step of using Crosswise on a phone, checked live, at GET /api/phone. */
+  phone?: () => Promise<PhoneStatus>;
   /** Starts a morning brief now, at POST /api/brief; left out when the GitHub tools are off. */
   startBrief?: () => TaskView;
   /** The brief still running, if any; a second one isn't started while it is. */
@@ -178,6 +181,9 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
           }
         : {};
       return json(res, 200, { ok: true, features: { ...features, ...live } });
+    }
+    if (method === "GET" && resource === "phone" && !id && options.phone) {
+      return json(res, 200, await options.phone());
     }
     if (method === "POST" && resource === "brief" && !id && options.startBrief) {
       const running = options.briefRunning?.();

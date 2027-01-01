@@ -24,11 +24,14 @@ export function Home({
   canAddProjects,
   onAddProject,
   onCreated,
+  phoneSetUp,
   models,
 }: {
   canAddProjects: boolean;
   onAddProject: () => void;
   onCreated: (task: TaskView) => void;
+  /** True once Crosswise is shared with the person's phone, when Home stops pointing to the guide. */
+  phoneSetUp: boolean;
   /** The AIs set up. */
   models?: Vendor[] | undefined;
 }) {
@@ -104,6 +107,15 @@ export function Home({
             ))}
           </ul>
         </section>
+      )}
+      {!phoneSetUp && (
+        <button
+          type="button"
+          onClick={() => navigate({ page: "phone" })}
+          className="px-1 text-sm text-zinc-500 underline-offset-2 hover:underline dark:text-zinc-400"
+        >
+          Use Crosswise on your phone →
+        </button>
       )}
     </div>
   );
