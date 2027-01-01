@@ -178,7 +178,9 @@ function api(req, res, url, data) {
       id: `q${state.queue.items.length}`,
       ask: data.ask,
       ...(data.doer ? { doer: data.doer } : {}),
-      ...(data.review === "none" ? { noReview: true } : {}),
+      ...(data.review === "none" || state.queue.settings[data.project]?.review === "none"
+        ? { noReview: true }
+        : {}),
     });
     state.queue.items.push(added);
     send("queue", { kind: "queue", queue: state.queue });

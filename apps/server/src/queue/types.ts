@@ -94,8 +94,11 @@ export interface ProjectSettings {
   setup?: string;
   /** Runs after each attempt; a task is ready only when it passes. */
   test?: string;
-  /** "same" has the AI that made a change review it too, in a fresh session. */
-  review?: "same";
+  /**
+   * "same" has the AI that made a change review it too, in a fresh session; "none" skips the
+   * review, so only the tests check a change.
+   */
+  review?: "same" | "none";
 }
 
 export interface QueueState {

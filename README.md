@@ -128,26 +128,27 @@ commits not pushed, with **Push**, and these tabs:
 - **Preview:** below.
 
 **The project box.** Ask about the project or describe a change in the one box at the top of
-**Tasks**. A question is answered right there, in the project: the answer opens in place, with
-**← Back** to the list. A change becomes a task in the queue. The box guesses which from your
-words, and **Ask** or **Do** beside it overrides the guess. **Make this a task** on any answer puts
-it back in the box as a change to make. Both models can read the project's code, list its files
-and search it, held to its folder; files that usually hold secrets, such as `.env` files and
-private keys, are never read or searched. You can also pick a project in the ask box on **Home**.
+**Tasks**, and press **Send**; there's nothing to choose. A question is answered right there, in
+the project: the answer opens in place, with **← Back** to the list. A change becomes a task in
+the queue. The box decides from your words, and says under it which it will do before you send.
+If an answer should have been a change, **Make this change** on it makes it a task in one press.
+Both models can read the project's code, list its files and search it, held to its folder; files
+that usually hold secrets, such as `.env` files and private keys, are never read or searched. You
+can also pick a project in the ask box on **Home**.
 
-**Who does it, and who reviews.** The picker beside the box sets both, for that one task or
-answer:
+**Who does it, and who reviews.** Claude does the work when it can here, otherwise
+GPT, and the other AI reviews it. Each project's **Who reviews changes** setting, under **Project
+settings**, can change that:
 
-| Choice                        | What it costs                     | What it catches                                                                                                 |
-| ----------------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Claude does it, GPT reviews   | A review's tokens on the other AI | The most: a second AI doesn't share the first one's blind spots                                                 |
-| Claude does it and reviews it | The same tokens, on one AI        | Less: the same AI in a fresh session, told to look for what's wrong. Marked **Same-AI review**                  |
-| Claude does it, no review     | No review tokens                  | Only the project's tests. Marked **Not reviewed**; with no test command set, nothing checks it before you merge |
+| Choice                          | What it costs                     | What it catches                                                                                                 |
+| ------------------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| The other AI (recommended)      | A review's tokens on the other AI | The most: a second AI doesn't share the first one's blind spots                                                 |
+| The same AI, in a fresh session | The same tokens, on one AI        | Less: the same AI, told to look for what's wrong. Marked **Same-AI review**                                     |
+| No review, only the tests       | No review tokens                  | Only the project's tests. Marked **Not reviewed**; with no test command set, nothing checks it before you merge |
 
-The same three are there with GPT doing the work, when it's set up here. No review is for small,
-easy changes where the tests are enough. In an answer, an action that would change something is
-still reviewed and still waits for your approval, whichever you pick. The picker starts on the project's **Who
-reviews changes** setting, then remembers your last pick for that project on this device.
+No review is for a project where the tests are enough. It applies to changes only: answers are
+still reviewed, and an action in an answer that would change something still waits for your
+approval.
 
 **Preview.** Shows a dev server an agent started, such as `npm run dev`, live in the app, at full
 width or a phone's. Crosswise notices the local address the command prints, like
@@ -200,8 +201,7 @@ changed with lines added and removed, the test result, the review and the diff. 
 commits yet waits for its first one. Pause and resume the queue beside the project page on a wide
 screen, or in **Settings**.
 
-**Who reviews changes** is in each project's settings too: the other AI, as it should be, or the
-same AI in a fresh session, as above. It sets where the picker starts for that project.
+**Who reviews changes**, in each project's settings, is described above.
 
 Set each project's test command, and a setup command such as `pnpm install` for a fresh folder,
 in **Project settings**. Both run without asking, in every task folder, so set only commands you

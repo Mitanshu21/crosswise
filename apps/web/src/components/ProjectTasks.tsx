@@ -138,7 +138,6 @@ export function ProjectTasks({
   const queue = useStore((s) => s.queue);
   const tasks = useStore((s) => s.tasks);
   const [error, run, setError] = useRun();
-  const [draft, setDraft] = useState<{ text: string; at: number }>();
   const items = queue?.items.filter((item) => item.project === project) ?? [];
   const open = taskId ? items.find((item) => item.id === taskId) : undefined;
 
@@ -157,14 +156,23 @@ export function ProjectTasks({
           <>
             <TaskDetail key={answer.id} task={answer} />
             {queueOn && answer.status !== "working" && answer.status !== "needs_you" && (
-              <div className="mx-auto max-w-3xl">
+              <div className="mx-auto max-w-3xl space-y-2">
+                <Problem error={error} />
                 <Button
-                  onClick={() => {
-                    setDraft({ text: answer.ask, at: Date.now() });
-                    onAnswer(undefined);
-                  }}
+                  title="Make what you asked as a change, in a folder of its own, then check it"
+                  onClick={() =>
+                    void run(async () => {
+                      // The first line stays the ask, as the task's title.
+                      await api.queue.add(
+                        project,
+                        `${answer.ask}\n\nMake the change this is about, rather than only answering it.`,
+                        queue?.doers[0],
+                      );
+                      onAnswer(undefined);
+                    })
+                  }
                 >
-                  Make this a task
+                  Make this change
                 </Button>
               </div>
             )}
@@ -221,8 +229,6 @@ export function ProjectTasks({
         project={project}
         doers={queueOn ? (queue?.doers ?? []) : []}
         models={models}
-        sameByDefault={queue?.settings[project]?.review === "same"}
-        draft={draft}
         onError={(e) => setError(e)}
       />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,20rem)]">
@@ -538,7 +544,16 @@ export function ProjectSettings({
   );
 }
 
-/** Who reviews this project's changes and chats: the other AI, or the same one afresh. */
+type Review = "other" | "same" | "none";
+
+const REVIEW_HINT: Record<Review, string> = {
+  other:
+    "Claude's changes go to GPT and GPT's to Claude, so each is checked by a different model. Answers about this project follow the same choice.",
+  same: "The AI that made a change reviews it in a fresh session, from the diff and test results, not its own account. It catches less than a second AI, and its tasks say Same-AI review.",
+  none: "Only the project's tests check a change, which saves the review's tokens, and its tasks say Not reviewed. With no test command, nothing checks a change before you merge it. Answers are still reviewed.",
+};
+
+/** Who reviews this project's changes: the other AI, the same one afresh, or none. */
 function ReviewChoice({
   project,
   saved,
@@ -551,7 +566,8 @@ function ReviewChoice({
   const [error, , onError] = useRun();
   const [saving, setSaving] = useState(false);
   const only = models.length === 1 ? models[0] : undefined;
-  const choose = async (review: "same" | "other") => {
+  const value: Review = saved.review ?? (only ? "same" : "other");
+  const choose = async (review: Review) => {
     setSaving(true);
     try {
       await api.queue.settings(project, {
@@ -570,31 +586,22 @@ function ReviewChoice({
     <section aria-label="Who reviews changes" className="space-y-2">
       <h2 className="text-sm font-medium">Who reviews changes</h2>
       <Problem error={error} />
-      {only ? (
-        <p className={hint}>
-          Only {vendorName[only]} is set up, so {vendorName[only]} reviews its own work here, in a
-          fresh session. Set up {vendorName[only === "anthropic" ? "openai" : "anthropic"]} too to
-          have each AI check the other.
-        </p>
-      ) : (
-        <>
-          <select
-            aria-label="Reviewed by"
-            value={saved.review === "same" ? "same" : "other"}
-            disabled={saving}
-            onChange={(e) => void choose(e.target.value as "same" | "other")}
-            className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
-          >
-            <option value="other">The other AI (recommended)</option>
-            <option value="same">The same AI, in a fresh session</option>
-          </select>
-          <p className={hint}>
-            {saved.review === "same"
-              ? "The AI that made a change reviews it in a fresh session, from the diff and test results, not its own account. It catches less than a second AI, and its tasks say Same-AI review."
-              : "Claude's changes go to GPT and GPT's to Claude, so each is checked by a different model. Chats about this project follow the same choice."}
-          </p>
-        </>
-      )}
+      <select
+        aria-label="Reviewed by"
+        value={value}
+        disabled={saving}
+        onChange={(e) => void choose(e.target.value as Review)}
+        className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+      >
+        {!only && <option value="other">The other AI (recommended)</option>}
+        <option value="same">The same AI, in a fresh session</option>
+        <option value="none">No review, only the tests</option>
+      </select>
+      <p className={hint}>
+        {only && value === "same"
+          ? `Only ${vendorName[only]} is set up, so ${vendorName[only]} reviews its own work here, in a fresh session. Set up ${vendorName[only === "anthropic" ? "openai" : "anthropic"]} too to have each AI check the other.`
+          : REVIEW_HINT[value]}
+      </p>
     </section>
   );
 }

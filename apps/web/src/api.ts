@@ -205,7 +205,7 @@ export const api = {
     /** `review: "other"` goes back to the other AI reviewing. */
     settings: (
       project: string,
-      settings: Omit<ProjectSettings, "review"> & { review?: "same" | "other" },
+      settings: Omit<ProjectSettings, "review"> & { review?: "same" | "other" | "none" },
     ) =>
       request<ProjectSettings>("/queue/settings", {
         method: "PUT",

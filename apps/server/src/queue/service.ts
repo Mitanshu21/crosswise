@@ -278,7 +278,10 @@ export class QueueService {
       usage: { inputTokens: 0, outputTokens: 0 },
       createdAt: at,
       updatedAt: at,
-      ...(review === "none" ? { noReview: true as const } : {}),
+      ...(review === "none" ||
+      (review === undefined && this.#state.settings[project]?.review === "none")
+        ? { noReview: true as const }
+        : {}),
     };
     this.#state.items.push(item);
     this.#changed();
@@ -303,15 +306,15 @@ export class QueueService {
   /** `review: "other"`, or none, has the other AI review again. */
   setSettings(
     project: string,
-    settings: Omit<ProjectSettings, "review"> & { review?: "same" | "other" },
+    settings: Omit<ProjectSettings, "review"> & { review?: "same" | "other" | "none" },
   ): ProjectSettings {
     if (!this.#projects.has(project))
       throw new QueueError(400, "That isn't one of the project folders");
     const clean: ProjectSettings = {};
     const review: unknown = settings.review;
-    if (review !== undefined && review !== "same" && review !== "other")
-      throw new QueueError(400, "review must be same or other");
-    if (review === "same") clean.review = "same";
+    if (review !== undefined && review !== "same" && review !== "other" && review !== "none")
+      throw new QueueError(400, "review must be other, same or none");
+    if (review === "same" || review === "none") clean.review = review;
     for (const key of ["setup", "test"] as const) {
       const value = settings[key];
       if (value !== undefined && typeof value !== "string")

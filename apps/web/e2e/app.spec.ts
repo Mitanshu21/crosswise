@@ -167,7 +167,7 @@ test.describe("typing and keys", () => {
     await expect.poll(async () => (await posted(page, "/api/tasks")).length).toBe(1);
   });
 
-  test("the project box adds a task on Enter, and answers a question in the project", async ({
+  test("the project box decides by itself: a change is a task, a question is answered here", async ({
     page,
   }) => {
     await page.goto(`/#/p/${shop}/tasks`);
@@ -176,9 +176,13 @@ test.describe("typing and keys", () => {
     await expectWhole(
       page.getByText("31 uncommitted files, still changing: another app may be editing"),
     );
+    // Nothing to pick: no Ask or Do, and no AI menu.
+    await expect(form.getByRole("button")).toHaveCount(1);
+    await expect(form.getByRole("combobox")).toHaveCount(0);
+
     await box.fill("Add a dark mode toggle");
-    await expect(form.getByRole("button", { name: "Do" })).toHaveAttribute("aria-pressed", "true");
-    if (isPhone()) await form.getByRole("button", { name: "Add task" }).click();
+    await expect(form.getByText(/Makes the change as a task/)).toBeVisible();
+    if (isPhone()) await form.getByRole("button", { name: "Send" }).click();
     else await box.press("Enter");
     await expect
       .poll(() => posted(page, "/api/queue"))
@@ -186,18 +190,13 @@ test.describe("typing and keys", () => {
         {
           method: "POST",
           path: "/api/queue",
-          body: {
-            project: "/home/mit/shop",
-            ask: "Add a dark mode toggle",
-            doer: "anthropic",
-            review: "other",
-          },
+          body: { project: "/home/mit/shop", ask: "Add a dark mode toggle", doer: "anthropic" },
         },
       ]);
     await expect(box).toHaveValue("");
 
     await box.fill("what tech stack we're using");
-    await expect(form.getByRole("button", { name: "Ask" })).toHaveAttribute("aria-pressed", "true");
+    await expect(form.getByText(/Answers from the code/)).toBeVisible();
     if (isPhone()) await form.getByRole("button", { name: "Send" }).click();
     else await box.press("Enter");
     await expect.poll(async () => (await posted(page, "/api/tasks")).length).toBe(1);
@@ -209,40 +208,45 @@ test.describe("typing and keys", () => {
     await expect(page).toHaveURL(new RegExp(`#/p/${shop}/tasks$`));
   });
 
-  test("the picker sets who does it and who reviews, and no review is labelled", async ({
-    page,
-  }) => {
+  test("a project can skip the review in its settings, and its tasks say so", async ({ page }) => {
     await page.goto(`/#/p/${shop}/tasks`);
-    const box = page.getByRole("textbox", { name: "Ask about shop, or describe a change" });
-    const form = page.locator("form").filter({ has: box });
-    await box.fill("Fix the typo in the footer");
-    const picker = form.getByRole("combobox", { name: "Who does it and who reviews" });
-    await expect(picker).toBeVisible();
-    await picker.selectOption({ label: "Claude does it, no review" });
-    await form.getByRole("button", { name: "Add task" }).click();
+    await page.getByRole("button", { name: "Project settings" }).click();
+    await page
+      .getByRole("combobox", { name: "Reviewed by" })
+      .selectOption({ label: "No review, only the tests" });
     await expect
-      .poll(async () => (await posted(page, "/api/queue"))[0]?.body)
-      .toMatchObject({ doer: "anthropic", review: "none" });
+      .poll(async () =>
+        (await calls(page)).filter((c) => c.method === "PUT" && c.path === "/api/queue/settings"),
+      )
+      .toHaveLength(1);
+    await expect(page.getByText(/Only the project's tests check a change/)).toBeVisible();
+    const box = page.getByRole("textbox", { name: "Ask about shop, or describe a change" });
+    await box.fill("Fix the typo in the footer");
+    await page.locator("form").filter({ has: box }).getByRole("button", { name: "Send" }).click();
     await expect(page.getByText("Claude edits; no review, only the tests")).toBeVisible();
-    // The pick stays for the next task in this project.
-    await page.reload();
-    await box.fill("Another small fix");
-    await expect(picker).toHaveValue("anthropic:none");
   });
 
-  test("the project's answers sit beside its tasks, and one becomes a task", async ({ page }) => {
+  test("the project's answers sit beside its tasks, and one press makes the change", async ({
+    page,
+  }) => {
     await page.goto(`/#/p/${shop}/tasks`);
     const answers = page.getByRole("region", { name: "Answers" });
     await expect(answers.getByText("Summarize my open PRs")).toHaveCount(0);
     await answers.getByText("Where is checkout?").click();
     await expect(page).toHaveURL(new RegExp(`#/p/${shop}/tasks/a/t2$`));
     await expect(page.getByText("Checkout is in src/checkout.ts.")).toBeVisible();
-    await page.getByRole("button", { name: "Make this a task" }).click();
-    const box = page.getByRole("textbox", { name: "Ask about shop, or describe a change" });
-    await expect(box).toHaveValue("Where is checkout?");
+    await page.getByRole("button", { name: "Make this change" }).click();
+    await expect
+      .poll(async () => (await posted(page, "/api/queue"))[0]?.body)
+      .toEqual({
+        project: "/home/mit/shop",
+        ask: "Where is checkout?\n\nMake the change this is about, rather than only answering it.",
+        doer: "anthropic",
+      });
+    await expect(page).toHaveURL(new RegExp(`#/p/${shop}/tasks$`));
     await expect(
-      page.locator("form").filter({ has: box }).getByRole("button", { name: "Do" }),
-    ).toHaveAttribute("aria-pressed", "true");
+      page.getByRole("region", { name: "Up next" }).getByText("Where is checkout?"),
+    ).toBeVisible();
   });
 
   test("Tab reaches the chat box and its Start button", async ({ page }) => {

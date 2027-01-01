@@ -342,7 +342,6 @@ describe("workspace", () => {
 
     const box = screen.getByLabelText("Ask about shop, or describe a change");
     fireEvent.change(box, { target: { value: "How is it tested?" } });
-    expect(screen.getByRole("button", { name: "Ask" }).getAttribute("aria-pressed")).toBe("true");
     await act(async () => {
       fireEvent.keyDown(box, { key: "Enter" });
     });
@@ -350,7 +349,6 @@ describe("workspace", () => {
       ask: "How is it tested?",
       doer: "anthropic",
       project: "/home/mit/shop",
-      review: "other",
     });
     // The answer opens here, in the project, never on the Chats page.
     expect(location.hash).toBe(`${shop}/tasks/a/n1`);

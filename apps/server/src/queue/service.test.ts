@@ -163,7 +163,7 @@ describe("QueueService", () => {
     const agent = new FakeAgent("anthropic", writes("hello.txt", "hello\n"));
     const { service, reviewers, project: folder } = await setup({ anthropic: agent });
     expect(() => service.setSettings(folder, { review: "both" as never })).toThrow(
-      "review must be same or other",
+      "review must be other, same or none",
     );
     expect(service.setSettings(folder, { test: "true", review: "same" })).toEqual({
       test: "true",
@@ -239,6 +239,28 @@ describe("QueueService", () => {
     expect(item.attempts.map((a) => [a.tests?.ok, a.verdict])).toEqual([[true, undefined]]);
     expect(reviewers.openai.requests).toHaveLength(0);
     expect(reviewers.anthropic.requests).toHaveLength(0);
+  });
+
+  it("skips the review for every task when the project is set to no review", async () => {
+    const agent = new FakeAgent("anthropic", writes("hello.txt", "hello\n"));
+    const { service, reviewers, project: folder } = await setup({ anthropic: agent });
+    expect(
+      service.setSettings(folder, { test: "grep -q hello hello.txt", review: "none" }),
+    ).toEqual({
+      test: "grep -q hello hello.txt",
+      review: "none",
+    });
+    const { id, noReview } = service.add(folder, "Add hello.txt");
+    expect(noReview).toBe(true);
+    const item = await until(service, id, ["ready", "parked"]);
+    expect(item.status).toBe("ready");
+    expect(reviewers.openai.requests).toHaveLength(0);
+    expect(reviewers.anthropic.requests).toHaveLength(0);
+    // A task can still ask for a review over the setting.
+    expect(service.add(folder, "Another", "anthropic", "other").noReview).toBeUndefined();
+    // And back to the other AI: reviewed again.
+    service.setSettings(folder, { review: "other" });
+    expect(service.add(folder, "Third", "anthropic").noReview).toBeUndefined();
   });
 
   it("with no review, sends failing tests back once, then stops", async () => {

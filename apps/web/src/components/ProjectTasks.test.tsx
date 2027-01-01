@@ -205,31 +205,22 @@ describe("ProjectTasks", () => {
     expect(screen.getByText("That task isn't in the list any more.")).toBeTruthy();
   });
 
-  it("adds a task, with Ctrl+Enter too, and picks who does it and who reviews", async () => {
-    localStorage.clear();
+  it("decides by itself: a change becomes a task, with nothing to choose", async () => {
     const { calls } = setup(queue(), () => item({}));
     const box = screen.getByLabelText("Ask about app, or describe a change");
+    // No Ask or Do to press, and no AI picker: the box decides, and the project sets the review.
+    expect(screen.queryByRole("button", { name: "Ask" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Do" })).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
     fireEvent.change(box, { target: { value: "Add a toggle" } });
-    // A change, so it's a task; the words decide until Ask or Do is pressed.
-    expect(screen.getByRole("button", { name: "Do" }).getAttribute("aria-pressed")).toBe("true");
-    const picker = screen.getByLabelText("Who does it and who reviews") as HTMLSelectElement;
-    expect([...picker.options].map((o) => o.text)).toEqual([
-      "Claude does it, GPT reviews",
-      "Claude does it and reviews it",
-      "Claude does it, no review",
-      "GPT does it, Claude reviews",
-      "GPT does it and reviews it",
-      "GPT does it, no review",
-    ]);
-    fireEvent.change(picker, { target: { value: "openai:other" } });
+    expect(screen.getByText(/Makes the change as a task, then checks it\./)).toBeTruthy();
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Add task" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
     });
     expect(calls.find((c) => c.url === "/api/queue" && c.method === "POST")?.body).toEqual({
       project: "/code/app",
       ask: "Add a toggle",
-      doer: "openai",
-      review: "other",
+      doer: "anthropic",
     });
     expect((box as HTMLTextAreaElement).value).toBe("");
     fireEvent.change(box, { target: { value: "Another" } });
@@ -237,44 +228,6 @@ describe("ProjectTasks", () => {
       fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
     });
     expect(calls.filter((c) => c.url === "/api/queue" && c.method === "POST")).toHaveLength(2);
-  });
-
-  it("remembers the pick per project, and no review sends none", async () => {
-    localStorage.clear();
-    const first = setup(queue(), () => item({}));
-    fireEvent.change(screen.getByLabelText("Ask about app, or describe a change"), {
-      target: { value: "Fix the typo" },
-    });
-    fireEvent.change(screen.getByLabelText("Who does it and who reviews"), {
-      target: { value: "anthropic:none" },
-    });
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Add task" }));
-    });
-    expect(first.calls.find((c) => c.url === "/api/queue")?.body).toMatchObject({
-      doer: "anthropic",
-      review: "none",
-    });
-    first.view.unmount();
-    setup(queue(), () => item({}));
-    fireEvent.change(screen.getByLabelText("Ask about app, or describe a change"), {
-      target: { value: "Fix another typo" },
-    });
-    expect((screen.getByLabelText("Who does it and who reviews") as HTMLSelectElement).value).toBe(
-      "anthropic:none",
-    );
-    localStorage.clear();
-  });
-
-  it("starts on the project's own review setting", () => {
-    localStorage.clear();
-    setup(queue({ settings: { "/code/app": { review: "same" } } }));
-    fireEvent.change(screen.getByLabelText("Ask about app, or describe a change"), {
-      target: { value: "Rename it" },
-    });
-    expect((screen.getByLabelText("Who does it and who reviews") as HTMLSelectElement).value).toBe(
-      "anthropic:same",
-    );
   });
 
   it("adds a task on Enter, but not on Shift+Enter or while a word is being composed", async () => {
@@ -309,7 +262,7 @@ describe("ProjectTasks", () => {
     expect(calls.some((c) => c.url === "/api/queue")).toBe(false);
     expect(screen.queryByText(/Enter sends/)).toBeNull();
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Add task" }));
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
     });
     expect(calls.filter((c) => c.url === "/api/queue")).toHaveLength(1);
   });
@@ -352,73 +305,82 @@ describe("ProjectTasks", () => {
     expect(opened.calls.some((c) => c.url === "/api/queue/q1/retry")).toBe(true);
   });
 
-  it("answers a question in the project, and still makes it a task if asked", async () => {
-    localStorage.clear();
+  it("answers a question in the project, and makes the change from the answer in one press", async () => {
     location.hash = "#/";
-    const { calls } = setup(queue(), (url) =>
-      url === "/api/tasks"
-        ? json(
-            {
-              id: "c7",
-              ask: "x",
-              status: "working",
-              doer: "anthropic",
-              reviewer: "openai",
-              verdicts: [],
-              usage: { inputTokens: 0, outputTokens: 0 },
-              createdAt: 1,
-              updatedAt: 1,
-            },
-            201,
-          )
-        : item({}),
+    const reply = {
+      id: "c7",
+      ask: "why doesn't the login button work?",
+      status: "done" as const,
+      doer: "anthropic" as const,
+      reviewer: "openai" as const,
+      result: "Its click handler is never attached.",
+      verdicts: [],
+      usage: { inputTokens: 0, outputTokens: 0 },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const calls = stubFetch((url) => (url === "/api/tasks" ? json(reply, 201) : item({})));
+    const store = createStore();
+    store.dispatch({ type: "queue", queue: queue() });
+    const answered: Array<string | undefined> = [];
+    const page = (answerId?: string) => (
+      <StoreContext.Provider value={store}>
+        <ProjectTasks
+          project="/code/app"
+          answerId={answerId}
+          models={["anthropic", "openai"]}
+          queueOn
+          onOpen={() => {}}
+          onAnswer={(id) => answered.push(id)}
+        />
+      </StoreContext.Provider>
     );
+    const view = render(page());
     const box = screen.getByLabelText("Ask about app, or describe a change");
-    fireEvent.change(box, { target: { value: "what tech stack we're using" } });
-    expect(screen.getByRole("button", { name: "Ask" }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByText(/Answered here from the code/)).toBeTruthy();
+    fireEvent.change(box, { target: { value: "why doesn't the login button work?" } });
+    expect(screen.getByText(/Answers from the code, changing nothing\./)).toBeTruthy();
     await act(async () => {
       fireEvent.keyDown(box, { key: "Enter" });
     });
     expect(calls.find((c) => c.url === "/api/tasks")?.body).toEqual({
-      ask: "what tech stack we're using",
+      ask: "why doesn't the login button work?",
       doer: "anthropic",
       project: "/code/app",
-      review: "other",
     });
     expect(calls.some((c) => c.url === "/api/queue")).toBe(false);
     // The answer opens in the project, never on the Chats page.
     expect(location.hash).toBe("#/p/%2Fcode%2Fapp/tasks/a/c7");
 
-    fireEvent.change(box, { target: { value: "which files handle login?" } });
-    fireEvent.click(screen.getByRole("button", { name: "Do" }));
+    // It read as a question but meant a change: one press makes it, from the answer.
+    act(() => store.dispatch({ type: "task", task: { ...reply, project: "/code/app" } }));
+    view.rerender(page("c7"));
+    expect(screen.getByText("Its click handler is never attached.")).toBeTruthy();
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Add task" }));
+      fireEvent.click(screen.getByRole("button", { name: "Make this change" }));
     });
-    expect(calls.find((c) => c.url === "/api/queue")?.body).toMatchObject({
-      ask: "which files handle login?",
+    expect(calls.find((c) => c.url === "/api/queue")?.body).toEqual({
+      project: "/code/app",
+      ask: "why doesn't the login button work?\n\nMake the change this is about, rather than only answering it.",
+      doer: "anthropic",
     });
-    fireEvent.change(box, { target: { value: "Add a dark mode toggle" } });
-    expect(screen.getByRole("button", { name: "Do" }).getAttribute("aria-pressed")).toBe("true");
+    expect(answered).toEqual([undefined]);
   });
 
-  it("lists the project's answers beside its tasks, and makes one a task", async () => {
+  it("lists the project's answers beside its tasks, each opening in place", () => {
     const chat = (id: string, ask: string, project = "/code/app") => ({
       id,
       ask,
       status: "done" as const,
       doer: "anthropic" as const,
       reviewer: "openai" as const,
-      result: `Reply to ${ask}`,
       verdicts: [],
       usage: { inputTokens: 0, outputTokens: 0 },
       createdAt: 0,
       updatedAt: 0,
       project,
     });
-    stubFetch(() => item({}));
+    stubFetch(() => ({ ok: true }));
     const store = createStore();
-    store.dispatch({ type: "queue", queue: queue() });
     store.dispatch({
       type: "snapshot",
       tasks: [chat("a", "Where is login?"), chat("b", "Elsewhere", "/code/other")],
@@ -427,7 +389,7 @@ describe("ProjectTasks", () => {
       projects: [project],
     });
     const answered: Array<string | undefined> = [];
-    const view = render(
+    render(
       <StoreContext.Provider value={store}>
         <ProjectTasks
           project="/code/app"
@@ -442,40 +404,12 @@ describe("ProjectTasks", () => {
     expect(within(answers).queryByText("Elsewhere")).toBeNull();
     fireEvent.click(within(answers).getByText("Where is login?"));
     expect(answered).toEqual(["a"]);
-    view.rerender(
-      <StoreContext.Provider value={store}>
-        <ProjectTasks
-          project="/code/app"
-          answerId="a"
-          models={["anthropic", "openai"]}
-          queueOn
-          onOpen={() => {}}
-          onAnswer={(id) => answered.push(id)}
-        />
-      </StoreContext.Provider>,
-    );
-    expect(screen.getByText("Reply to Where is login?")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Make this a task" }));
-    expect(answered).toEqual(["a", undefined]);
-    view.rerender(
-      <StoreContext.Provider value={store}>
-        <ProjectTasks
-          project="/code/app"
-          models={["anthropic", "openai"]}
-          queueOn
-          onOpen={() => {}}
-          onAnswer={(id) => answered.push(id)}
-        />
-      </StoreContext.Provider>,
-    );
-    // The box now holds it, as a task to do.
-    const box = screen.getByLabelText("Ask about app, or describe a change") as HTMLTextAreaElement;
-    expect(box.value).toBe("Where is login?");
-    expect(screen.getByRole("button", { name: "Do" }).getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("with coding tasks off, still asks, and says how to turn tasks on", () => {
-    stubFetch(() => ({ ok: true }));
+  it("with coding tasks off, answers everything, and says how to turn tasks on", async () => {
+    const calls = stubFetch((url) =>
+      url === "/api/tasks" ? json({ id: "c1", project: "/code/app" }, 201) : { ok: true },
+    );
     const store = createStore();
     render(
       <StoreContext.Provider value={store}>
@@ -489,12 +423,15 @@ describe("ProjectTasks", () => {
       </StoreContext.Provider>,
     );
     expect(screen.getByText(/Coding tasks are off/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Do" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("Ask about app, or describe a change"), {
       target: { value: "Add a toggle" },
     });
-    expect(screen.getByRole("button", { name: "Ask" }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+    expect(screen.getByText(/Answers from the code/)).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+    expect(calls.some((c) => c.url === "/api/tasks")).toBe(true);
+    expect(calls.some((c) => c.url === "/api/queue")).toBe(false);
   });
 
   it("says plainly when a task wasn't reviewed, as chosen", () => {
@@ -714,11 +651,42 @@ describe("ProjectPage", () => {
     });
   });
 
+  it("lets a project skip the review, and says what that means", async () => {
+    location.hash = "#/p/x";
+    const { calls } = setupPage(queue({ settings: { "/code/app": { test: "pnpm test" } } }));
+    fireEvent.click(screen.getByRole("button", { name: "Project settings" }));
+    const picker = screen.getByLabelText("Reviewed by") as HTMLSelectElement;
+    expect([...picker.options].map((o) => o.text)).toEqual([
+      "The other AI (recommended)",
+      "The same AI, in a fresh session",
+      "No review, only the tests",
+    ]);
+    await act(async () => {
+      fireEvent.change(picker, { target: { value: "none" } });
+    });
+    expect(calls.find((c) => c.url === "/api/queue/settings")?.body).toEqual({
+      project: "/code/app",
+      test: "pnpm test",
+      review: "none",
+    });
+  });
+
+  it("says what no review means once it's saved", () => {
+    location.hash = "#/p/x";
+    setupPage(queue({ settings: { "/code/app": { review: "none" } } }));
+    fireEvent.click(screen.getByRole("button", { name: "Project settings" }));
+    expect((screen.getByLabelText("Reviewed by") as HTMLSelectElement).value).toBe("none");
+    expect(screen.getByText(/Only the project's tests check a change/)).toBeTruthy();
+  });
+
   it("explains, with only one AI, that it reviews its own work", () => {
     location.hash = "#/p/x";
     setupPage(queue(), undefined, ["anthropic"]);
     fireEvent.click(screen.getByRole("button", { name: "Project settings" }));
-    expect(screen.queryByLabelText("Reviewed by")).toBeNull();
+    const picker = screen.getByLabelText("Reviewed by") as HTMLSelectElement;
+    // With one AI there's no other to pick: the same AI, or no review.
+    expect([...picker.options].map((o) => o.value)).toEqual(["same", "none"]);
+    expect(picker.value).toBe("same");
     expect(
       screen.getByText(/Only Claude is set up, so Claude reviews its own work here, in a/),
     ).toBeTruthy();
