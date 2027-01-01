@@ -57,12 +57,14 @@ test("switches to GPT with an API key, restarts, and the app follows", async ({ 
   await expect(page.getByRole("button", { name: "Save and restart" })).toBeDisabled();
 
   await gpt.getByRole("radio", { name: /^OpenAI API key/ }).check();
-  const key = gpt.getByLabel("OpenAI API key");
+  const key = gpt.getByRole("textbox", { name: "OpenAI API key" });
   await expect(key).toHaveAttribute("type", "password");
   await key.fill("sk-proj-0123456789abcdefghijQRST");
   await expect(page.getByText(/Commands running in Terminal stop/)).toBeVisible();
   await page.getByRole("button", { name: "Save and restart" }).click();
-  await expect(page.getByRole("status")).toContainText("Restarting Crosswise");
+  await expect(
+    page.getByText("Restarting Crosswise to use your AIs.", { exact: false }),
+  ).toBeVisible();
 
   // Back up, with the new choice in place and the key shown by its last four characters only.
   await expect(
@@ -71,7 +73,7 @@ test("switches to GPT with an API key, restarts, and the app follows", async ({ 
     timeout: 15_000,
   });
   await expect(claude.getByText("Off", { exact: true }).first()).toBeVisible();
-  await expect(gpt.getByLabel("OpenAI API key")).toHaveAttribute(
+  await expect(gpt.getByRole("textbox", { name: "OpenAI API key" })).toHaveAttribute(
     "placeholder",
     "Saved key ending in QRST",
   );
