@@ -335,7 +335,7 @@ function Sign({
 
 function Note({ text }: { text: string }) {
   return (
-    <span className="block translate-x-3 -translate-y-1/2 rounded-lg border border-amber-500 bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-900 shadow-sm">
+    <span className="block -translate-x-1/2 -translate-y-full rounded-lg border border-amber-500 bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-900 shadow-sm">
       <span className="sm:hidden">!</span>
       <span className="hidden max-w-56 truncate sm:block">{text}</span>
     </span>
@@ -470,7 +470,7 @@ function TaskCard({
                 ? "Failing"
                 : lamp === "run"
                   ? "Running"
-                  : "None yet",
+                  : "Not run",
           )}
           {stat(
             "Tokens",

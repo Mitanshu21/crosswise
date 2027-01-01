@@ -159,17 +159,13 @@ export function anchorPoints(office: Office, floor: Floor): Map<string, Vector3>
   office.desks.forEach((desk, i) => {
     const spot = floor.desks[i];
     if (!spot) return;
-    points.set(`desk:${desk.taskId}`, new Vector3(spot.x + 0.8, 2.35, spot.z + 0.45));
-    points.set(
-      `note:${desk.taskId}`,
-      desk.checker
-        ? new Vector3(spot.x + 1.95, 1.45, spot.z + 0.95)
-        : new Vector3(spot.x + 0.8, 1.55, spot.z + 0.15),
-    );
+    points.set(`desk:${desk.taskId}`, new Vector3(spot.x + 0.8, 2.65, spot.z + 0.45));
+    // Just over the screen, under the sign, so it never runs past the view's edge.
+    points.set(`note:${desk.taskId}`, new Vector3(spot.x + 0.8, 1.62, spot.z + 0.12));
   });
   office.resting.forEach((rest, i) => {
     const seat = seatAt(floor.couch, i, office.resting.length);
-    points.set(`rest:${rest.taskId}`, new Vector3(seat.x, 1.9, seat.z));
+    points.set(`rest:${rest.taskId}`, new Vector3(seat.x, 1.3, seat.z));
   });
   return points;
 }
