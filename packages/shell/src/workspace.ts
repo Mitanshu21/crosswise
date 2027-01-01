@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { open, realpath, stat } from "node:fs/promises";
-import { matchesGlob, relative, resolve, sep } from "node:path";
+import { basename, matchesGlob, relative, resolve, sep } from "node:path";
 import type { Tool } from "@crosswise/core";
 import { z } from "zod";
 import { defineTool } from "./tool.js";
@@ -12,6 +12,18 @@ const MAX_FILE_BYTES = 2_000_000;
 const MAX_FILES = 1000;
 
 const path = z.string().min(1).max(1000);
+
+/**
+ * Files that usually hold secrets, such as .env files and private keys. They are never read or
+ * searched, so their contents can't reach a model. Example files stay readable.
+ */
+const SECRET =
+  /^(\.env(\..+)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519)|.+\.(pem|key|p12|pfx|jks|keystore))$/i;
+const EXAMPLE = /^\.env\.(example|sample|template|dist)$/i;
+export const looksSecret = (file: string): boolean => {
+  const name = basename(file);
+  return SECRET.test(name) && !EXAMPLE.test(name);
+};
 
 /**
  * Read-only tools for an agent with no shell of its own, held to `root`, the task's folder: a
@@ -67,6 +79,10 @@ export async function workspaceTools(root: string): Promise<Tool[]> {
       },
       async ({ path: file, start_line, line_count }) => {
         const real = await inside(file);
+        const inRepo = relative(base, real);
+        if (inRepo.split(sep).includes(".git") || looksSecret(real)) {
+          throw new Error(`${file} may hold secrets, so it isn't read here`);
+        }
         const info = await stat(real);
         if (!info.isFile()) throw new Error(`${file} isn't a file`);
         if (info.size > MAX_FILE_BYTES) throw new Error(`${file} is too big to read here`);
@@ -128,14 +144,23 @@ export async function workspaceTools(root: string): Promise<Tool[]> {
       },
       async ({ pattern, path: where, ignore_case }) => {
         const real = await inside(where);
-        const args = ["grep", "-n", "-I", "-E", "--untracked", "--no-color"];
+        // --null separates file name and line number with NUL, so a colon in a name can't mislead.
+        const args = ["grep", "-n", "-I", "-E", "--untracked", "--no-color", "--null"];
         if (ignore_case) args.push("-i");
         const { code, stdout } = await git([...args, "-e", pattern, "--", real]);
-        if (code === 1) return "No matches.";
-        if (code !== 0) throw new Error("The search failed; check the pattern");
-        return stdout.length > MAX_OUTPUT
-          ? `${stdout.slice(0, stdout.lastIndexOf("\n", MAX_OUTPUT))}\n[more matches: narrow the search]`
-          : stdout.trimEnd();
+        if (code !== 0 && code !== 1) throw new Error("The search failed; check the pattern");
+        const lines = stdout
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => line.split("\0"))
+          .filter(([file]) => file !== undefined && !looksSecret(file))
+          // Each match is file, line number and text, each ending in NUL but the text.
+          .map(([file, line, ...text]) => `${file}:${line}:${text.join("\0")}`);
+        if (lines.length === 0) return "No matches.";
+        const text = lines.join("\n");
+        return text.length > MAX_OUTPUT
+          ? `${text.slice(0, text.lastIndexOf("\n", MAX_OUTPUT))}\n[more matches: narrow the search]`
+          : text;
       },
     ),
   ];

@@ -98,6 +98,9 @@ commits not pushed, with **Push**, and these tabs:
 
 - **Tasks:** its coding queue as a plain list: needs you, working, up next, done. Open a task to
   see its progress, checks and changes.
+- **Chat:** chats about the project. Both models can read its code, list its files and search
+  it, held to its folder; files that usually hold secrets, such as `.env` files and private keys,
+  are never read or searched. You can also pick a project in the ask box on **Home**.
 - **Changes:** the files not committed and the commits `origin` doesn't have.
 - **Terminal:** every command run in it, with live output, and a way to stop one. It shows output
   only: nothing typed there reaches the command.

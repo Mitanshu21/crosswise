@@ -5,13 +5,15 @@ import { navigate, type ProjectTab } from "../routes";
 import { isActive } from "../store";
 import type { ProjectChanges as Changes, ProjectInfo } from "../types";
 import { plural, within } from "../workspace";
+import { Composer } from "./Composer";
 import { PreviewView } from "./PreviewView";
 import { ProjectSettings, ProjectTasks, QueueControls } from "./ProjectTasks";
 import { TerminalView } from "./TerminalView";
-import { Button, Chip, VendorDot, vendorName } from "./ui";
+import { Button, Chip, relativeTime, StatusBadge, taskTitle, VendorDot, vendorName } from "./ui";
 
 const TAB_LABEL: Record<ProjectTab, string> = {
   tasks: "Tasks",
+  chat: "Chat",
   changes: "Changes",
   terminal: "Terminal",
   preview: "Preview",
@@ -32,7 +34,7 @@ export function ProjectPage({
   const { folder } = project;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const queueOn = Boolean(features?.queue);
-  const tabs = (["tasks", "changes", "terminal", "preview"] as const).filter(
+  const tabs = (["tasks", "chat", "changes", "terminal", "preview"] as const).filter(
     (t) => (t !== "tasks" || queueOn) && (t !== "preview" || features?.preview),
   );
   const current = tabs.includes(tab) ? tab : (tabs[0] ?? "changes");
@@ -90,6 +92,8 @@ export function ProjectPage({
             </nav>
             {current === "tasks" ? (
               <ProjectTasks project={folder} taskId={task} onOpen={(id) => go("tasks", id)} />
+            ) : current === "chat" ? (
+              <ProjectChats folder={folder} />
             ) : current === "changes" ? (
               <ProjectChanges folder={folder} />
             ) : current === "terminal" ? (
@@ -344,6 +348,40 @@ function ProjectChanges({ folder }: { folder: string }) {
             ))}
           </ul>
         </section>
+      )}
+    </div>
+  );
+}
+
+/** Chats about this project, which can read its code, and the box to start one. */
+function ProjectChats({ folder }: { folder: string }) {
+  const tasks = useStore((s) => s.tasks);
+  const chats = useMemo(() => tasks.filter((t) => t.project === folder), [tasks, folder]);
+  return (
+    <div className="space-y-6">
+      <Composer project={folder} onCreated={(task) => navigate({ page: "chats", id: task.id })} />
+      {chats.length === 0 ? (
+        <p className="py-6 text-center text-sm text-zinc-500 dark:text-zinc-400">
+          Ask about this project and both models can read its code to answer.
+        </p>
+      ) : (
+        <ul className="divide-y divide-zinc-200 overflow-hidden rounded-xl border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+          {chats.map((task) => (
+            <li key={task.id}>
+              <button
+                type="button"
+                onClick={() => navigate({ page: "chats", id: task.id })}
+                className="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-zinc-50 dark:hover:bg-zinc-900"
+              >
+                <span className="min-w-0 flex-1 truncate text-sm">{taskTitle(task)}</span>
+                <StatusBadge status={task.status} />
+                <span className="hidden w-20 shrink-0 text-right text-xs text-zinc-500 sm:block dark:text-zinc-400">
+                  {relativeTime(task.updatedAt)}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

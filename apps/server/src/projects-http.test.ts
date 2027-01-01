@@ -155,4 +155,18 @@ describe("/api/projects", () => {
     expect((await call("GET", "/projects/changes?folder=/nope")).status).toBe(404);
     expect((await call("POST", "/projects/push", { folder: "/nope" })).status).toBe(404);
   });
+
+  it("starts a chat about a project only for a project that is here", async () => {
+    const { call, app } = await start();
+    expect(await call("POST", "/tasks", { ask: "What is a?", project: app })).toEqual({
+      status: 400,
+      body: { error: "That isn't one of your projects" },
+    });
+    await call("POST", "/projects", { folder: app, confirm: true });
+    const chat = await call("POST", "/tasks", { ask: "What is a?", project: app });
+    expect(chat.status).toBe(201);
+    expect(chat.body.project).toBe(app);
+    expect((await call("POST", "/tasks", { ask: "Hi", project: `${app}/..` })).status).toBe(400);
+    expect((await call("POST", "/tasks", { ask: "Hi", project: 5 })).status).toBe(400);
+  });
 });
