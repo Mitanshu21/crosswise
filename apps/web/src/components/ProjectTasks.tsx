@@ -235,7 +235,7 @@ function TaskRow({
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium">{title}</span>
-          <span className="line-clamp-2 text-xs text-zinc-500 dark:text-zinc-400">
+          <span className="line-clamp-3 text-xs text-zinc-500 dark:text-zinc-400">
             {rowLine(item)}
           </span>
         </span>

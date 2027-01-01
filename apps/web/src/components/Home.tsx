@@ -250,7 +250,7 @@ function InboxRow({
           >
             {title}
           </span>
-          <span className="line-clamp-2 text-xs text-zinc-500 dark:text-zinc-400">{line}</span>
+          <span className="line-clamp-3 text-xs text-zinc-500 dark:text-zinc-400">{line}</span>
         </span>
       </button>
       {entry.kind === "queue" && (

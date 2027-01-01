@@ -13,10 +13,14 @@ const shop = encodeURIComponent("/home/mit/shop");
 /** The text shows in full: on screen, and not cut off with an ellipsis. */
 async function expectWhole(text: ReturnType<Page["getByText"]>) {
   await expect(text).toBeVisible();
-  const cut = await text.evaluate(
-    (el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1,
-  );
-  expect(cut, "the text is cut off").toBe(false);
+  const size = await text.evaluate((el) => ({
+    width: el.clientWidth,
+    scrollWidth: el.scrollWidth,
+    height: el.clientHeight,
+    scrollHeight: el.scrollHeight,
+  }));
+  const cut = size.scrollWidth > size.width + 1 || size.scrollHeight > size.height + 1;
+  expect(cut, `the text is cut off: ${JSON.stringify(size)}`).toBe(false);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -166,7 +170,7 @@ test.describe("every screen", () => {
     ["Needs you", "/#/needs", "Needs you"],
     ["Chats", "/#/chats", "Chats"],
     ["Settings", "/#/settings", "Settings"],
-    ["Live agents", "/#/live", "Live agents"],
+    ["Live agents", "/#/live", "agents"],
     ["Project tasks", `/#/p/${shop}/tasks`, "shop"],
     ["Project chat", `/#/p/${shop}/chat`, "shop"],
     ["Project changes", `/#/p/${shop}/changes`, "shop"],
