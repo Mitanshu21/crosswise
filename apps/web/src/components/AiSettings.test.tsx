@@ -75,6 +75,8 @@ describe("AiSettings", () => {
   it("saves a switch to one AI with a key, then restarts and checks again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const calls = serve(both);
+    const restarted = vi.fn();
+    window.addEventListener("crosswise:restarted", restarted);
     render(<AiSettings />);
     await act(async () => {});
     const gpt = screen.getByRole("group", { name: "How Crosswise reaches GPT" });
@@ -97,6 +99,9 @@ describe("AiSettings", () => {
       gpt: { route: "key", key: "sk-proj-0123456789abcdefghij" },
     });
     expect(calls.some((c) => c.url === "/api/restart")).toBe(true);
+    // The rest of the app hears it's back, so it reads the AIs it now has.
+    expect(restarted).toHaveBeenCalledTimes(1);
+    window.removeEventListener("crosswise:restarted", restarted);
     // Back up: it reads the AIs again.
     expect(calls.filter((c) => c.url === "/api/ai" && c.method === "GET")).toHaveLength(2);
     expect(screen.queryByRole("status")).toBeNull();

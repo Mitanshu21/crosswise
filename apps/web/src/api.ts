@@ -390,6 +390,9 @@ export function connect(store: Store): () => void {
   };
 }
 
+/** Sent on window once Crosswise is back from a restart, so the app reads what it can do again. */
+export const RESTARTED = "crosswise:restarted";
+
 /**
  * After a restart: waits for Crosswise to go down and come back, up to `limitMs`. True once it
  * answers again.

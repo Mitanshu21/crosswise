@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, waitForRestart } from "../api";
+import { api, RESTARTED, waitForRestart } from "../api";
 import type { AiChoice, AiId, AiRoute, AiSide, AiView } from "../types";
 import { Button, VendorDot } from "./ui";
 
@@ -74,6 +74,7 @@ export function AiSettings() {
       setBusy(undefined);
       return;
     }
+    window.dispatchEvent(new Event(RESTARTED));
     await load();
   };
 

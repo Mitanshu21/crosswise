@@ -288,8 +288,10 @@ function api(req, res, url, data) {
   }
   if (path === "/restart" && method === "POST") {
     json(res, 202, { restarting: true });
-    // Down for a moment, then back with what was saved.
+    // Down for a moment, then back with what was saved. Open streams end, as a real restart's do.
     state.downUntil = Date.now() + 1500;
+    for (const stream of streams) stream.end();
+    streams.clear();
     state.ai.sides = state.ai.sides.map((s) => {
       const next = side(s.id, s.next ?? s.route);
       return s.savedKey ? { ...next, savedKey: s.savedKey } : next;
