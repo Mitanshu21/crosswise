@@ -16,5 +16,5 @@ export {
   riskOf,
 } from "./rules.js";
 export { defineTool } from "./tool.js";
-export { shellTools } from "./tools.js";
+export { outputTail, shellTools } from "./tools.js";
 export { workspaceTools } from "./workspace.js";

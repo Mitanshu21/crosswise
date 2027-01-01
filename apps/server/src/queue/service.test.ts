@@ -1,0 +1,470 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { CodeRequest, CodeResult, CodingAgent, Vendor } from "@crosswise/core";
+import { ScriptedProvider } from "@crosswise/core/testing";
+import { CommandRules, fileRuleStore, ProcessManager } from "@crosswise/shell";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { QueueService, type QueueServiceOptions } from "./service.js";
+import { fileQueueStore } from "./store.js";
+import type { QueueItem, QueueStatus } from "./types.js";
+
+const pass = JSON.stringify({ verdict: "pass", issues: [], confidence: 0.9 });
+const revise = JSON.stringify({
+  verdict: "revise",
+  issues: [{ claim: "hello.txt", problem: "Says hi, not hello", evidence: "diff" }],
+  confidence: 0.8,
+});
+
+type Script = (
+  request: CodeRequest,
+  call: number,
+) => Promise<string | undefined> | string | undefined;
+
+/** A coding agent that runs `script` in the task folder instead of a model. */
+class FakeAgent implements CodingAgent {
+  readonly requests: CodeRequest[] = [];
+  constructor(
+    readonly vendor: Vendor,
+    readonly script: Script,
+    readonly readsFiles = true,
+    readonly model = `${vendor}-fake`,
+  ) {}
+  async code(request: CodeRequest): Promise<CodeResult> {
+    this.requests.push(request);
+    const text = (await this.script(request, this.requests.length)) ?? "Done.";
+    return { text, usage: { inputTokens: 100, outputTokens: 10 }, refused: [] };
+  }
+}
+
+const sh = (cwd: string, ...args: string[]) =>
+  execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+
+let top: string;
+let project: string;
+let services: QueueService[];
+
+beforeEach(() => {
+  top = mkdtempSync(join(tmpdir(), "crosswise-queue-"));
+  project = join(top, "app");
+  mkdirSync(project);
+  sh(project, "init", "-q", "-b", "main");
+  sh(project, "config", "user.email", "me@example.com");
+  sh(project, "config", "user.name", "Me");
+  writeFileSync(join(project, "README.md"), "# App\n");
+  sh(project, "add", ".");
+  sh(project, "commit", "-q", "-m", "Start");
+  services = [];
+});
+
+afterEach(async () => {
+  for (const service of services) await service.close();
+  rmSync(top, { recursive: true, force: true });
+});
+
+async function setup(
+  agents: Partial<Record<Vendor, CodingAgent>>,
+  reviews: string[] = [pass, pass, pass],
+  extra: Partial<QueueServiceOptions> = {},
+) {
+  const processes = await ProcessManager.create({ projects: [project] });
+  const rules = new CommandRules(fileRuleStore(join(top, "rules.json")));
+  await rules.load();
+  const reviewers = {
+    anthropic: new ScriptedProvider("anthropic", reviews),
+    openai: new ScriptedProvider("openai", reviews),
+  };
+  const real = processes.projects[0] as string;
+  const service = new QueueService({
+    agents,
+    reviewers,
+    processes,
+    rules,
+    worktrees: join(top, "worktrees"),
+    recheckMs: 50,
+    ...extra,
+  });
+  services.push(service);
+  await service.restore();
+  return { service, reviewers, rules, processes, project: real };
+}
+
+async function until(
+  service: QueueService,
+  id: string,
+  statuses: QueueStatus[],
+): Promise<QueueItem> {
+  for (let i = 0; i < 400; i++) {
+    const item = service.get(id);
+    if (item && statuses.includes(item.status)) return item;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`Timed out; status is ${service.get(id)?.status}: ${service.get(id)?.note}`);
+}
+
+const writes =
+  (file: string, text: string): Script =>
+  ({ cwd }) => {
+    writeFileSync(join(cwd, file), text);
+    return `Wrote ${file}.`;
+  };
+
+describe("QueueService", () => {
+  it("edits in a folder of its own, tests, reviews the real diff, and merges on request", async () => {
+    const agent = new FakeAgent("anthropic", writes("hello.txt", "hello\n"));
+    const { service, reviewers, project: folder } = await setup({ anthropic: agent });
+    service.setSettings(folder, { test: "test -f hello.txt" });
+    const { id } = service.add(folder, "Add hello.txt saying hello");
+
+    const ready = await until(service, id, ["ready", "parked"]);
+    expect(ready.status).toBe("ready");
+    expect(ready.attempts).toHaveLength(1);
+    expect(ready.attempts[0]?.tests?.ok).toBe(true);
+    expect(ready.change).toMatchObject({ files: 1, added: 1, removed: 0, paths: ["hello.txt"] });
+    expect(ready.reviewer).toBe("openai");
+    // The agent worked in the task's own folder, not the project, which is untouched.
+    const [request] = agent.requests;
+    expect(request?.cwd).toBe(ready.folder);
+    expect(request?.cwd.startsWith(join(top, "worktrees"))).toBe(true);
+    expect(existsSync(join(folder, "hello.txt"))).toBe(false);
+    expect(sh(folder, "status", "--porcelain")).toBe("");
+    expect(sh(folder, "log", "-1", "--format=%s", ready.branch as string)).toBe(
+      "Add hello.txt saying hello",
+    );
+    // The other vendor's model saw the real diff and the test output.
+    const review = reviewers.openai.requests[0]?.messages[0]?.content ?? "";
+    expect(review).toContain("+hello");
+    expect(review).toContain("`test -f hello.txt` exited with code 0");
+    expect(reviewers.anthropic.requests).toHaveLength(0);
+
+    const merged = await service.merge(id);
+    expect(merged.status).toBe("merged");
+    expect(readFileSync(join(folder, "hello.txt"), "utf8")).toBe("hello\n");
+    expect(sh(folder, "log", "-1", "--format=%s")).toBe(
+      "Merge queued task: Add hello.txt saying hello",
+    );
+    expect(existsSync(ready.folder as string)).toBe(false);
+    expect(sh(folder, "branch", "--list", ready.branch as string)).toBe("");
+  });
+
+  it("sends a change back once with the reviewer's issues, then accepts the fix", async () => {
+    const agent = new FakeAgent("openai", (request, call) =>
+      writes("hello.txt", call === 1 ? "hi\n" : "hello\n")(request, call),
+    );
+    const { service, project: folder } = await setup({ openai: agent }, [revise, pass]);
+    const { id } = service.add(folder, "Add hello.txt saying hello");
+    const item = await until(service, id, ["ready", "parked"]);
+    expect(item.status).toBe("ready");
+    expect(item.attempts.map((a) => a.verdict?.verdict)).toEqual(["revise", "pass"]);
+    const second = agent.requests[1]?.prompt ?? "";
+    expect(second).toContain("sent back");
+    expect(second).toContain("Says hi, not hello");
+    // Both tries are commits on the task's branch, so the reviewer sees the whole change.
+    expect(item.change?.added).toBe(1);
+  });
+
+  it("parks a task that still fails after the send-back, keeping its folder", async () => {
+    const agent = new FakeAgent("anthropic", writes("hello.txt", "hi\n"));
+    const { service, project: folder } = await setup({ anthropic: agent });
+    service.setSettings(folder, { test: "grep -q hello hello.txt" });
+    const { id } = service.add(folder, "Add hello.txt saying hello");
+    const item = await until(service, id, ["ready", "parked"]);
+    expect(item.status).toBe("parked");
+    expect(item.note).toContain("after one send-back");
+    expect(item.attempts.map((a) => a.tests?.ok)).toEqual([false, false]);
+    expect(agent.requests[1]?.prompt).toContain("The tests failed");
+    expect(existsSync(item.folder as string)).toBe(true);
+    await expect(service.merge(id)).rejects.toThrow("Only a ready task");
+  });
+
+  it("parks a task that changed nothing, without a review", async () => {
+    const agent = new FakeAgent("anthropic", () => "Nothing to do: it already says hello.");
+    const { service, reviewers, project: folder } = await setup({ anthropic: agent });
+    const { id } = service.add(folder, "Make it say hello");
+    const item = await until(service, id, ["ready", "parked"]);
+    expect(item.status).toBe("parked");
+    expect(item.note).toContain("made no changes");
+    expect(item.attempts[0]?.summary).toBe("Nothing to do: it already says hello.");
+    expect(reviewers.openai.requests).toHaveLength(0);
+  });
+
+  it("runs only allowed commands for the agent, and records the rest", async () => {
+    const outputs: string[] = [];
+    const agent = new FakeAgent("anthropic", async ({ cwd, callTool }) => {
+      writeFileSync(join(cwd, "a.txt"), "a\n");
+      for (const command of ["echo tests ran", "cat ~/.ssh/id_rsa", "git status"]) {
+        const result = await callTool({ name: "run_command", input: { command } });
+        outputs.push(`${result.isError}:${result.content}`);
+      }
+      return "Done.";
+    });
+    const { service, rules, project: folder } = await setup({ anthropic: agent });
+    service.setSettings(folder, { test: "echo tests ran" });
+    await rules.add("run_command", folder, "git status");
+    const { id } = service.add(folder, "Add a.txt");
+    const item = await until(service, id, ["ready", "parked"]);
+    expect(outputs[0]).toMatch(/^false:The command exited with code 0\.\ntests ran/);
+    expect(outputs[1]).toMatch(/^true:Not allowed here/);
+    expect(outputs[2]).toMatch(/^false:The command exited with code 0\.\nOn branch crosswise\//);
+    expect(item.attempts[0]?.declined).toEqual(["cat ~/.ssh/id_rsa"]);
+  });
+
+  it("gives an agent that can't read files Crosswise's read tools, held to its folder", async () => {
+    const seen: string[] = [];
+    const agent = new FakeAgent(
+      "openai",
+      async ({ cwd, tools, callTool }) => {
+        seen.push(...tools.map((t) => t.name));
+        seen.push((await callTool({ name: "read_file", input: { path: "README.md" } })).content);
+        seen.push(
+          (await callTool({ name: "read_file", input: { path: "../../../../etc/passwd" } }))
+            .content,
+        );
+        writeFileSync(join(cwd, "b.txt"), "b\n");
+        return "Done.";
+      },
+      false,
+    );
+    const claude = new FakeAgent("anthropic", ({ tools }) => {
+      seen.push(`claude:${tools.map((t) => t.name).join(",")}`);
+      return undefined;
+    });
+    const { service, project: folder } = await setup({ openai: agent, anthropic: claude });
+    const { id } = service.add(folder, "Add b.txt", "openai");
+    await until(service, id, ["ready", "parked"]);
+    expect(seen.slice(0, 4)).toEqual(["read_file", "list_files", "search", "run_command"]);
+    expect(seen[4]).toContain("1\t# App");
+    expect(seen[5]).toMatch(/outside the task folder|doesn't exist/);
+    const other = service.add(folder, "Look", "anthropic");
+    await until(service, other.id, ["ready", "parked"]);
+    expect(seen.at(-1)).toBe("claude:run_command");
+  });
+
+  it("waits while the project has uncommitted changes, and starts once they're committed", async () => {
+    const agent = new FakeAgent("anthropic", writes("c.txt", "c\n"));
+    const { service, project: folder } = await setup({ anthropic: agent });
+    writeFileSync(join(folder, "draft.md"), "work in progress\n");
+    const { id } = service.add(folder, "Add c.txt");
+    const blocked = await until(service, id, ["blocked"]);
+    expect(blocked.note).toContain("1 uncommitted files");
+    expect(agent.requests).toHaveLength(0);
+    sh(folder, "add", ".");
+    sh(folder, "commit", "-q", "-m", "Draft");
+    expect((await until(service, id, ["ready"])).base?.sha).toBe(sh(folder, "rev-parse", "HEAD"));
+  });
+
+  it("flags sensitive paths and commits with the project's hooks off", async () => {
+    const marker = join(top, "hook-ran");
+    writeFileSync(join(project, ".git", "hooks", "pre-commit"), `#!/bin/sh\ntouch ${marker}\n`, {
+      mode: 0o755,
+    });
+    const agent = new FakeAgent("anthropic", ({ cwd }) => {
+      mkdirSync(join(cwd, ".github", "workflows"), { recursive: true });
+      writeFileSync(join(cwd, ".github", "workflows", "ci.yml"), "on: push\n");
+      writeFileSync(join(cwd, "package.json"), "{}\n");
+      writeFileSync(join(cwd, "src.ts"), "export {};\n");
+      return "Done.";
+    });
+    const { service, project: folder } = await setup({ anthropic: agent });
+    const item = await until(service, service.add(folder, "Set up CI").id, ["ready"]);
+    expect(item.sensitive).toEqual([".github/workflows/ci.yml", "package.json"]);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("stops a running task on cancel, keeps its folder, and starts the next", async () => {
+    const agent = new FakeAgent("anthropic", (request, call) => {
+      if (call === 1) {
+        return new Promise((_, reject) => {
+          request.signal?.addEventListener("abort", () => reject(request.signal?.reason));
+        });
+      }
+      return writes("d.txt", "d\n")(request, call);
+    });
+    const { service, project: folder } = await setup({ anthropic: agent });
+    const first = service.add(folder, "Slow task");
+    const second = service.add(folder, "Add d.txt");
+    await until(service, first.id, ["editing"]);
+    while (agent.requests.length === 0) await new Promise((r) => setTimeout(r, 10));
+    service.cancel(first.id);
+    expect((await until(service, first.id, ["cancelled"])).folder).toBeDefined();
+    expect((await until(service, second.id, ["ready"])).status).toBe("ready");
+    await service.retry(first.id);
+    expect(service.get(first.id)?.folder).toBeUndefined();
+  });
+
+  it("parks a task at its token limit, and pauses the queue at the queue's", async () => {
+    const agent = new FakeAgent("anthropic", writes("e.txt", "e\n"));
+    const { service, project: folder } = await setup({ anthropic: agent }, [revise, revise], {
+      limits: { taskTokens: 110 },
+    });
+    const item = await until(service, service.add(folder, "Add e.txt").id, ["parked"]);
+    expect(item.note).toContain("spent its limit of 110 tokens");
+    expect(item.attempts).toHaveLength(1);
+
+    const other = new FakeAgent("anthropic", writes("f.txt", "f\n"));
+    const paused = await setup({ anthropic: other }, [pass, pass], { limits: { runTokens: 100 } });
+    const a = paused.service.add(paused.project, "Add f.txt");
+    const b = paused.service.add(paused.project, "Add g.txt");
+    for (let i = 0; i < 400 && !paused.service.view().paused; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const waiting = paused.service.get(a.id);
+    expect(waiting).toMatchObject({
+      status: "queued",
+      note: expect.stringContaining("spend limit"),
+    });
+    expect(paused.service.view()).toMatchObject({
+      paused: true,
+      pauseNote: expect.stringContaining("100 tokens"),
+    });
+    expect(paused.service.get(b.id)?.status).toBe("queued");
+    expect(other.requests).toHaveLength(1);
+    expect(waiting?.attempts).toEqual([]);
+    // Resumed, it starts the task again from its last commit, and pauses again at the limit.
+    paused.service.resume();
+    while (other.requests.length < 2) await new Promise((r) => setTimeout(r, 10));
+    expect(other.requests[1]?.cwd).toBe(other.requests[0]?.cwd);
+    for (let i = 0; i < 400 && !paused.service.view().paused; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(paused.service.get(a.id)?.attempts).toEqual([]);
+
+    // A limit crossed during a review lets that task finish, then the queue pauses.
+    const third = new FakeAgent("anthropic", writes("j.txt", "j\n"));
+    const later = await setup({ anthropic: third }, [pass, pass], { limits: { runTokens: 120 } });
+    const c = later.service.add(later.project, "Add j.txt");
+    const d = later.service.add(later.project, "Add k.txt");
+    expect((await until(later.service, c.id, ["ready"])).usage).toEqual({
+      inputTokens: 110,
+      outputTokens: 15,
+    });
+    expect(later.service.view().paused).toBe(true);
+    expect(later.service.get(d.id)?.status).toBe("queued");
+    expect(third.requests).toHaveLength(1);
+  });
+
+  it("refuses to merge onto another branch, over uncommitted work, or across a conflict", async () => {
+    const agent = new FakeAgent("anthropic", writes("README.md", "# App by queue\n"));
+    const { service, project: folder } = await setup({ anthropic: agent });
+    const { id } = await until(service, service.add(folder, "Rename the title").id, ["ready"]);
+
+    sh(folder, "checkout", "-q", "-b", "other");
+    await expect(service.merge(id)).rejects.toThrow("Switch app to main");
+    sh(folder, "checkout", "-q", "main");
+    writeFileSync(join(folder, "notes.txt"), "mine\n");
+    await expect(service.merge(id)).rejects.toThrow("Commit or stash the 1 changed files");
+    rmSync(join(folder, "notes.txt"));
+    writeFileSync(join(folder, "README.md"), "# App by me\n");
+    sh(folder, "commit", "-qam", "Mine");
+    await expect(service.merge(id)).rejects.toThrow("conflicts with newer changes on main");
+    expect(sh(folder, "status", "--porcelain")).toBe("");
+    expect(readFileSync(join(folder, "README.md"), "utf8")).toBe("# App by me\n");
+    expect(service.get(id)?.status).toBe("ready");
+  });
+
+  it("pushes the branch, marks merged tasks pushed, and reports git status", async () => {
+    const remote = join(top, "remote.git");
+    execFileSync("git", ["init", "-q", "--bare", remote]);
+    sh(project, "remote", "add", "origin", remote);
+    sh(project, "push", "-q", "-u", "origin", "main");
+    const agent = new FakeAgent("anthropic", writes("h.txt", "h\n"));
+    const { service, project: folder } = await setup({ anthropic: agent });
+    const { id } = await until(service, service.add(folder, "Add h.txt").id, ["ready"]);
+    expect((await service.gitStatus()).items[id]).toEqual({ uncommitted: 0 });
+    await service.merge(id);
+    expect((await service.gitStatus()).projects[0]).toMatchObject({
+      branch: "main",
+      uncommitted: 0,
+      unpushed: 2,
+    });
+    await service.push(folder);
+    expect(service.get(id)?.status).toBe("pushed");
+    expect((await service.gitStatus()).projects[0]?.unpushed).toBe(0);
+    expect(
+      execFileSync("git", ["--git-dir", remote, "log", "-1", "--format=%s", "main"], {
+        encoding: "utf8",
+      }),
+    ).toContain("Merge queued task: Add h.txt");
+  });
+
+  it("keeps the queue across restarts; a task cut off goes back in line with its folder", async () => {
+    const path = join(top, "queue.json");
+    const agent = new FakeAgent(
+      "anthropic",
+      (request) =>
+        new Promise((_, reject) => {
+          request.signal?.addEventListener("abort", () => reject(request.signal?.reason));
+        }),
+    );
+    const first = await setup({ anthropic: agent }, [], { store: fileQueueStore(path) });
+    const { id } = first.service.add(first.project, "Add i.txt");
+    first.service.setSettings(first.project, { test: "true" });
+    while (agent.requests.length === 0) await new Promise((r) => setTimeout(r, 10));
+    await first.service.close();
+    const saved = JSON.parse(readFileSync(path, "utf8"));
+    expect(saved.items[0]).toMatchObject({ id, status: "queued" });
+    expect(saved.settings[first.project]).toEqual({ test: "true" });
+
+    const again = new FakeAgent("anthropic", writes("i.txt", "i\n"));
+    const second = await setup({ anthropic: again }, [pass], { store: fileQueueStore(path) });
+    const item = await until(second.service, id, ["ready"]);
+    expect(item.folder).toBe(saved.items[0].folder);
+    expect(again.requests[0]?.cwd).toBe(saved.items[0].folder);
+  });
+
+  it("checks what it's given", async () => {
+    const { service, project: folder } = await setup({
+      anthropic: new FakeAgent("anthropic", () => ""),
+    });
+    expect(() => service.add("/etc", "x")).toThrow("isn't one of the project folders");
+    expect(() => service.add(folder, "  ")).toThrow("empty");
+    expect(() => service.add(folder, "x", "openai")).toThrow("No coding agent for openai");
+    expect(() => service.setSettings(folder, { test: "a\nb" })).toThrow("one line");
+    expect(service.setSettings(folder, { test: " pnpm test ", setup: "" })).toEqual({
+      test: "pnpm test",
+    });
+    expect(
+      () =>
+        new QueueService({
+          ...({} as QueueServiceOptions),
+          agents: {},
+          processes: { projects: [] } as never,
+          limits: {},
+        }),
+    ).toThrow("needs a coding agent");
+  });
+
+  it("leaves out what the tests wrote, and starts over when its folder was removed", async () => {
+    const agent = new FakeAgent("anthropic", (request, call) =>
+      writes("hello.txt", call === 1 ? "hi\n" : "hello\n")(request, call),
+    );
+    const { service, project: folder } = await setup({ anthropic: agent }, [pass, pass]);
+    service.setSettings(folder, { test: "echo report > report.txt; grep -q hello hello.txt" });
+    const item = await until(service, service.add(folder, "Add hello.txt saying hello").id, [
+      "ready",
+    ]);
+    expect(item.attempts).toHaveLength(2);
+    expect(item.change?.paths).toEqual(["hello.txt"]);
+
+    const stuck = new FakeAgent(
+      "anthropic",
+      (request) =>
+        new Promise((_, reject) => {
+          request.signal?.addEventListener("abort", () => reject(request.signal?.reason));
+        }),
+    );
+    const path = join(top, "q.json");
+    const first = await setup({ anthropic: stuck }, [], { store: fileQueueStore(path) });
+    const { id } = first.service.add(first.project, "Add z.txt");
+    while (stuck.requests.length === 0) await new Promise((r) => setTimeout(r, 10));
+    const old = first.service.get(id)?.folder as string;
+    await first.service.close();
+    sh(first.project, "worktree", "remove", "--force", old);
+    const again = new FakeAgent("anthropic", writes("z.txt", "z\n"));
+    const second = await setup({ anthropic: again }, [pass], { store: fileQueueStore(path) });
+    const done = await until(second.service, id, ["ready"]);
+    expect(done.change?.paths).toEqual(["z.txt"]);
+    expect(again.requests[0]?.cwd).toBe(done.folder);
+  });
+});

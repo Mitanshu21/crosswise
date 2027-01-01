@@ -26,7 +26,8 @@ const lastDraw = (text: string) =>
     .map((line) => line.replace(/\r+$/, "").split("\r").at(-1))
     .join("\n");
 
-function tail(manager: ProcessManager, id: string): string {
+/** The end of a process's output as a model should see it: codes and redraws taken out, capped. */
+export function outputTail(manager: ProcessManager, id: string): string {
   // A little extra, so codes and redraws are taken out before the cut, not split by it.
   const { text, truncated } = manager.output(id, MAX_OUTPUT * 2);
   // The extra may start inside a code or a line, so it starts at the first full line.
@@ -83,7 +84,7 @@ export function shellTools(manager: ProcessManager): Tool[] {
         }
         const outcome =
           info.status === "running" ? `was stopped after ${timeout_seconds} s` : ended(info);
-        return `The command ${outcome}, in ${folder}.\n${tail(manager, started.id)}`;
+        return `The command ${outcome}, in ${folder}.\n${outputTail(manager, started.id)}`;
       },
     ),
     defineTool(
@@ -102,7 +103,7 @@ export function shellTools(manager: ProcessManager): Tool[] {
         const ports = info.ports.length
           ? ` It serves on port ${info.ports.join(", ")}, which the person can see in Preview.`
           : "";
-        return `Process ${started.id} ${state}, in ${folder}.${ports}\n${tail(manager, started.id)}`;
+        return `Process ${started.id} ${state}, in ${folder}.${ports}\n${outputTail(manager, started.id)}`;
       },
     ),
     defineTool(
@@ -116,7 +117,7 @@ export function shellTools(manager: ProcessManager): Tool[] {
         const info = manager.get(id);
         if (!info) throw new Error(`No process ${id}`);
         const state = info.status === "running" ? "is running" : ended(info);
-        return `Process ${id} ${state}.\n${tail(manager, id)}`;
+        return `Process ${id} ${state}.\n${outputTail(manager, id)}`;
       },
     ),
     defineTool(
