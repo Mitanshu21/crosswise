@@ -54,6 +54,7 @@ test("an AI at work gets a desk, the checker comes over, and a click explains it
     });
     await expect(sign).toBeVisible();
     // The office placed the sign over its desk, inside the view.
+    await expect(sign.locator("xpath=..")).toHaveCSS("opacity", "1");
     const box = await office.boundingBox();
     const at = await sign.boundingBox();
     if (!box || !at) throw new Error("no layout");
@@ -96,7 +97,7 @@ test("an AI at work gets a desk, the checker comes over, and a click explains it
     ).toBeVisible();
   }
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("complementary")).toHaveCount(0);
+  await expect(page.getByRole("complementary", { name: /checking|at work/ })).toHaveCount(0);
 });
 
 test("Stop asks first, then stops the task", async ({ page }) => {
@@ -123,7 +124,8 @@ test("Stop asks first, then stops the task", async ({ page }) => {
   await expect
     .poll(async () => (await calls(page)).filter((c) => c.path === "/api/tasks/w8/cancel").length)
     .toBe(1);
-  await expect(page.getByRole("complementary")).toHaveCount(0);
+  await expect(page.getByRole("complementary", { name: "Claude, at work" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Nobody's working right now" })).toBeVisible();
 });
 
 test("a task that just finished rests on the couch with its own sign", async ({ page }) => {
@@ -159,6 +161,9 @@ test("with one AI set up, the office says it checks its own work", async ({ page
 
 test("the office with several tasks, saved as pictures to look at", async ({ page }, info) => {
   await work(page, { task: { id: "r1", ask: "Update the README", status: "done" } });
+  await page.goto("/#/live");
+  // Agent events go only to pages that are open, as from the real server.
+  await expect(page.getByText("Nobody working right now")).toBeVisible();
   await work(page, {
     task: { id: "a1", ask: "Add sign in with Google", status: "working" },
     events: [event("a1:doer", { type: "agent.state", state: "tool", label: "Editing auth.ts" })],
@@ -192,31 +197,32 @@ test("the office with several tasks, saved as pictures to look at", async ({ pag
       event("a3:doer", { type: "agent.state", state: "thinking", label: "Revising result" }),
     ],
   });
-  await page.goto("/#/live");
   await expect(page.getByText(/3 working/)).toBeVisible();
   const webgl = await hasWebGL(page);
-  if (webgl) {
-    await expect(
-      page
-        .getByRole("region", { name: "The office" })
-        .getByRole("button", { name: /^Fix the cart total/ }),
-    ).toBeVisible();
-    // Let the people settle for a moment, as someone opening the page would see them.
-    await page.waitForTimeout(800);
-  }
-  const shot = (name: string) =>
-    page.screenshot({
-      path: `test-results/screens/${info.project.name}-${name}.png`,
-      fullPage: true,
-    });
-  await shot("office");
+  const office = page.getByRole("region", { name: "The office" });
   const target = webgl
-    ? page
-        .getByRole("region", { name: "The office" })
-        .getByRole("button", { name: /^Fix the cart total/ })
+    ? office.getByRole("button", { name: "Fix the cart total: GPT is checking it" })
     : page
         .getByRole("list", { name: "Who's working on what" })
         .getByRole("button", { name: /Fix the cart total/ });
+  if (webgl) {
+    await expect(target.locator("xpath=..")).toHaveCSS("opacity", "1");
+    await expect(office.getByText("Must fix: Empty search shows no orders")).toBeAttached();
+    // Let the people settle for a moment, as someone opening the page would see them.
+    await page.waitForTimeout(800);
+  }
+  const shot = async (name: string) => {
+    const png = await page.screenshot({
+      path: `test-results/screens/${info.project.name}-${name}.png`,
+      fullPage: true,
+    });
+    if (process.env.CROSSWISE_PRINT_SCREENS) {
+      const jpg = await page.screenshot({ type: "jpeg", quality: 45, scale: "css" });
+      console.log(`SCREEN ${info.project.name}-${name} ${jpg.toString("base64")}`);
+    }
+    return png;
+  };
+  await shot("office");
   await target.click();
   await expect(
     page.getByRole("complementary", { name: "GPT, checking Claude's work" }),
