@@ -12,6 +12,8 @@ describe("routes", () => {
       { page: "chats", id: "t 1/é" },
       { page: "project", folder: "/Users/mit/code/my app", tab: "tasks" },
       { page: "project", folder: "/Users/mit/code/shop", tab: "tasks", task: "q-1" },
+      { page: "project", folder: "/Users/mit/code/shop", tab: "tasks", answer: "c 1" },
+      { page: "phone" },
       { page: "project", folder: "/code/shop", tab: "changes" },
       { page: "project", folder: "/code/shop", tab: "terminal" },
       { page: "project", folder: "/code/shop", tab: "preview" },
@@ -27,6 +29,17 @@ describe("routes", () => {
     expect(parseRoute("#/p/relative/tasks")).toEqual({ page: "home" });
     expect(parseRoute("#/p/%E0%A4%A/tasks")).toEqual({ page: "home" });
     expect(parseRoute("#/p/%2Fcode/other")).toEqual({
+      page: "project",
+      folder: "/code",
+      tab: "tasks",
+    });
+    // The Chat tab is gone: its old links open the project's Tasks tab, where its chats are.
+    expect(parseRoute("#/p/%2Fcode/chat")).toEqual({
+      page: "project",
+      folder: "/code",
+      tab: "tasks",
+    });
+    expect(parseRoute("#/p/%2Fcode/tasks/a/")).toEqual({
       page: "project",
       folder: "/code",
       tab: "tasks",

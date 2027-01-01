@@ -64,6 +64,8 @@ export interface QueueItem {
   stop?: QueueStop;
   /** The person chose to start from the last commit, leaving uncommitted files out. */
   fromLastCommit?: boolean;
+  /** Set when the person chose no review: only the tests, if any, check the change. */
+  noReview?: true;
   doer: Vendor;
   reviewer: Vendor;
   /** The branch it was started from and the commit it started at. */

@@ -18,7 +18,7 @@ import { Sidebar } from "./components/Sidebar";
 import { TailnetHint } from "./components/TailnetHint";
 import { Button } from "./components/ui";
 import { GitRefreshContext, ReconnectContext, useDispatch, useStore } from "./hooks";
-import { navigate, routeHash, useRoute } from "./routes";
+import { navigate, openChat, routeHash, useRoute } from "./routes";
 import type { TaskView } from "./types";
 
 const failed = (what: string) => () => (
@@ -59,6 +59,7 @@ export function App() {
   const waiting = useStore((s) => s.approvals.length);
   const projects = useStore((s) => s.projects);
   const queue = useStore((s) => s.queue);
+  const tasks = useStore((s) => s.tasks);
   const dispatch = useDispatch();
   const [features, setFeatures] = useState<Features>();
   const [adding, setAdding] = useState(false);
@@ -127,13 +128,13 @@ export function App() {
   const onCreated = (created: TaskView) => {
     // Show it at once rather than waiting for the stream to announce it.
     dispatch({ type: "task", task: created });
-    navigate({ page: "chats", id: created.id });
+    openChat(created);
   };
   const openTask = (id: string) => {
     // The live view also shows queued coding tasks, which live on their project's page.
     const item = queue?.items.find((i) => i.id === id);
     if (item) navigate({ page: "project", folder: item.project, tab: "tasks", task: item.id });
-    else navigate({ page: "chats", id });
+    else openChat(tasks.find((t) => t.id === id) ?? { id });
   };
   const canAdd = Boolean(features?.addProjects);
   const sidebar = (onNavigate?: () => void) => (
@@ -177,6 +178,7 @@ export function App() {
         project={project}
         tab={route.tab}
         task={route.task}
+        answer={route.answer}
         features={features}
       />
     ) : (

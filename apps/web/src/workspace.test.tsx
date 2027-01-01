@@ -6,12 +6,15 @@ import { StoreContext } from "./hooks";
 import { createStore } from "./store";
 import type { ApprovalView, ProjectGit, ProjectInfo, QueueItem, QueueView } from "./types";
 import {
+  answered,
   inbox,
   looksLikeQuestion,
+  needsYou,
   projectCounts,
   projectState,
   queueLabel,
   queueReason,
+  statusWord,
 } from "./workspace";
 
 afterEach(() => {
@@ -193,7 +196,7 @@ describe("workspace", () => {
       within(tabs)
         .getAllByRole("button")
         .map((b) => b.textContent),
-    ).toEqual(["Tasks", "Chat", "Changes", "Terminal"]);
+    ).toEqual(["Tasks", "Changes", "Terminal"]);
     expect(screen.getByText("Fix paging")).toBeTruthy();
     fireEvent.click(within(tabs).getByRole("button", { name: "Changes" }));
     await settle();
@@ -291,28 +294,32 @@ describe("workspace", () => {
       project: "/home/mit/shop",
     });
     await settle();
-    expect(location.hash).toBe("#/chats/c9");
+    // A chat about a project opens in that project.
+    expect(location.hash).toBe(`#/p/${encodeURIComponent("/home/mit/shop")}/tasks/a/c9`);
   });
 
-  it("lists a project's own chats on its Chat tab and starts them there", async () => {
-    const { store, calls } = start({
-      hash: `#/p/${encodeURIComponent("/home/mit/shop")}/chat`,
-      answer: (url, init) =>
-        url === "/api/tasks" && init?.method === "POST"
-          ? json({ error: "stop here" }, 400)
-          : undefined,
-    });
+  it("keeps a project's chats in the project: the box asks, and answers open in place", async () => {
+    const shop = `#/p/${encodeURIComponent("/home/mit/shop")}`;
     const chat = (id: string, ask: string, project?: string) => ({
       id,
       ask,
       status: "done" as const,
       doer: "anthropic" as const,
       reviewer: "openai" as const,
+      result: `Answer to ${ask}`,
       verdicts: [],
       usage: { inputTokens: 0, outputTokens: 0 },
       createdAt: 0,
       updatedAt: 0,
       ...(project ? { project } : {}),
+    });
+    const { store, calls } = start({
+      // An old link to the Chat tab that was.
+      hash: `${shop}/chat`,
+      answer: (url, init) =>
+        url === "/api/tasks" && init?.method === "POST"
+          ? json(chat("n1", "How is it tested?", "/home/mit/shop"), 201)
+          : undefined,
     });
     act(() =>
       store.dispatch({
@@ -328,21 +335,35 @@ describe("workspace", () => {
       }),
     );
     await act(async () => store.dispatch({ type: "connection", connected: true }));
-    expect(await screen.findByText("Where is checkout?")).toBeTruthy();
-    expect(screen.queryByText("Blog question")).toBeNull();
-    expect(screen.queryByText("No project")).toBeNull();
-    // The project is fixed here, so there's nothing to pick.
-    expect(screen.queryByLabelText("Project to ask about")).toBeNull();
-    fireEvent.change(screen.getByLabelText("What should Crosswise do?"), {
-      target: { value: "How is it tested?" },
-    });
+    const answers = screen.getByRole("region", { name: "Answers" });
+    expect(within(answers).getByText("Where is checkout?")).toBeTruthy();
+    expect(within(answers).queryByText("Blog question")).toBeNull();
+    expect(within(answers).queryByText("No project")).toBeNull();
+
+    const box = screen.getByLabelText("Ask about shop, or describe a change");
+    fireEvent.change(box, { target: { value: "How is it tested?" } });
+    expect(screen.getByRole("button", { name: "Ask" }).getAttribute("aria-pressed")).toBe("true");
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+      fireEvent.keyDown(box, { key: "Enter" });
     });
     expect(calls.find((c) => c.url === "/api/tasks")?.body).toEqual({
       ask: "How is it tested?",
+      doer: "anthropic",
       project: "/home/mit/shop",
+      review: "other",
     });
+    // The answer opens here, in the project, never on the Chats page.
+    expect(location.hash).toBe(`${shop}/tasks/a/n1`);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "← Back to shop" }));
+    });
+    await act(async () => {
+      fireEvent.click(
+        within(screen.getByRole("region", { name: "Answers" })).getByText("Where is checkout?"),
+      );
+    });
+    expect(location.hash).toBe(`${shop}/tasks/a/a`);
+    expect(screen.getByText("Answer to Where is checkout?")).toBeTruthy();
   });
 
   it("says when a linked project isn't there", async () => {
@@ -492,7 +513,13 @@ describe("why a task waits or stopped", () => {
       [
         { status: "parked", stop: "no-changes" },
         "Stopped",
-        "No changes made. To ask about the code, use Chat",
+        "No changes made: open it to see why, or ask it as a question",
+      ],
+      [
+        // A question that went to the queue: its reply is the answer, so it needs nothing more.
+        { status: "parked", stop: "no-changes", ask: "what tech stack this app uses" },
+        "Answered",
+        "It answered in words, changing no code: open it to read the reply",
       ],
       [
         { status: "parked", stop: "still-wrong", attempts: [attempt(true, "revise")] },
@@ -538,27 +565,33 @@ describe("why a task waits or stopped", () => {
     ];
     for (const [patch, word, reason] of cases) {
       const task = item(patch);
-      expect([queueLabel[task.status], queueReason(task)]).toEqual([word, reason]);
+      expect([statusWord(task), queueReason(task)]).toEqual([word, reason]);
     }
     expect(Object.values(queueLabel)).not.toContain("Parked");
+    const question = item({ status: "parked", stop: "no-changes", ask: "What does it use?" });
+    expect([answered(question), needsYou(question)]).toEqual([true, false]);
+    const change = item({ status: "parked", stop: "no-changes" });
+    expect([answered(change), needsYou(change)]).toEqual([false, true]);
   });
 
-  it("shows on Home why each task waits, with the fix one press away", async () => {
+  it("shows on Home why each task waits, with the fix or Remove one press away", async () => {
     const waiting = item({
       id: "w",
       status: "blocked",
-      updatedAt: 2,
+      updatedAt: 3,
       wait: { kind: "uncommitted", count: 31, files: ["a.ts"], changing: true },
     });
-    const empty = item({
-      id: "n",
-      ask: "what tech stack we're using",
+    const empty = item({ id: "n", status: "parked", stop: "no-changes", updatedAt: 2 });
+    // A question that went to the queue: answered in words, so it doesn't wait on him.
+    const question = item({
+      id: "q",
+      ask: "what tech stack this app uses",
       status: "parked",
       stop: "no-changes",
       updatedAt: 1,
     });
     const { calls } = start({
-      items: [waiting, empty],
+      items: [waiting, empty, question],
       answer: (url, init) =>
         url === "/api/tasks" && init?.method === "POST"
           ? json(
@@ -572,6 +605,7 @@ describe("why a task waits or stopped", () => {
                 usage: { inputTokens: 0, outputTokens: 0 },
                 createdAt: 1,
                 updatedAt: 1,
+                project: "/home/mit/shop",
               },
               201,
             )
@@ -579,6 +613,7 @@ describe("why a task waits or stopped", () => {
     });
     const needs = screen.getByRole("region", { name: "Needs you" });
     expect(within(needs).queryByText("Waiting on you")).toBeNull();
+    expect(within(needs).queryByText("what tech stack this app uses")).toBeNull();
     expect(within(needs).getAllByText("Waiting")).toHaveLength(1);
     expect(within(needs).getByText("Stopped")).toBeTruthy();
     expect(
@@ -586,6 +621,7 @@ describe("why a task waits or stopped", () => {
         "shop · 31 uncommitted files, still changing: another app may be editing",
       ),
     ).toBeTruthy();
+    expect(within(needs).getAllByRole("button", { name: "Remove" })).toHaveLength(2);
     await act(async () => {
       fireEvent.click(within(needs).getByRole("button", { name: "Use last commit" }));
     });
@@ -593,13 +629,36 @@ describe("why a task waits or stopped", () => {
       calls.some((c) => c.url === "/api/queue/w/from-last-commit" && c.method === "POST"),
     ).toBe(true);
     await act(async () => {
-      fireEvent.click(within(needs).getByRole("button", { name: "Ask in Chat" }));
+      fireEvent.click(within(needs).getByRole("button", { name: "Ask instead" }));
     });
     expect(calls.find((c) => c.url === "/api/tasks")?.body).toEqual({
-      ask: "what tech stack we're using",
+      ask: "Add a dark mode toggle",
+      doer: "anthropic",
       project: "/home/mit/shop",
     });
-    expect(location.hash).toBe("#/chats/c1");
+    // Asked now, so the stopped task goes, and the answer opens in the project.
+    expect(calls.some((c) => c.url === "/api/queue/n" && c.method === "DELETE")).toBe(true);
+    expect(location.hash).toBe(`#/p/${encodeURIComponent("/home/mit/shop")}/tasks/a/c1`);
+  });
+
+  it("removes a task from Needs you in one press, and asks first when it has work in it", async () => {
+    const stopped = item({ id: "s", status: "parked", stop: "error", updatedAt: 2 });
+    const ready = item({ id: "r", status: "ready", updatedAt: 1 });
+    const { calls } = start({ items: [stopped, ready] });
+    const needs = screen.getByRole("region", { name: "Needs you" });
+    const [first, second] = within(needs).getAllByRole("button", { name: "Remove" });
+    await act(async () => {
+      fireEvent.click(first as HTMLElement);
+    });
+    expect(calls.some((c) => c.url === "/api/queue/s" && c.method === "DELETE")).toBe(true);
+    await act(async () => {
+      fireEvent.click(second as HTMLElement);
+    });
+    expect(calls.some((c) => c.url === "/api/queue/r" && c.method === "DELETE")).toBe(false);
+    await act(async () => {
+      fireEvent.click(within(needs).getByRole("button", { name: "Delete its work?" }));
+    });
+    expect(calls.some((c) => c.url === "/api/queue/r" && c.method === "DELETE")).toBe(true);
   });
 });
 

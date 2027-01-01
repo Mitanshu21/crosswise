@@ -228,6 +228,42 @@ describe("QueueService", () => {
     await expect(service.merge(id)).rejects.toThrow("Only a ready task");
   });
 
+  it("with no review, lets the tests alone decide, and asks no AI", async () => {
+    const agent = new FakeAgent("anthropic", writes("hello.txt", "hello\n"));
+    const { service, reviewers, project: folder } = await setup({ anthropic: agent });
+    service.setSettings(folder, { test: "grep -q hello hello.txt" });
+    const { id, noReview } = service.add(folder, "Add hello.txt", "anthropic", "none");
+    expect(noReview).toBe(true);
+    const item = await until(service, id, ["ready", "parked"]);
+    expect(item.status).toBe("ready");
+    expect(item.attempts.map((a) => [a.tests?.ok, a.verdict])).toEqual([[true, undefined]]);
+    expect(reviewers.openai.requests).toHaveLength(0);
+    expect(reviewers.anthropic.requests).toHaveLength(0);
+  });
+
+  it("with no review, sends failing tests back once, then stops", async () => {
+    const agent = new FakeAgent("anthropic", writes("hello.txt", "hi\n"));
+    const { service, reviewers, project: folder } = await setup({ anthropic: agent });
+    service.setSettings(folder, { test: "grep -q hello hello.txt" });
+    const { id } = service.add(folder, "Add hello.txt saying hello", undefined, "none");
+    const item = await until(service, id, ["ready", "parked"]);
+    expect(item.stop).toBe("still-wrong");
+    expect(item.attempts.map((a) => a.tests?.ok)).toEqual([false, false]);
+    expect(agent.requests[1]?.prompt).toContain("The tests failed");
+    expect(reviewers.openai.requests).toHaveLength(0);
+  });
+
+  it("lets each task pick who reviews, over the project's setting", async () => {
+    const { service, project: folder } = await setup({
+      anthropic: new FakeAgent("anthropic", writes("a.txt", "a\n")),
+    });
+    expect(service.add(folder, "A", "anthropic", "same").reviewer).toBe("anthropic");
+    expect(service.add(folder, "B", "anthropic", "other").reviewer).toBe("openai");
+    service.setSettings(folder, { review: "same" });
+    expect(service.add(folder, "C", "anthropic", "other").reviewer).toBe("openai");
+    expect(service.add(folder, "D", "anthropic").reviewer).toBe("anthropic");
+  });
+
   it("says the editor waits while the other model reviews", async () => {
     const bus = new EventBus();
     const seen: string[] = [];
@@ -617,6 +653,53 @@ describe("QueueService", () => {
     const item = await until(second.service, id, ["ready"]);
     expect(item.folder).toBe(saved.items[0].folder);
     expect(again.requests[0]?.cwd).toBe(saved.items[0].folder);
+  });
+
+  it("reads why an old task stopped from its note, as saved before the reasons were kept", async () => {
+    const path = join(top, "old-queue.json");
+    const old = (id: string, note: string) => ({
+      id,
+      project,
+      ask: "what tech stack this app uses",
+      status: "parked",
+      note,
+      doer: "anthropic",
+      reviewer: "openai",
+      sensitive: [],
+      attempts: [],
+      usage: { inputTokens: 0, outputTokens: 0 },
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    writeFileSync(
+      path,
+      JSON.stringify({
+        items: [
+          old("a", "The agent made no changes. Its summary says why."),
+          old("b", "It still wasn't right after one send-back."),
+          old("c", "The setup command failed:\nnpm ERR!"),
+          old("d", "It spent its limit of 5,000,000 tokens."),
+          old("e", "codex failed: command not found"),
+        ],
+        settings: {},
+        paused: false,
+        runTokens: 0,
+      }),
+    );
+    const { service } = await setup(
+      { anthropic: new FakeAgent("anthropic", writes("x", "x")) },
+      [],
+      {
+        store: fileQueueStore(path),
+      },
+    );
+    expect(["a", "b", "c", "d", "e"].map((id) => service.get(id)?.stop)).toEqual([
+      "no-changes",
+      "still-wrong",
+      "setup",
+      "limit",
+      "error",
+    ]);
   });
 
   it("checks what it's given", async () => {

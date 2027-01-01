@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
-import { navigate } from "../routes";
+import { openChat } from "../routes";
 import type { QueueItem } from "../types";
+import { answered } from "../workspace";
 import { Button } from "./ui";
 
 /** The one step that gets a waiting or stopped task going again, if there is one. */
@@ -23,14 +24,19 @@ export function queueFix(
       run: () => api.queue.act(item.id, "retry"),
     };
   }
+  // Answered in words already: nothing to fix, and Remove takes it off the list.
+  if (answered(item)) return undefined;
   if (item.status === "parked") {
     if (item.stop === "no-changes") {
       return {
-        label: "Ask in Chat",
-        title: "Ask it as a chat about this project, where both AIs can read the code and answer",
+        label: "Ask instead",
+        title:
+          "Ask it as a question about the project: answered here from the code, and this task is removed",
         run: async () => {
-          const chat = await api.createTask(item.ask, undefined, item.project);
-          navigate({ page: "chats", id: chat.id });
+          const chat = await api.createTask(item.ask, item.doer, item.project);
+          // It's asked now, so the stopped task has nothing left to do.
+          await api.queue.discard(item.id);
+          openChat(chat);
         },
       };
     }
@@ -76,6 +82,50 @@ export function QueueFixButton({
       onClick={() => void press()}
     >
       {fix.label}
+    </Button>
+  );
+}
+
+/**
+ * Takes a task off the list. A task with work in it (a change ready or kept after a stop) asks
+ * once more, since its folder and branch go too.
+ */
+export function RemoveButton({
+  item,
+  onError,
+}: {
+  item: QueueItem;
+  onError: (error: string | undefined) => void;
+}) {
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const timer = setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(timer);
+  }, [armed]);
+  const hasWork = item.status === "ready" || (item.change?.files ?? 0) > 0;
+  const remove = async () => {
+    if (hasWork && !armed) return setArmed(true);
+    setBusy(true);
+    onError(undefined);
+    try {
+      await api.queue.discard(item.id);
+    } catch (failure) {
+      onError(failure instanceof Error ? failure.message : "Couldn't remove it");
+      setBusy(false);
+      setArmed(false);
+    }
+  };
+  return (
+    <Button
+      variant={armed ? "danger" : "secondary"}
+      className="h-8 shrink-0"
+      disabled={busy}
+      title={hasWork ? "Removes the task with its folder and branch" : "Takes it off the list"}
+      onClick={() => void remove()}
+    >
+      {armed ? "Delete its work?" : "Remove"}
     </Button>
   );
 }

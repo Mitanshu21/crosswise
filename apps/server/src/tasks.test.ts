@@ -154,6 +154,52 @@ describe("TaskService", () => {
     expect(gpt.requests.some((r) => r.system.includes(SAME_AI_REVIEW))).toBe(false);
   });
 
+  it("skips the AI review when the person chose none, and marks the chat so", async () => {
+    const claude = new ScriptedToolProvider("anthropic", [{ text: "Quick answer" }]);
+    const gpt = new ScriptedToolProvider("openai", [], [pass]);
+    const tasks = new TaskService({
+      bus: new EventBus(),
+      providers: { anthropic: claude, openai: gpt },
+    });
+    const created = tasks.create("Q", "anthropic", { review: "none" });
+    expect(created.noReview).toBe(true);
+    await tasks.idle();
+    expect(tasks.get(created.id)).toMatchObject({
+      status: "done",
+      result: "Quick answer",
+      verdicts: [],
+      noReview: true,
+    });
+    expect(gpt.requests).toHaveLength(0);
+  });
+
+  it("lets each chat pick who reviews, over the project's setting", async () => {
+    const claude = new ScriptedToolProvider("anthropic", [{ text: "a" }, { text: "b" }], [pass]);
+    const gpt = new ScriptedToolProvider("openai", [], [pass]);
+    const tasks = new TaskService({
+      bus: new EventBus(),
+      providers: { anthropic: claude, openai: gpt },
+      sameAiFor: () => true,
+    });
+    expect(tasks.create("Q", "anthropic", { project: "/code/app", review: "other" }).reviewer).toBe(
+      "openai",
+    );
+    expect(tasks.create("Q", "anthropic", { review: "same" }).reviewer).toBe("anthropic");
+    await tasks.idle();
+    expect(claude.requests.filter((r) => r.system.includes(SAME_AI_REVIEW))).toHaveLength(1);
+    expect(gpt.requests).toHaveLength(1);
+  });
+
+  it("refuses the other AI's review when only one AI is set up", () => {
+    const tasks = new TaskService({
+      bus: new EventBus(),
+      providers: { anthropic: new ScriptedToolProvider("anthropic", [{ text: "a" }]) },
+    });
+    expect(() => tasks.create("Q", "anthropic", { review: "other" })).toThrow(
+      "GPT isn't set up here, so it can't review",
+    );
+  });
+
   it("fails a project chat plainly when its folder can't be read", async () => {
     const { tasks } = service(["anthropic", []], ["openai", []], {
       projectTools: async () => {

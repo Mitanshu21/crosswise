@@ -5,6 +5,9 @@ import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
+// The real server's own step for a queue file saved by an older version, so the tests see what
+// an upgraded server shows.
+import { stopFromNote } from "../../server/dist/queue/service.js";
 
 const dist = fileURLToPath(new URL("../dist", import.meta.url));
 const port = Number(process.env.PORT ?? 4173);
@@ -46,9 +49,17 @@ const item = (patch) => ({
 });
 
 function fresh() {
-  return {
+  const state = {
     calls: [],
-    tasks: [task({})],
+    tasks: [
+      task({}),
+      task({
+        id: "t2",
+        ask: "Where is checkout?",
+        result: "Checkout is in src/checkout.ts.",
+        project: shop,
+      }),
+    ],
     projects: [{ folder: shop, name: "shop", source: "app", addedAt: 1 }],
     queue: {
       items: [
@@ -67,11 +78,27 @@ function fresh() {
         }),
         item({
           id: "n1",
-          ask: "what tech stack we're using",
+          ask: "Tidy the header",
           status: "parked",
           stop: "no-changes",
           note: "The agent made no changes. Its summary says why.",
           updatedAt: 2,
+        }),
+        // A question queued before questions were answered in place, as an older server saved
+        // it: parked, with no stop kind.
+        item({
+          id: "o1",
+          ask: "what tech stack this app uses",
+          status: "parked",
+          note: "The agent made no changes. Its summary says why.",
+          attempts: [
+            {
+              summary: "It's React 19 with Vite on the front, and a Node 22 server.",
+              refused: [],
+              declined: [],
+            },
+          ],
+          updatedAt: 1,
         }),
       ],
       settings: {},
@@ -82,6 +109,8 @@ function fresh() {
       limits: { taskTokens: 5_000_000, runTokens: 30_000_000 },
     },
   };
+  for (const saved of state.queue.items) stopFromNote(saved);
+  return state;
 }
 
 let state = fresh();
@@ -145,7 +174,12 @@ function api(req, res, url, data) {
     return json(res, 201, created);
   }
   if (path === "/queue" && method === "POST") {
-    const added = item({ id: `q${state.queue.items.length}`, ask: data.ask });
+    const added = item({
+      id: `q${state.queue.items.length}`,
+      ask: data.ask,
+      ...(data.doer ? { doer: data.doer } : {}),
+      ...(data.review === "none" ? { noReview: true } : {}),
+    });
     state.queue.items.push(added);
     send("queue", { kind: "queue", queue: state.queue });
     return json(res, 201, added);
@@ -155,6 +189,14 @@ function api(req, res, url, data) {
     state.queue.settings[project] = settings;
     send("queue", { kind: "queue", queue: state.queue });
     return json(res, 200, settings);
+  }
+  const one = /^\/queue\/([^/]+)$/.exec(path);
+  if (one && method === "DELETE") {
+    const before = state.queue.items.length;
+    state.queue.items = state.queue.items.filter((i) => i.id !== one[1]);
+    if (state.queue.items.length === before) return json(res, 404, { error: "No such task" });
+    send("queue", { kind: "queue", queue: state.queue });
+    return json(res, 200, { ok: true });
   }
   const action = /^\/queue\/([^/]+)\/([a-z-]+)$/.exec(path);
   if (action && method === "POST") {

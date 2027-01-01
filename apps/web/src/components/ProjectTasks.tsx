@@ -1,30 +1,33 @@
-import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../hooks";
-import { navigate } from "../routes";
 import type {
   ProjectSettings as ProjectSettingsType,
   QueueView as Queue,
   QueueItem,
   QueueStatus,
+  TaskView,
   Vendor,
 } from "../types";
 import {
+  answered,
   plural as count,
-  looksLikeQuestion,
-  QUEUE_NEEDS_YOU,
-  queueLabel,
+  needsYou,
   queueReason,
   QUEUE_RUNNING as RUNNING,
+  statusWord,
 } from "../workspace";
 import { Markdown } from "./Markdown";
-import { QueueFixButton } from "./QueueFix";
+import { ProjectBox } from "./ProjectBox";
+import { QueueFixButton, RemoveButton } from "./QueueFix";
+import { TaskDetail } from "./TaskDetail";
 import {
   Button,
   Chip,
-  onTouchScreen,
+  NoReviewBadge,
   SameAiBadge,
-  sendsOnEnter,
+  StatusBadge,
+  taskTitle,
   VendorDot,
   vendorName,
 } from "./ui";
@@ -49,11 +52,14 @@ const BADGES: Partial<Record<QueueStatus, string>> = {
 /** Most diff lines drawn at once, so a huge change can't freeze the page. */
 const MAX_LINES = 4000;
 
-const GROUPS: Array<{ title: string; statuses: QueueStatus[] }> = [
-  { title: "Needs you", statuses: ["ready", "parked", "blocked"] },
-  { title: "Working", statuses: ["editing", "testing", "reviewing"] },
-  { title: "Up next", statuses: ["queued"] },
-  { title: "Done", statuses: ["merged", "pushed", "cancelled"] },
+const GROUPS: Array<{ title: string; has: (item: QueueItem) => boolean }> = [
+  { title: "Needs you", has: needsYou },
+  { title: "Working", has: (item) => RUNNING.has(item.status) },
+  { title: "Up next", has: (item) => item.status === "queued" },
+  {
+    title: "Done",
+    has: (item) => ["merged", "pushed", "cancelled"].includes(item.status) || answered(item),
+  },
 ];
 
 const PILLS: Record<"needs" | "working" | "next" | "done", string> = {
@@ -62,16 +68,14 @@ const PILLS: Record<"needs" | "working" | "next" | "done", string> = {
   next: "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400",
   done: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
 };
-const pill = (status: QueueStatus) =>
-  QUEUE_NEEDS_YOU.has(status)
+const pill = (item: QueueItem) =>
+  needsYou(item)
     ? PILLS.needs
-    : RUNNING.has(status)
+    : RUNNING.has(item.status)
       ? PILLS.working
-      : status === "queued"
+      : item.status === "queued" || item.status === "cancelled"
         ? PILLS.next
-        : status === "cancelled"
-          ? PILLS.next
-          : PILLS.done;
+        : PILLS.done;
 
 const folderName = (folder: string) => folder.split("/").filter(Boolean).at(-1) ?? folder;
 const tokens = (n: number) =>
@@ -109,23 +113,70 @@ function Problem({ error }: { error: string | undefined }) {
 }
 
 /**
- * A project's coding tasks as a plain list grouped by what they need; a task opens to show its
- * progress, checks and changes.
+ * A project's work in one place: a box that answers a question or makes a task, the coding tasks
+ * grouped by what they need, and the answers, which open here rather than in Chats.
  */
 export function ProjectTasks({
   project,
   taskId,
+  answerId,
+  models,
+  queueOn,
   onOpen,
+  onAnswer,
 }: {
   project: string;
-  taskId: string | undefined;
+  taskId?: string | undefined;
+  answerId?: string | undefined;
+  /** The AIs that can answer and review. */
+  models: readonly Vendor[];
+  /** True when coding tasks can run here: Claude Code or Codex is signed in. */
+  queueOn: boolean;
   onOpen: (id: string | undefined) => void;
+  onAnswer: (id: string | undefined) => void;
 }) {
   const queue = useStore((s) => s.queue);
+  const tasks = useStore((s) => s.tasks);
   const [error, run, setError] = useRun();
-  if (!queue) return <p className="text-sm text-zinc-500 dark:text-zinc-400">Loading the tasks…</p>;
-  const items = queue.items.filter((item) => item.project === project);
+  const [draft, setDraft] = useState<{ text: string; at: number }>();
+  const items = queue?.items.filter((item) => item.project === project) ?? [];
   const open = taskId ? items.find((item) => item.id === taskId) : undefined;
+
+  if (answerId) {
+    const answer = tasks.find((t) => t.id === answerId);
+    return (
+      <div className="space-y-4">
+        <button
+          type="button"
+          onClick={() => onAnswer(undefined)}
+          className="text-sm text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+        >
+          ← Back to {folderName(project)}
+        </button>
+        {answer ? (
+          <>
+            <TaskDetail key={answer.id} task={answer} />
+            {queueOn && answer.status !== "working" && answer.status !== "needs_you" && (
+              <div className="mx-auto max-w-3xl">
+                <Button
+                  onClick={() => {
+                    setDraft({ text: answer.ask, at: Date.now() });
+                    onAnswer(undefined);
+                  }}
+                >
+                  Make this a task
+                </Button>
+              </div>
+            )}
+          </>
+        ) : (
+          <p className="text-sm text-zinc-500 dark:text-zinc-400">
+            That answer isn't here any more.
+          </p>
+        )}
+      </div>
+    );
+  }
 
   if (taskId) {
     return (
@@ -150,7 +201,7 @@ export function ProjectTasks({
 
   return (
     <div className="space-y-6">
-      {queue.paused && (
+      {queue?.paused && (
         <div
           role="status"
           className="flex flex-wrap items-center gap-3 rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-200"
@@ -166,37 +217,98 @@ export function ProjectTasks({
         </div>
       )}
       <Problem error={error} />
-      <AddTask project={project} doers={queue.doers} onError={setError} />
-      {items.length === 0 ? (
-        <p className="py-8 text-center text-sm text-zinc-500 dark:text-zinc-400">
-          Add a task and it starts as soon as the one before it is done.
+      <ProjectBox
+        project={project}
+        doers={queueOn ? (queue?.doers ?? []) : []}
+        models={models}
+        sameByDefault={queue?.settings[project]?.review === "same"}
+        draft={draft}
+        onError={(e) => setError(e)}
+      />
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,20rem)]">
+        <div className="min-w-0 space-y-6">
+          {!queueOn ? (
+            <p className="rounded-xl border border-dashed border-zinc-300 px-4 py-5 text-sm text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
+              Coding tasks are off: they need Claude Code or Codex signed in on this computer. You
+              can still ask about the code. Settings says how to turn them on.
+            </p>
+          ) : !queue ? (
+            <p className="text-sm text-zinc-500 dark:text-zinc-400">Loading the tasks…</p>
+          ) : items.length === 0 ? (
+            <p className="py-8 text-center text-sm text-zinc-500 dark:text-zinc-400">
+              Describe a change and it becomes a task; tasks run one after another.
+            </p>
+          ) : (
+            GROUPS.map(({ title, has }) => {
+              const group = items.filter(has);
+              if (group.length === 0) return null;
+              return (
+                <section key={title} aria-label={title} className="space-y-1">
+                  <h2 className="px-1 pb-1 text-sm font-medium text-zinc-500 dark:text-zinc-400">
+                    {title} <span className="tabular-nums">· {group.length}</span>
+                  </h2>
+                  <ul className="divide-y divide-zinc-200 overflow-hidden rounded-xl border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+                    {group.map((item) => (
+                      <li key={item.id}>
+                        <TaskRow
+                          item={item}
+                          onOpen={() => onOpen(item.id)}
+                          run={run}
+                          onError={setError}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              );
+            })
+          )}
+        </div>
+        <Answers chats={tasks.filter((t) => t.project === project)} onOpen={(id) => onAnswer(id)} />
+      </div>
+    </div>
+  );
+}
+
+/** The project's chats, newest first; each opens here, in the project. */
+function Answers({ chats, onOpen }: { chats: TaskView[]; onOpen: (id: string) => void }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? chats : chats.slice(0, 8);
+  return (
+    <section aria-label="Answers" className="min-w-0 space-y-1">
+      <h2 className="px-1 pb-1 text-sm font-medium text-zinc-500 dark:text-zinc-400">
+        Answers <span className="tabular-nums">· {chats.length}</span>
+      </h2>
+      {chats.length === 0 ? (
+        <p className="rounded-xl border border-zinc-200 px-4 py-5 text-sm text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+          Ask about the project and the answer shows here.
         </p>
       ) : (
-        GROUPS.map(({ title, statuses }) => {
-          const group = items.filter((item) => statuses.includes(item.status));
-          if (group.length === 0) return null;
-          return (
-            <section key={title} aria-label={title} className="space-y-1">
-              <h2 className="px-1 pb-1 text-sm font-medium text-zinc-500 dark:text-zinc-400">
-                {title} <span className="tabular-nums">· {group.length}</span>
-              </h2>
-              <ul className="divide-y divide-zinc-200 overflow-hidden rounded-xl border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
-                {group.map((item) => (
-                  <li key={item.id}>
-                    <TaskRow
-                      item={item}
-                      onOpen={() => onOpen(item.id)}
-                      run={run}
-                      onError={setError}
-                    />
-                  </li>
-                ))}
-              </ul>
-            </section>
-          );
-        })
+        <ul className="divide-y divide-zinc-200 overflow-hidden rounded-xl border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+          {shown.map((chat) => (
+            <li key={chat.id}>
+              <button
+                type="button"
+                onClick={() => onOpen(chat.id)}
+                className="flex w-full items-center gap-2 px-3 py-2.5 text-left hover:bg-zinc-50 dark:hover:bg-zinc-900"
+              >
+                <span className="min-w-0 flex-1 truncate text-sm">{taskTitle(chat)}</span>
+                <StatusBadge status={chat.status} />
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
-    </div>
+      {chats.length > shown.length && (
+        <button
+          type="button"
+          onClick={() => setAll(true)}
+          className="px-1 text-sm text-zinc-500 underline-offset-2 hover:underline dark:text-zinc-400"
+        >
+          Show all {chats.length}
+        </button>
+      )}
+    </section>
   );
 }
 
@@ -204,6 +316,11 @@ export function ProjectTasks({
 function rowLine(item: QueueItem): string {
   const firstLine = (text: string | undefined) => text?.split("\n").find(Boolean);
   const same = item.doer === item.reviewer;
+  if (item.status === "ready" && item.noReview) {
+    return item.attempts.at(-1)?.tests
+      ? "Tests passed; not reviewed, as you chose"
+      : "Not checked: no tests set, and you chose no review";
+  }
   if (item.status === "ready")
     return `Tests and ${vendorName[item.reviewer]}'s ${same ? "same-AI " : ""}review passed`;
   if (item.status === "parked" || item.status === "blocked")
@@ -212,6 +329,8 @@ function rowLine(item: QueueItem): string {
   if (item.status === "testing") return "Running the tests";
   if (item.status === "reviewing")
     return `${vendorName[item.reviewer]} is reviewing the change${same ? " in a fresh session" : ""}`;
+  if (item.status === "queued" && item.noReview)
+    return `${vendorName[item.doer]} edits; no review, only the tests`;
   if (item.status === "queued")
     return same
       ? `${vendorName[item.doer]} edits, then reviews it in a fresh session`
@@ -242,7 +361,7 @@ function TaskRow({
         className="flex min-w-0 flex-[1_1_20rem] items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-sky-500"
       >
         <span
-          className={`w-28 shrink-0 rounded-full px-2 py-0.5 text-center text-xs font-medium whitespace-nowrap ${pill(item.status)}`}
+          className={`w-28 shrink-0 rounded-full px-2 py-0.5 text-center text-xs font-medium whitespace-nowrap ${pill(item)}`}
         >
           {RUNNING.has(item.status) && (
             <span
@@ -250,7 +369,7 @@ function TaskRow({
               className="mr-1.5 inline-block size-1.5 animate-pulse rounded-full bg-current align-middle motion-reduce:animate-none"
             />
           )}
-          {queueLabel[item.status]}
+          {statusWord(item)}
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium">{title}</span>
@@ -270,6 +389,7 @@ function TaskRow({
           </Button>
         )}
         <QueueFixButton item={item} onError={onError} />
+        {(needsYou(item) || answered(item)) && <RemoveButton item={item} onError={onError} />}
       </div>
     </div>
   );
@@ -479,117 +599,6 @@ function ReviewChoice({
   );
 }
 
-function AddTask({
-  project,
-  doers,
-  onError,
-}: {
-  project: string;
-  doers: Vendor[];
-  onError: (e: string) => void;
-}) {
-  const [ask, setAsk] = useState("");
-  const [doer, setDoer] = useState<Vendor | "">("");
-  const [adding, setAdding] = useState(false);
-  const add = async (e?: FormEvent) => {
-    e?.preventDefault();
-    if (!ask.trim() || adding) return;
-    setAdding(true);
-    try {
-      await api.queue.add(project, ask, doer || undefined);
-      setAsk("");
-    } catch (error) {
-      onError(error instanceof Error ? error.message : "Couldn't add the task");
-    } finally {
-      setAdding(false);
-    }
-  };
-  // A question changes nothing, so it's asked in a chat, where both AIs read the code and answer.
-  const question = looksLikeQuestion(ask);
-  const askInChat = async () => {
-    if (!ask.trim() || adding) return;
-    setAdding(true);
-    try {
-      const chat = await api.createTask(ask, doer || undefined, project);
-      setAsk("");
-      navigate({ page: "chats", id: chat.id });
-    } catch (error) {
-      onError(error instanceof Error ? error.message : "Couldn't start the chat");
-    } finally {
-      setAdding(false);
-    }
-  };
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (sendsOnEnter(e)) {
-      e.preventDefault();
-      void (question ? askInChat() : add());
-    }
-  };
-  return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        void (question ? askInChat() : add());
-      }}
-      className="rounded-xl border border-zinc-200 bg-white p-3 shadow-sm focus-within:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-900 dark:focus-within:border-zinc-600"
-    >
-      <label htmlFor="queue-ask" className="sr-only">
-        A coding task for {folderName(project)}
-      </label>
-      <textarea
-        id="queue-ask"
-        rows={2}
-        value={ask}
-        onChange={(e) => setAsk(e.target.value)}
-        onKeyDown={onKeyDown}
-        placeholder={`A coding task for ${folderName(project)}, such as "Add a dark mode toggle to settings"`}
-        className="w-full resize-none bg-transparent text-[15px] leading-6 outline-none placeholder:text-zinc-500 dark:placeholder:text-zinc-400"
-      />
-      <div className="flex items-center gap-2">
-        {doers.length > 1 && (
-          <select
-            aria-label="Who edits"
-            value={doer}
-            onChange={(e) => setDoer(e.target.value as Vendor | "")}
-            className="rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
-          >
-            <option value="">Take turns</option>
-            {doers.map((vendor) => (
-              <option key={vendor} value={vendor}>
-                {vendorName[vendor]} edits
-              </option>
-            ))}
-          </select>
-        )}
-        {!onTouchScreen() && (
-          <span className="hidden text-xs text-zinc-500 sm:inline dark:text-zinc-400">
-            {question ? "Enter to ask" : "Enter to add"}, Shift+Enter for a new line
-          </span>
-        )}
-        {question && (
-          <Button className="ml-auto" disabled={adding} onClick={() => void add()}>
-            Add to queue
-          </Button>
-        )}
-        <Button
-          type="submit"
-          variant="primary"
-          className={question ? "" : "ml-auto"}
-          disabled={!ask.trim() || adding}
-        >
-          {adding ? "Starting…" : question ? "Ask in Chat" : "Add to queue"}
-        </Button>
-      </div>
-      {question && (
-        <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-          This reads like a question. A chat answers it from the code without changing files; a
-          queued task is for changes.
-        </p>
-      )}
-    </form>
-  );
-}
-
 function Stages({ status }: { status: QueueStatus }) {
   const at = STEPS.findIndex((step) => step.status === status);
   if (at === -1) return null;
@@ -646,6 +655,8 @@ function ItemCard({ item }: { item: QueueItem }) {
     void run(() => api.queue.act(item.id, action));
   const waiting = item.status === "queued" || item.status === "blocked";
   const hasChange = (item.change?.files ?? 0) > 0;
+  // A question that went to the queue: its reply is the answer, so show it as one.
+  const isAnswer = answered(item) && Boolean(last?.summary);
 
   return (
     <article className="space-y-3 rounded-xl border border-zinc-200 p-4 dark:border-zinc-800">
@@ -661,11 +672,17 @@ function ItemCard({ item }: { item: QueueItem }) {
             <span className="inline-flex items-center gap-1.5">
               <VendorDot vendor={item.doer} /> {vendorName[item.doer]} edits
             </span>
-            <span className="inline-flex items-center gap-1.5">
-              <VendorDot vendor={item.reviewer} /> {vendorName[item.reviewer]} reviews
-              {item.doer === item.reviewer && " in a fresh session"}
-            </span>
-            {item.doer === item.reviewer && <SameAiBadge />}
+            {item.noReview ? (
+              <NoReviewBadge />
+            ) : (
+              <>
+                <span className="inline-flex items-center gap-1.5">
+                  <VendorDot vendor={item.reviewer} /> {vendorName[item.reviewer]} reviews
+                  {item.doer === item.reviewer && " in a fresh session"}
+                </span>
+                {item.doer === item.reviewer && <SameAiBadge />}
+              </>
+            )}
             {item.attempts.length > 1 && <span>Sent back once</span>}
             {item.usage.inputTokens + item.usage.outputTokens > 0 && (
               <span className="tabular-nums">
@@ -676,7 +693,7 @@ function ItemCard({ item }: { item: QueueItem }) {
         </div>
         {badge && (
           <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badge}`}>
-            {queueLabel[item.status]}
+            {statusWord(item)}
           </span>
         )}
       </div>
@@ -704,13 +721,19 @@ function ItemCard({ item }: { item: QueueItem }) {
         </div>
       )}
 
-      {item.note && (
-        <p
-          role={item.status === "parked" || item.status === "blocked" ? "alert" : undefined}
-          className="text-sm whitespace-pre-wrap text-zinc-700 dark:text-zinc-300"
-        >
-          {item.note}
+      {isAnswer ? (
+        <p className="text-sm text-zinc-500 dark:text-zinc-400">
+          It answered in words and changed no code. Its answer:
         </p>
+      ) : (
+        item.note && (
+          <p
+            role={item.status === "parked" || item.status === "blocked" ? "alert" : undefined}
+            className="text-sm whitespace-pre-wrap text-zinc-700 dark:text-zinc-300"
+          >
+            {item.note}
+          </p>
+        )
       )}
 
       {item.status === "blocked" && item.wait?.kind === "uncommitted" && (
@@ -746,12 +769,14 @@ function ItemCard({ item }: { item: QueueItem }) {
         )}
         {(waiting || RUNNING.has(item.status)) && <Button onClick={act("cancel")}>Cancel</Button>}
         {(item.status === "cancelled" ||
-          (item.status === "parked" && item.stop === "no-changes")) && (
+          (item.status === "parked" && item.stop === "no-changes" && !isAnswer)) && (
           <Button onClick={act("retry")}>Start over</Button>
         )}
         {!waiting &&
           !RUNNING.has(item.status) &&
-          (item.status === "merged" || item.status === "pushed" ? (
+          (isAnswer ? (
+            <RemoveButton item={item} onError={onError} />
+          ) : item.status === "merged" || item.status === "pushed" ? (
             <Button onClick={() => void run(() => api.queue.discard(item.id))}>
               Remove from list
             </Button>
