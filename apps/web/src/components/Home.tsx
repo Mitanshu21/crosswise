@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../hooks";
 import { folderName, navigate } from "../routes";
-import type { ProjectInfo, TaskView } from "../types";
+import type { ProjectInfo, TaskView, Vendor } from "../types";
 import {
   type InboxEntry,
   inbox,
@@ -25,19 +25,22 @@ export function Home({
   onAddProject,
   onCreated,
   phoneSetUp,
+  models,
 }: {
   canAddProjects: boolean;
   onAddProject: () => void;
   onCreated: (task: TaskView) => void;
   /** True once Crosswise is shared with the person's phone, when Home stops pointing to the guide. */
   phoneSetUp: boolean;
+  /** The AIs set up. */
+  models?: Vendor[] | undefined;
 }) {
   const projects = useStore((s) => s.projects);
   const tasks = useStore((s) => s.tasks);
   const recent = tasks.slice(0, 5);
   return (
     <div className="mx-auto max-w-4xl space-y-8 px-4 py-6 md:px-8">
-      <Composer onCreated={onCreated} />
+      <Composer onCreated={onCreated} {...(models ? { models } : {})} />
       <Inbox limit={5} />
       {(projects.length > 0 || canAddProjects) && (
         <section aria-label="Projects" className="space-y-2">

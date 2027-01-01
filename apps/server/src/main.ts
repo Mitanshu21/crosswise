@@ -56,8 +56,15 @@ if (!Number.isInteger(port) || port < 1 || port > 65535)
   fail("CROSSWISE_PORT must be a port number.");
 const openaiModel = env.CROSSWISE_OPENAI_MODEL?.trim() || DEFAULT_OPENAI_MODEL;
 
-const claudeCode = env.CROSSWISE_CLAUDE_CODE === "1";
-const codex = env.CROSSWISE_CODEX === "1";
+// With only one AI, it does the work and also reviews it, in a fresh session.
+const oneAi = env.CROSSWISE_ONE_AI?.trim().toLowerCase() || undefined;
+if (oneAi !== undefined && oneAi !== "claude" && oneAi !== "gpt") {
+  fail("CROSSWISE_ONE_AI takes claude or gpt.");
+}
+const useClaude = oneAi !== "gpt";
+const useGpt = oneAi !== "claude";
+const claudeCode = useClaude && env.CROSSWISE_CLAUDE_CODE === "1";
+const codex = useGpt && env.CROSSWISE_CODEX === "1";
 
 // Commands run on this computer, so they are only offered while nothing else can reach the server.
 const projectFolders = (env.CROSSWISE_PROJECTS ?? "")
@@ -97,8 +104,12 @@ let providers: ConstructorParameters<typeof TaskService>[0]["providers"];
 try {
   const claude = env.CROSSWISE_ANTHROPIC_MODEL ? { model: env.CROSSWISE_ANTHROPIC_MODEL } : {};
   providers = {
-    anthropic: claudeCode ? new ClaudeCodeProvider(claude) : new AnthropicProvider(claude),
-    openai: new (codex ? CodexProvider : OpenAIProvider)({ model: openaiModel }),
+    ...(useClaude
+      ? { anthropic: claudeCode ? new ClaudeCodeProvider(claude) : new AnthropicProvider(claude) }
+      : {}),
+    ...(useGpt
+      ? { openai: new (codex ? CodexProvider : OpenAIProvider)({ model: openaiModel }) }
+      : {}),
   };
 } catch (error) {
   fail(`Could not set up the model providers: ${error instanceof Error ? error.message : error}`);
@@ -179,6 +190,7 @@ const tasks = new TaskService({
   tools,
   notes: () => notes.get().text,
   projectTools: workspaceTools,
+  sameAiFor: (folder) => queue?.reviewsItself(folder) ?? false,
   ...(processes && rules ? { policy: commandPolicy(processes, rules) } : {}),
   ...(store ? { store } : {}),
 });
@@ -407,6 +419,7 @@ http = createHttpServer({
   }),
   features: {
     github: github.length > 0,
+    models: tasks.models(),
     ...(queue ? { queue: true } : {}),
     ...(processes ? { projects: processes.projects } : {}),
     ...(preview
@@ -484,6 +497,12 @@ http.server.listen(port, host, () => {
       : "; add project folders in the app";
   const queueNote = queue ? "; task queue on" : "";
   console.log(app + githubNote + commandsNote + queueNote);
+  if (oneAi) {
+    const name = oneAi === "claude" ? "Claude" : "GPT";
+    console.log(
+      `Only ${name} is set up, so ${name} reviews its own work in a fresh session: a same-AI review, which catches less than a second AI.`,
+    );
+  }
   if (tailnetHosts.length) {
     // Serve, never Funnel: only devices on the tailnet can reach these. `pnpm start --phone` has
     // already run the commands.

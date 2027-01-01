@@ -65,8 +65,11 @@ export interface QueueLimits {
 export interface QueueServiceOptions {
   /** The agents that can edit code, by vendor. */
   agents: Partial<Record<Vendor, CodingAgent>>;
-  /** The models that review a change, by vendor; the reviewer is never the doer's vendor. */
-  reviewers: Record<Vendor, ModelProvider>;
+  /**
+   * The models that review a change, by vendor. The other vendor reviews, unless it isn't set
+   * up or the project is set to the same AI.
+   */
+  reviewers: Partial<Record<Vendor, ModelProvider>>;
   processes: ProcessManager;
   /** The commands the person allowed for good, the only ones an agent may run here. */
   rules: CommandRules;
@@ -230,6 +233,11 @@ export class QueueService {
     });
   }
 
+  /** True when the project is set to have the same AI review its own work. */
+  reviewsItself(project: string): boolean {
+    return this.#state.settings[project]?.review === "same";
+  }
+
   get(id: string): QueueItem | undefined {
     const item = this.#state.items.find((i) => i.id === id);
     return item && structuredClone(item);
@@ -245,6 +253,9 @@ export class QueueService {
     const doers = this.#doers();
     if (doer && !doers.includes(doer)) throw new QueueError(400, `No coding agent for ${doer}`);
     const vendor = doer ?? (doers[this.#nextDoer++ % doers.length] as Vendor);
+    const other = vendor === "anthropic" ? "openai" : "anthropic";
+    const same =
+      !this.#options.reviewers[other] || this.#state.settings[project]?.review === "same";
     const at = this.#now();
     const item: QueueItem = {
       id: this.#options.newId?.() ?? randomUUID(),
@@ -252,7 +263,7 @@ export class QueueService {
       ask: text,
       status: "queued",
       doer: vendor,
-      reviewer: vendor === "anthropic" ? "openai" : "anthropic",
+      reviewer: same ? vendor : other,
       sensitive: [],
       attempts: [],
       usage: { inputTokens: 0, outputTokens: 0 },
@@ -279,10 +290,18 @@ export class QueueService {
     this.#changed();
   }
 
-  setSettings(project: string, settings: ProjectSettings): ProjectSettings {
+  /** `review: "other"`, or none, has the other AI review again. */
+  setSettings(
+    project: string,
+    settings: Omit<ProjectSettings, "review"> & { review?: "same" | "other" },
+  ): ProjectSettings {
     if (!this.#projects.has(project))
       throw new QueueError(400, "That isn't one of the project folders");
     const clean: ProjectSettings = {};
+    const review: unknown = settings.review;
+    if (review !== undefined && review !== "same" && review !== "other")
+      throw new QueueError(400, "review must be same or other");
+    if (review === "same") clean.review = "same";
     for (const key of ["setup", "test"] as const) {
       const value = settings[key];
       if (value !== undefined && typeof value !== "string")
@@ -772,9 +791,12 @@ export class QueueService {
     this.#set(item, "reviewing");
     this.#emit(item, { type: "agent.state", state: "thinking", label: "Waiting for the review" });
     const diff = await diffText(folder, base.sha, item.head as string, MAX_DIFF);
+    const reviewer = this.#options.reviewers[item.reviewer];
+    if (!reviewer) throw new Error(`No ${item.reviewer} model is set up to review this now`);
     const { verdict, usage } = await reviewChange({
       doerVendor: item.doer,
-      reviewer: this.#options.reviewers[item.reviewer],
+      reviewer,
+      sameAi: item.doer === item.reviewer,
       input: {
         taskId: item.id,
         ask: item.ask,

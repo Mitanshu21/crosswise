@@ -193,6 +193,7 @@ export function App() {
         onAddProject={() => setAdding(true)}
         onCreated={onCreated}
         phoneSetUp={Boolean(features?.tailnet)}
+        models={features?.models}
       />
     );
   }

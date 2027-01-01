@@ -2,7 +2,13 @@ import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useState } from
 import { api } from "../api";
 import { useStore } from "../hooks";
 import { navigate } from "../routes";
-import type { QueueView as Queue, QueueItem, QueueStatus, Vendor } from "../types";
+import type {
+  ProjectSettings as ProjectSettingsType,
+  QueueView as Queue,
+  QueueItem,
+  QueueStatus,
+  Vendor,
+} from "../types";
 import {
   plural as count,
   looksLikeQuestion,
@@ -13,7 +19,15 @@ import {
 } from "../workspace";
 import { Markdown } from "./Markdown";
 import { QueueFixButton } from "./QueueFix";
-import { Button, Chip, onTouchScreen, sendsOnEnter, VendorDot, vendorName } from "./ui";
+import {
+  Button,
+  Chip,
+  onTouchScreen,
+  SameAiBadge,
+  sendsOnEnter,
+  VendorDot,
+  vendorName,
+} from "./ui";
 
 const STEPS: Array<{ status: QueueStatus; label: string }> = [
   { status: "queued", label: "Queued" },
@@ -189,14 +203,19 @@ export function ProjectTasks({
 /** What a row says under its title: the one thing to know about where the task is. */
 function rowLine(item: QueueItem): string {
   const firstLine = (text: string | undefined) => text?.split("\n").find(Boolean);
-  if (item.status === "ready") return `Tests and ${vendorName[item.reviewer]}'s review passed`;
+  const same = item.doer === item.reviewer;
+  if (item.status === "ready")
+    return `Tests and ${vendorName[item.reviewer]}'s ${same ? "same-AI " : ""}review passed`;
   if (item.status === "parked" || item.status === "blocked")
     return queueReason(item) ?? firstLine(item.note) ?? "It stopped: open it to see why";
   if (item.status === "editing") return `${vendorName[item.doer]} is editing`;
   if (item.status === "testing") return "Running the tests";
-  if (item.status === "reviewing") return `${vendorName[item.reviewer]} is reviewing the change`;
+  if (item.status === "reviewing")
+    return `${vendorName[item.reviewer]} is reviewing the change${same ? " in a fresh session" : ""}`;
   if (item.status === "queued")
-    return `${vendorName[item.doer]} edits, ${vendorName[item.reviewer]} reviews`;
+    return same
+      ? `${vendorName[item.doer]} edits, then reviews it in a fresh session`
+      : `${vendorName[item.doer]} edits, ${vendorName[item.reviewer]} reviews`;
   if (item.status === "merged")
     return `Merged into ${item.base?.branch ?? "its branch"}, not pushed`;
   if (item.status === "pushed") return "Merged and pushed";
@@ -312,7 +331,14 @@ function Spend({ queue }: { queue: Queue }) {
 }
 
 /** The commands that get a fresh task folder ready and test each change. */
-export function ProjectSettings({ project }: { project: string }) {
+export function ProjectSettings({
+  project,
+  models,
+}: {
+  project: string;
+  /** The AIs set up; with one, it reviews its own changes. */
+  models?: readonly Vendor[] | undefined;
+}) {
   const settings = useStore((s) => s.queue?.settings);
   const [error, , onError] = useRun();
   const saved = settings?.[project] ?? {};
@@ -329,7 +355,11 @@ export function ProjectSettings({ project }: { project: string }) {
     e.preventDefault();
     setState("saving");
     try {
-      await api.queue.settings(project, { test, setup });
+      await api.queue.settings(project, {
+        test,
+        setup,
+        ...(saved.review ? { review: saved.review } : {}),
+      });
       setState("saved");
     } catch (error) {
       setState("idle");
@@ -339,48 +369,112 @@ export function ProjectSettings({ project }: { project: string }) {
   const field =
     "w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm dark:border-zinc-700 dark:bg-zinc-900";
   return (
-    <section aria-label="Test and setup commands" className="space-y-3">
-      <h2 className="text-sm font-medium">Test and setup commands</h2>
-      {!saved.test && (
-        <p className="text-sm text-zinc-500 dark:text-zinc-400">
-          No tests set, so only the other model's review checks a task.
-        </p>
-      )}
+    <>
+      <ReviewChoice project={project} saved={saved} models={models} />
+      <section aria-label="Test and setup commands" className="space-y-3">
+        <h2 className="text-sm font-medium">Test and setup commands</h2>
+        {!saved.test && (
+          <p className="text-sm text-zinc-500 dark:text-zinc-400">
+            No tests set, so only the other model's review checks a task.
+          </p>
+        )}
+        <Problem error={error} />
+        <form onSubmit={save} className="grid gap-3 sm:grid-cols-2">
+          <label className="space-y-1 text-sm">
+            <span className="font-medium">Test command</span>
+            <input
+              value={test}
+              onChange={(e) => setTest(e.target.value)}
+              placeholder="pnpm test"
+              className={field}
+            />
+          </label>
+          <label className="space-y-1 text-sm">
+            <span className="font-medium">Setup for a fresh folder</span>
+            <input
+              value={setup}
+              onChange={(e) => setSetup(e.target.value)}
+              placeholder="pnpm install"
+              className={field}
+            />
+          </label>
+          <p className="text-xs text-zinc-500 sm:col-span-2 dark:text-zinc-400">
+            Both run without asking, in each task's own folder, and the agent may run them too. Set
+            only commands you trust there.
+          </p>
+          <div className="flex items-center gap-3 sm:col-span-2">
+            <Button type="submit" variant="primary" disabled={!changed || state === "saving"}>
+              {state === "saving" ? "Saving…" : "Save commands"}
+            </Button>
+            {state === "saved" && !changed && (
+              <span role="status" className="text-sm text-emerald-700 dark:text-emerald-300">
+                Saved
+              </span>
+            )}
+          </div>
+        </form>
+      </section>
+    </>
+  );
+}
+
+/** Who reviews this project's changes and chats: the other AI, or the same one afresh. */
+function ReviewChoice({
+  project,
+  saved,
+  models = ["anthropic", "openai"],
+}: {
+  project: string;
+  saved: ProjectSettingsType;
+  models?: readonly Vendor[] | undefined;
+}) {
+  const [error, , onError] = useRun();
+  const [saving, setSaving] = useState(false);
+  const only = models.length === 1 ? models[0] : undefined;
+  const choose = async (review: "same" | "other") => {
+    setSaving(true);
+    try {
+      await api.queue.settings(project, {
+        ...(saved.test ? { test: saved.test } : {}),
+        ...(saved.setup ? { setup: saved.setup } : {}),
+        review,
+      });
+    } catch (failure) {
+      onError(failure instanceof Error ? failure.message : "Couldn't save who reviews");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const hint = "text-sm text-zinc-500 dark:text-zinc-400";
+  return (
+    <section aria-label="Who reviews changes" className="space-y-2">
+      <h2 className="text-sm font-medium">Who reviews changes</h2>
       <Problem error={error} />
-      <form onSubmit={save} className="grid gap-3 sm:grid-cols-2">
-        <label className="space-y-1 text-sm">
-          <span className="font-medium">Test command</span>
-          <input
-            value={test}
-            onChange={(e) => setTest(e.target.value)}
-            placeholder="pnpm test"
-            className={field}
-          />
-        </label>
-        <label className="space-y-1 text-sm">
-          <span className="font-medium">Setup for a fresh folder</span>
-          <input
-            value={setup}
-            onChange={(e) => setSetup(e.target.value)}
-            placeholder="pnpm install"
-            className={field}
-          />
-        </label>
-        <p className="text-xs text-zinc-500 sm:col-span-2 dark:text-zinc-400">
-          Both run without asking, in each task's own folder, and the agent may run them too. Set
-          only commands you trust there.
+      {only ? (
+        <p className={hint}>
+          Only {vendorName[only]} is set up, so {vendorName[only]} reviews its own work here, in a
+          fresh session. Set up {vendorName[only === "anthropic" ? "openai" : "anthropic"]} too to
+          have each AI check the other.
         </p>
-        <div className="flex items-center gap-3 sm:col-span-2">
-          <Button type="submit" variant="primary" disabled={!changed || state === "saving"}>
-            {state === "saving" ? "Saving…" : "Save commands"}
-          </Button>
-          {state === "saved" && !changed && (
-            <span role="status" className="text-sm text-emerald-700 dark:text-emerald-300">
-              Saved
-            </span>
-          )}
-        </div>
-      </form>
+      ) : (
+        <>
+          <select
+            aria-label="Reviewed by"
+            value={saved.review === "same" ? "same" : "other"}
+            disabled={saving}
+            onChange={(e) => void choose(e.target.value as "same" | "other")}
+            className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+          >
+            <option value="other">The other AI (recommended)</option>
+            <option value="same">The same AI, in a fresh session</option>
+          </select>
+          <p className={hint}>
+            {saved.review === "same"
+              ? "The AI that made a change reviews it in a fresh session, from the diff and test results, not its own account. It catches less than a second AI, and its tasks say Same-AI review."
+              : "Claude's changes go to GPT and GPT's to Claude, so each is checked by a different model. Chats about this project follow the same choice."}
+          </p>
+        </>
+      )}
     </section>
   );
 }
@@ -569,7 +663,9 @@ function ItemCard({ item }: { item: QueueItem }) {
             </span>
             <span className="inline-flex items-center gap-1.5">
               <VendorDot vendor={item.reviewer} /> {vendorName[item.reviewer]} reviews
+              {item.doer === item.reviewer && " in a fresh session"}
             </span>
+            {item.doer === item.reviewer && <SameAiBadge />}
             {item.attempts.length > 1 && <span>Sent back once</span>}
             {item.usage.inputTokens + item.usage.outputTokens > 0 && (
               <span className="tabular-nums">

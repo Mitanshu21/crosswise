@@ -39,6 +39,17 @@ describe("the checks pnpm start makes", () => {
       "Claude: the Anthropic API, with your ant sign-in",
       "GPT: the OpenAI API, with your key",
     ]);
+    expect(
+      chooseModels({}, { has: (name: string) => name === "codex", antProfile: false }),
+    ).toEqual({
+      set: { CROSSWISE_CODEX: "1", CROSSWISE_ONE_AI: "gpt" },
+      lines: [
+        "GPT: your Codex sign-in",
+        expect.stringContaining("Only GPT found, so GPT reviews its own work"),
+      ],
+      missing: [],
+    });
+    expect(chooseModels({ CROSSWISE_ONE_AI: "claude" }, none).missing[0]).toContain("Claude:");
     const missing = chooseModels({}, none).missing;
     expect(missing).toHaveLength(2);
     expect(missing[0]).toContain("ANTHROPIC_API_KEY");
@@ -196,14 +207,32 @@ describe("pnpm start", () => {
     expect(steps).toEqual(["install --frozen-lockfile", "build"]);
   });
 
-  it("says plainly what's missing and starts nothing", () => {
+  it("says plainly what's missing and starts nothing when it finds neither AI", () => {
     rmSync(join(bin, "codex"));
+    rmSync(join(bin, "claude"));
     expect(go()).toBe(1);
+    expect(logs.at(-1)).toContain("Crosswise needs Claude, GPT or both.");
     expect(logs.at(-1)).toContain("GPT: install Codex and run codex login, or set OPENAI_API_KEY.");
     expect(served).toBeUndefined();
     expect(go([], { OPENAI_API_KEY: "k" })).toBeUndefined();
+    expect(served?.env.CROSSWISE_ONE_AI).toBe("gpt");
     expect(go(["--nope"])).toBe(1);
     expect(logs.at(-1)).toBe("Unknown option --nope. Try pnpm start --help.");
+  });
+
+  it("runs with one AI, saying what it costs and how to add the other", () => {
+    rmSync(join(bin, "codex"));
+    expect(go()).toBeUndefined();
+    expect(served?.env).toMatchObject({ CROSSWISE_CLAUDE_CODE: "1", CROSSWISE_ONE_AI: "claude" });
+    expect(served?.env.CROSSWISE_CODEX).toBeUndefined();
+    expect(logs.join("\n")).toContain(
+      "Only Claude found, so Claude reviews its own work in a fresh session: a same-AI review, which catches less than a second AI. To add GPT, install Codex and run codex login, or set OPENAI_API_KEY.",
+    );
+    // Asked for with both there, only that one is used.
+    writeFileSync(join(bin, "codex"), "");
+    expect(go([], { CROSSWISE_ONE_AI: "gpt" })).toBeUndefined();
+    expect(served?.env).toMatchObject({ CROSSWISE_CODEX: "1", CROSSWISE_ONE_AI: "gpt" });
+    expect(served?.env.CROSSWISE_CLAUDE_CODE).toBeUndefined();
   });
 
   it("finds the Codex inside the ChatGPT app on a Mac", () => {
@@ -227,9 +256,11 @@ describe("pnpm start", () => {
         },
       });
     };
-    expect(mac("linux")).toBe(1);
+    expect(mac("linux")).toBeUndefined();
+    expect(served?.env.CROSSWISE_ONE_AI).toBe("claude");
     expect(mac("darwin")).toBeUndefined();
     expect(served?.env.CROSSWISE_CODEX).toBe("1");
+    expect(served?.env.CROSSWISE_ONE_AI).toBeUndefined();
   });
 
   it("refuses an old Node before touching anything", () => {

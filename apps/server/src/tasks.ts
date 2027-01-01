@@ -63,11 +63,14 @@ export interface TaskStore {
   prune?(keep: number): Promise<void>;
 }
 
+const VENDOR_NAME = { anthropic: "Claude", openai: "GPT" } as const;
+
 export const INTERRUPTED = "The server stopped while this task was running.";
 
 export interface TaskServiceOptions {
   bus: EventBus;
-  providers: Record<Vendor, ToolCallingProvider>;
+  /** The models set up, by vendor. With only one, it does the work and reviews it too. */
+  providers: Partial<Record<Vendor, ToolCallingProvider>>;
   tools?: readonly Tool[];
   system?: string;
   /** The person's notes, read when each task starts: the doer follows them, the reviewer checks them. */
@@ -88,6 +91,8 @@ export interface TaskServiceOptions {
   policy?: ApprovalPolicy;
   /** The read-only tools for a project's code, given to chats about that project. */
   projectTools?: (folder: string) => Promise<readonly Tool[]>;
+  /** True for a project whose work the same AI reviews, as the person chose for it. */
+  sameAiFor?: (folder: string) => boolean;
 }
 
 export type TaskChange =
@@ -124,10 +129,18 @@ export class TaskService {
   readonly #options: Required<
     Omit<
       TaskServiceOptions,
-      "tools" | "onChange" | "store" | "saveRetryMs" | "notes" | "policy" | "projectTools"
+      | "tools"
+      | "onChange"
+      | "store"
+      | "saveRetryMs"
+      | "notes"
+      | "policy"
+      | "projectTools"
+      | "sameAiFor"
     >
   > & {
     policy?: ApprovalPolicy;
+    sameAiFor?: (folder: string) => boolean;
     projectTools?: (folder: string) => Promise<readonly Tool[]>;
     saveRetryMs: readonly number[];
     notes: () => string;
@@ -143,6 +156,9 @@ export class TaskService {
   #nextDoer: Vendor = "anthropic";
 
   constructor(options: TaskServiceOptions) {
+    if (!options.providers.anthropic && !options.providers.openai) {
+      throw new Error("Set up Claude, GPT or both");
+    }
     this.#options = {
       tools: [],
       system: DEFAULT_SYSTEM,
@@ -197,17 +213,28 @@ export class TaskService {
     }
   }
 
+  /** The AIs set up here. */
+  models(): Vendor[] {
+    return (["anthropic", "openai"] as const).filter((vendor) => this.#options.providers[vendor]);
+  }
+
   create(ask: string, doer?: Vendor, extra: { origin?: "brief"; project?: string } = {}): TaskView {
     const text = ask.trim();
     if (!text) throw new Error("The ask is empty");
+    const { providers, sameAiFor } = this.#options;
+    if (doer && !providers[doer]) throw new Error(`${VENDOR_NAME[doer]} isn't set up here`);
     const vendor = doer ?? this.#takeNextDoer();
+    const other = vendor === "anthropic" ? "openai" : "anthropic";
+    // The other AI checks the work, unless there is none or the project is set to the same one.
+    const same =
+      !providers[other] || (extra.project ? (sameAiFor?.(extra.project) ?? false) : false);
     const at = this.#options.now();
     const view: TaskView = {
       id: this.#options.newId(),
       ask: text,
       status: "working",
       doer: vendor,
-      reviewer: vendor === "anthropic" ? "openai" : "anthropic",
+      reviewer: same ? vendor : other,
       verdicts: [],
       usage: { inputTokens: 0, outputTokens: 0 },
       createdAt: at,
@@ -281,7 +308,9 @@ export class TaskService {
 
   #takeNextDoer(): Vendor {
     const vendor = this.#nextDoer;
-    this.#nextDoer = vendor === "anthropic" ? "openai" : "anthropic";
+    const other = vendor === "anthropic" ? "openai" : "anthropic";
+    if (!this.#options.providers[vendor]) return other;
+    this.#nextDoer = other;
     return vendor;
   }
 
@@ -395,7 +424,9 @@ export class TaskService {
     const budget = new TokenBudget(budgetTokens);
     const signal = controller.signal;
     const agentIds = { doer: `${view.id}:doer`, reviewer: `${view.id}:reviewer` };
+    const sameAi = view.doer === view.reviewer;
     try {
+      if (!doer || !reviewer) throw new Error("That model isn't set up here now");
       const run = await runAgent({
         provider: doer,
         taskId: view.id,
@@ -414,6 +445,7 @@ export class TaskService {
       const outcome = await crossCheck({
         doer,
         reviewer,
+        sameAi,
         input: {
           taskId: view.id,
           ask: view.ask,
@@ -470,6 +502,7 @@ export class TaskService {
       const review = await reviewOnce({
         doerVendor: view.doer,
         reviewer,
+        sameAi: view.doer === view.reviewer,
         input: {
           taskId: view.id,
           ask: view.ask,

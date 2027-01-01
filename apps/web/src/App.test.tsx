@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, OFFLINE_AFTER_MS } from "./App";
+import { Composer } from "./components/Composer";
 import { StoreContext } from "./hooks";
 import { createStore } from "./store";
 import type { ApprovalView, TaskView } from "./types";
@@ -79,6 +80,36 @@ describe("App", () => {
     expect(screen.getByText(/Claude did it/)).toBeTruthy();
     expect(screen.getByText(/GPT checked it/)).toBeTruthy();
     expect(screen.getByText(/90% confident/)).toBeTruthy();
+  });
+
+  it("says when the same AI checked its own answer, and never calls it a cross-check", () => {
+    renderWith([task({ reviewer: "anthropic" })]);
+    expect(screen.getByText("Same-AI review")).toBeTruthy();
+    expect(screen.getByText(/Claude checked it\s+in a fresh session/)).toBeTruthy();
+    cleanup();
+    renderWith([task()]);
+    expect(screen.queryByText("Same-AI review")).toBeNull();
+    expect(screen.getByText(/GPT checked it$/)).toBeTruthy();
+  });
+
+  it("offers no one to pick when only one AI is set up", () => {
+    const store = createStore();
+    render(
+      <StoreContext.Provider value={store}>
+        <Composer onCreated={() => {}} models={["openai"]} />
+      </StoreContext.Provider>,
+    );
+    expect(screen.queryByRole("group", { name: "Who does the work" })).toBeNull();
+    expect(screen.getByLabelText("What should Crosswise do?").getAttribute("placeholder")).toBe(
+      "Ask anything. GPT checks its own answer in a fresh session.",
+    );
+    cleanup();
+    render(
+      <StoreContext.Provider value={store}>
+        <Composer onCreated={() => {}} />
+      </StoreContext.Provider>,
+    );
+    expect(screen.getByRole("group", { name: "Who does the work" })).toBeTruthy();
   });
 
   it("shows both versions when the models disagree", () => {

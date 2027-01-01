@@ -5,7 +5,7 @@ import { folderName, navigate } from "../routes";
 import type { TaskView, Verdict } from "../types";
 import { ApprovalCard } from "./ApprovalCard";
 import { Markdown } from "./Markdown";
-import { Button, StatusBadge, taskTitle, VendorDot, vendorName } from "./ui";
+import { Button, SameAiBadge, StatusBadge, taskTitle, VendorDot, vendorName } from "./ui";
 
 export function TaskDetail({ task }: { task: TaskView }) {
   const approvals = useStore((s) => s.approvals).filter((a) => a.taskId === task.id);
@@ -13,6 +13,7 @@ export function TaskDetail({ task }: { task: TaskView }) {
   const [stopping, setStopping] = useState(false);
   const running = task.status === "working" || task.status === "needs_you";
   const lastVerdict = task.verdicts.at(-1);
+  const sameAi = task.doer === task.reviewer;
 
   return (
     <article className="mx-auto max-w-3xl space-y-6">
@@ -25,7 +26,9 @@ export function TaskDetail({ task }: { task: TaskView }) {
           <span aria-hidden>·</span>
           <span className="flex items-center gap-1.5">
             <VendorDot vendor={task.reviewer} /> {vendorName[task.reviewer]} checked it
+            {sameAi && " in a fresh session"}
           </span>
+          {sameAi && <SameAiBadge />}
           {task.project && (
             <>
               <span aria-hidden>·</span>
@@ -87,8 +90,8 @@ export function TaskDetail({ task }: { task: TaskView }) {
       {task.status === "disputed" && task.result && (
         <section className="space-y-3">
           <p className="text-sm">
-            {vendorName[task.reviewer]} still disagrees after one revision. Both versions are below;
-            you decide.
+            {sameAi ? "The fresh review" : vendorName[task.reviewer]} still disagrees after one
+            revision. Both versions are below; you decide.
           </p>
           <div className="grid gap-4 md:grid-cols-2">
             <div>

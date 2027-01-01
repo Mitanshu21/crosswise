@@ -47,6 +47,11 @@ export interface CrossCheckOptions {
   now?: () => number;
   /** Random suffix for data tags, so text inside them cannot close them. */
   nonce?: () => string;
+  /**
+   * Lets a model of the doer's own vendor review, for someone with only one AI or a project set
+   * that way. Its review is stricter, since a model shares blind spots with its own kind.
+   */
+  sameAi?: boolean;
 }
 
 export type CrossCheckOutcome =
@@ -105,6 +110,12 @@ Your inputs are inside tags whose names end with a random suffix that the messag
 When the person's notes are given, keep to them.
 Reply with the full revised result only.`;
 
+/** Added to a reviewer's instructions when it reviews work by a model of its own vendor. */
+export const SAME_AI_REVIEW = `
+This work was made by a model like you, so no other AI checks it: your review is its only independent check.
+Models share blind spots with their own kind, so don't trust the work because it reads the way you would have written it. Look for what's wrong: test each claim against the evidence, look for cases and inputs it misses, and question each assumption it makes.
+You see only the work and its evidence, never how it was reached. When you can't confirm something from them, raise it as an issue.`;
+
 const RETRY_PROMPT = "That was not a valid verdict. Reply with only the JSON object.";
 
 /** Reads a verdict from model text, tolerating a code fence or stray text around the object. */
@@ -139,6 +150,7 @@ interface SessionOptions {
   agentIds?: { doer?: string; reviewer?: string } | undefined;
   now?: (() => number) | undefined;
   nonce?: (() => string) | undefined;
+  sameAi?: boolean | undefined;
 }
 
 /** Shared plumbing for a review: events, budget, abort and the verdict call with one retry. */
@@ -148,9 +160,10 @@ function createSession(options: SessionOptions, reviewSystem = REVIEW_SYSTEM) {
   if (!Number.isInteger(maxTokens) || maxTokens < 1) {
     throw new RangeError("maxTokens must be a positive integer");
   }
-  if (doerVendor === reviewer.vendor) {
+  if (doerVendor === reviewer.vendor && !options.sameAi) {
     throw new Error("The reviewer must come from a different vendor than the doer");
   }
+  const system = options.sameAi ? reviewSystem + SAME_AI_REVIEW : reviewSystem;
   const usage: Usage = { inputTokens: 0, outputTokens: 0 };
   const ids = {
     doer: agentIds.doer ?? `${input.taskId}:doer`,
@@ -218,11 +231,11 @@ function createSession(options: SessionOptions, reviewSystem = REVIEW_SYSTEM) {
         }),
       },
     ];
-    let { text } = await call(reviewer, "reviewer", reviewSystem, messages);
+    let { text } = await call(reviewer, "reviewer", system, messages);
     let verdict = parseVerdict(text);
     if (!verdict) {
       messages.push({ role: "assistant", content: text }, { role: "user", content: RETRY_PROMPT });
-      ({ text } = await call(reviewer, "reviewer", reviewSystem, messages));
+      ({ text } = await call(reviewer, "reviewer", system, messages));
       verdict = parseVerdict(text);
     }
     if (!verdict) {
@@ -244,7 +257,7 @@ function createSession(options: SessionOptions, reviewSystem = REVIEW_SYSTEM) {
 }
 
 export interface ReviewOnceOptions extends Omit<CrossCheckOptions, "doer"> {
-  /** Vendor of the model whose work is reviewed; the reviewer must be another vendor. */
+  /** Vendor of the model whose work is reviewed; another vendor, unless `sameAi`. */
   doerVendor: ModelProvider["vendor"];
 }
 
@@ -270,19 +283,32 @@ export interface ReviewChangeOptions extends Omit<ReviewOnceOptions, "input"> {
   };
 }
 
+const SAME_AI_CHANGE = `
+The model's own summary of the change is left out on purpose: judge the diff and the test results.`;
+
 /** A single review of a finished code change; `input.result` holds its git diff. */
 export async function reviewChange(
   options: ReviewChangeOptions,
 ): Promise<{ verdict: Verdict; usage: Usage }> {
-  const session = createSession(options, CHANGE_REVIEW_SYSTEM);
+  // A model would read its own kind's account of a change as its own reasoning, so a same-AI
+  // reviewer gets the diff and the tests alone.
+  const session = createSession(
+    options,
+    options.sameAi ? CHANGE_REVIEW_SYSTEM + SAME_AI_CHANGE : CHANGE_REVIEW_SYSTEM,
+  );
   const { result, summary, tests } = options.input;
-  const verdict = await session.review(result, true, { summary, tests });
+  const verdict = await session.review(
+    result,
+    true,
+    options.sameAi ? { tests } : { summary, tests },
+  );
   session.reviewerDone();
   return { verdict, usage: session.usage };
 }
 
 /**
- * One model's result is reviewed by the other vendor's model in a fresh context. On "revise" or
+ * One model's result is reviewed by the other vendor's model, or with `sameAi` by its own, in a fresh
+ * context that sees only the result and its evidence. On "revise" or
  * "fail" the doer gets one revision; if the reviewer still objects, the outcome is "disputed".
  * Throws BudgetExceededError, VerdictParseError, or the provider's own error.
  */

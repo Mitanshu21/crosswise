@@ -95,7 +95,10 @@ export function ChatsPage({
           )}
         </div>
         <div className="sticky bottom-0 mx-auto w-full max-w-3xl bg-zinc-50 px-4 pb-4 md:px-10 md:pb-6 dark:bg-zinc-950">
-          <Composer onCreated={onCreated} />
+          <Composer
+            onCreated={onCreated}
+            {...(features?.models ? { models: features.models } : {})}
+          />
         </div>
       </div>
     </div>

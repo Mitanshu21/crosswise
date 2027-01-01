@@ -95,6 +95,15 @@ export function Chip({
   );
 }
 
+/** Marks work the same AI reviewed, so it's never taken for a check by the other one. */
+export function SameAiBadge() {
+  return (
+    <span title="The same AI checked its own work in a fresh session. A second AI would catch more.">
+      <Chip tone="amber">Same-AI review</Chip>
+    </span>
+  );
+}
+
 /** A touch screen's keyboard has no Shift+Enter, so there Enter adds a line and the button sends. */
 export const onTouchScreen = (): boolean =>
   typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;

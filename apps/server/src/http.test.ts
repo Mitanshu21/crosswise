@@ -30,6 +30,41 @@ afterEach(() => {
   for (const s of servers.splice(0)) s.close();
 });
 
+describe("with only one AI", () => {
+  it("says which models are set up and refuses a task for one that isn't", async () => {
+    const bus = new EventBus();
+    const tasks = new TaskService({
+      bus,
+      providers: { anthropic: new ScriptedToolProvider("anthropic", [{ text: "Hi" }], [pass]) },
+    });
+    const http = createHttpServer({
+      bus,
+      tasks,
+      features: { github: false, brief: null, models: tasks.models() },
+    });
+    await new Promise<void>((resolve) => http.server.listen(0, "127.0.0.1", resolve));
+    servers.push({ close: () => http.server.close() });
+    const base = `http://127.0.0.1:${(http.server.address() as AddressInfo).port}`;
+    const health = (await (await fetch(`${base}/api/health`)).json()) as {
+      features: { models: string[] };
+    };
+    expect(health.features.models).toEqual(["anthropic"]);
+    const post = (body: object) =>
+      fetch(`${base}/api/tasks`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const refused = await post({ ask: "Hi", doer: "openai" });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({ error: "GPT isn't set up here" });
+    const created = await post({ ask: "Hi" });
+    expect(created.status).toBe(201);
+    expect(await created.json()).toMatchObject({ doer: "anthropic", reviewer: "anthropic" });
+    await tasks.idle();
+  });
+});
+
 async function start(
   options: {
     token?: string;
