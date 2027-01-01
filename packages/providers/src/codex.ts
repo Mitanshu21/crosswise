@@ -1,4 +1,4 @@
-import type { Completion, CompletionRequest } from "@crosswise/core";
+import type { CodeRequest, CodeResult, Completion, CompletionRequest } from "@crosswise/core";
 import {
   BRIDGE_NAME,
   BRIDGE_TOKEN_ENV,
@@ -45,9 +45,20 @@ const CONFIG = [
   "skills.include_instructions=false",
 ].flatMap((setting) => ["-c", setting]);
 
+/** For coding: Codex gets its environment (folder and sandbox) and may read AGENTS.md. */
+const EDIT_CONFIG = [
+  'approval_policy="never"',
+  'web_search="disabled"',
+  'model_reasoning_effort="high"',
+  "include_apps_instructions=false",
+  "skills.include_instructions=false",
+].flatMap((setting) => ["-c", setting]);
+
 /** GPT through the signed-in Codex CLI. It has no output limit to pass `maxTokens` to. */
 export class CodexProvider extends CliProvider {
   readonly vendor = "openai" as const;
+  /** It has no shell when coding, so it reads through Crosswise's tools. */
+  readonly readsFiles = false;
 
   constructor({ model = DEFAULT_OPENAI_MODEL, command = "codex" }: CliProviderOptions = {}) {
     super(model, command);
@@ -61,21 +72,7 @@ export class CodexProvider extends CliProvider {
     args.push("--skip-git-repo-check", "-s", "read-only", ...FEATURES_OFF, ...CONFIG);
     // A JSON string is also a valid TOML one, which is what -c takes.
     args.push("-c", `instructions=${JSON.stringify(system)}`);
-    if (tools) {
-      const server = `mcp_servers.${BRIDGE_NAME}`;
-      const settings = {
-        url: tools.bridge.url,
-        bearer_token_env_var: BRIDGE_TOKEN_ENV,
-        required: true,
-        tool_timeout_sec: TOOL_RUN_TIMEOUT_MS / 1000,
-        enabled_tools: tools.toolNames,
-        // Crosswise asks the person, so Codex runs each call without a prompt of its own.
-        default_tools_approval_mode: "approve",
-      };
-      for (const [key, value] of Object.entries(settings)) {
-        args.push("-c", `${server}.${key}=${JSON.stringify(value)}`);
-      }
-    }
+    if (tools) bridgeArgs(args, tools);
     args.push("-m", this.model, "-");
     const events = await this.run({
       args,
@@ -86,24 +83,72 @@ export class CodexProvider extends CliProvider {
         ? { env: { [BRIDGE_TOKEN_ENV]: tools.bridge.token }, timeoutMs: TOOL_RUN_TIMEOUT_MS }
         : {}),
     });
-    let text = "";
-    for (const event of events) {
-      if (event.type === "turn.failed") {
-        throw new ProviderIncompleteError("openai", event.error.message);
-      }
-      // Earlier messages are progress notes; the last one is the answer.
-      if (event.type === "item.completed" && event.item.type === "agent_message") {
-        text = event.item.text ?? "";
-      }
-    }
-    if (!text) throw new ProviderIncompleteError("openai", "no text in the reply");
-    const done = events.find((event) => event.type === "turn.completed");
-    if (!done) throw new ProviderIncompleteError("openai", "no token usage reported");
-    return {
-      text,
-      usage: { inputTokens: done.usage.input_tokens, outputTokens: done.usage.output_tokens },
-    };
+    return read(events);
   }
+
+  /**
+   * Codex with its patch tool only: no shell, so it reads through Crosswise's tools, and its
+   * sandbox keeps writes in `cwd` with no network. It has no turn limit, so `timeoutMs` bounds it.
+   */
+  protected async edit(
+    request: CodeRequest,
+    tools: BridgeOptions | undefined,
+  ): Promise<CodeResult> {
+    const { cwd, system, prompt, timeoutMs, signal } = request;
+    const args = ["exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules"];
+    args.push("--skip-git-repo-check", "-s", "workspace-write", "-C", cwd, "--no-subagents");
+    args.push(...FEATURES_OFF, ...EDIT_CONFIG, "-c", `instructions=${JSON.stringify(system)}`);
+    if (tools) bridgeArgs(args, tools);
+    args.push("-m", this.model, "-");
+    const events = await this.run({
+      args,
+      messages: [{ role: "user", content: prompt }],
+      signal,
+      cwd,
+      timeoutMs,
+      parse: parseEvents,
+      ...(tools ? { env: { [BRIDGE_TOKEN_ENV]: tools.bridge.token } } : {}),
+    });
+    // A patch its sandbox refuses isn't reported in the events; the review sees the diff instead.
+    return { ...read(events), refused: [] };
+  }
+}
+
+/** Points Codex at the bridge. */
+function bridgeArgs(args: string[], tools: BridgeOptions): void {
+  const server = `mcp_servers.${BRIDGE_NAME}`;
+  const settings = {
+    url: tools.bridge.url,
+    bearer_token_env_var: BRIDGE_TOKEN_ENV,
+    required: true,
+    tool_timeout_sec: TOOL_RUN_TIMEOUT_MS / 1000,
+    enabled_tools: tools.toolNames,
+    // Crosswise checks each call itself, so Codex runs it without a prompt of its own.
+    default_tools_approval_mode: "approve",
+  };
+  for (const [key, value] of Object.entries(settings)) {
+    args.push("-c", `${server}.${key}=${JSON.stringify(value)}`);
+  }
+}
+
+function read(events: CodexEvent[]): Completion {
+  let text = "";
+  for (const event of events) {
+    if (event.type === "turn.failed") {
+      throw new ProviderIncompleteError("openai", event.error.message);
+    }
+    // Earlier messages are progress notes; the last one is the answer.
+    if (event.type === "item.completed" && event.item.type === "agent_message") {
+      text = event.item.text ?? "";
+    }
+  }
+  if (!text) throw new ProviderIncompleteError("openai", "no text in the reply");
+  const done = events.find((event) => event.type === "turn.completed");
+  if (!done) throw new ProviderIncompleteError("openai", "no token usage reported");
+  return {
+    text,
+    usage: { inputTokens: done.usage.input_tokens, outputTokens: done.usage.output_tokens },
+  };
 }
 
 function parseEvents(stdout: string): CodexEvent[] {

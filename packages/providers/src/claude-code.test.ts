@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -152,5 +152,61 @@ reply({ result: config.url });`);
     const callTool = async () => ({ callId: "c", content: "", isError: false });
     ({ text: url } = (await provider.step({ ...request, tools, callTool })).turn);
     await expect(fetch(url, { method: "POST" })).rejects.toThrow();
+  });
+
+  describe("code", () => {
+    const folder = mkdtempSync(join(dir, "task-"));
+    const code = {
+      cwd: folder,
+      system: "Edit carefully.",
+      prompt: "Fix the bug",
+      tools: [],
+      callTool: async () => ({ callId: "c", content: "", isError: false }),
+      maxTurns: 40,
+      timeoutMs: 60_000,
+    };
+
+    it("runs in the task folder with file tools only, no shell, and edits accepted", async () => {
+      const provider = cli(
+        "reply({ result: JSON.stringify({ args, input, cwd: process.cwd() }), permission_denials: [" +
+          '{ tool_name: "Write", tool_input: { file_path: "/etc/x" } }, { tool_name: "Grep", tool_input: { path: "/home" } }] });',
+      );
+      const { text, usage, refused } = await provider.code(code);
+      const { args, input, cwd } = JSON.parse(text);
+      expect(cwd).toBe(realpathSync(folder));
+      expect(input).toBe("Fix the bug");
+      expect(args[args.indexOf("--tools") + 1]).toBe("Read,Edit,Write,Glob,Grep");
+      expect(args[args.indexOf("--permission-mode") + 1]).toBe("acceptEdits");
+      expect(args[args.indexOf("--max-turns") + 1]).toBe("40");
+      expect(args[args.indexOf("--setting-sources") + 1]).toBe("");
+      expect(args[args.indexOf("--system-prompt") + 1]).toBe("Edit carefully.");
+      expect(args).toContain("--strict-mcp-config");
+      expect(args).not.toContain("--mcp-config");
+      expect(args.join(" ")).not.toMatch(/Bash|bypassPermissions|dangerously/);
+      expect(usage).toEqual({ inputTokens: 10, outputTokens: 7 });
+      expect(refused).toEqual(["Write /etc/x", "Grep /home"]);
+    });
+
+    it("offers Crosswise's tools through the bridge", async () => {
+      const provider = cli(`
+const config = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.crosswise;
+const token = config.headers.Authorization.replace("\${CROSSWISE_MCP_TOKEN}", process.env.CROSSWISE_MCP_TOKEN);
+const out = await mcpCall(config.url, token.slice(7), "run_command", { command: "pnpm test" });
+reply({ result: JSON.stringify({ out, allowed: args[args.indexOf("--allowedTools") + 1] }) });`);
+      const callTool = vi.fn(async () => ({ callId: "c", content: "passed", isError: false }));
+      const tools = [{ name: "run_command", description: "Runs", inputSchema: {} }];
+      const { text } = await provider.code({ ...code, tools, callTool });
+      expect(JSON.parse(text)).toEqual({
+        out: "ok: passed",
+        allowed: "mcp__crosswise__run_command",
+      });
+    });
+
+    it("says when the agent ran out of turns", async () => {
+      const provider = cli(
+        'reply({ is_error: true, subtype: "error_max_turns", result: null }); process.exitCode = 1;',
+      );
+      await expect(provider.code(code)).rejects.toThrow("stopped after 40 turns, unfinished");
+    });
   });
 });

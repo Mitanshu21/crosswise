@@ -94,3 +94,36 @@ export interface StepResponse {
 export interface ToolCallingProvider extends ModelProvider {
   step(request: StepRequest): Promise<StepResponse>;
 }
+
+export interface CodeRequest {
+  /** The task's own folder. The agent reads and edits files only inside it. */
+  cwd: string;
+  system: string;
+  /** What to do, in full: the ask and, on a send-back, what to fix. */
+  prompt: string;
+  /** Crosswise tools the agent may call, such as running allowed commands. */
+  tools: readonly ToolDefinition[];
+  /** Runs one of `tools`; the caller checks and decides each call. */
+  callTool: NonNullable<StepRequest["callTool"]>;
+  /** Most model turns before the agent stops. */
+  maxTurns: number;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}
+
+export interface CodeResult {
+  /** The agent's closing summary of what it did. */
+  text: string;
+  usage: Usage;
+  /** Tool uses the agent's own sandbox refused, such as writing outside the folder. */
+  refused: string[];
+}
+
+/** An agent that edits code in a folder with its own file tools, such as a coding CLI. */
+export interface CodingAgent {
+  readonly vendor: ModelProvider["vendor"];
+  readonly model: string;
+  /** True when the agent can read and search files itself; otherwise it needs tools for that. */
+  readonly readsFiles: boolean;
+  code(request: CodeRequest): Promise<CodeResult>;
+}

@@ -1,6 +1,7 @@
-import type { Tool, ToolContext } from "@crosswise/core";
+import type { Tool } from "@crosswise/core";
 import { z } from "zod";
 import { type ProcessInfo, type ProcessManager, stripAnsi } from "./processes.js";
+import { defineTool } from "./tool.js";
 
 /** Most output handed back to the model per call, so a noisy build can't fill its context. */
 const MAX_OUTPUT = 12_000;
@@ -49,46 +50,11 @@ const ended = (info: ProcessInfo) =>
 export function shellTools(manager: ProcessManager): Tool[] {
   const folders = ` Project folders: ${manager.projects.join(", ")}.`;
 
-  function define<S extends z.ZodObject>(
-    spec: {
-      name: string;
-      description: string;
-      readOnly: boolean;
-      schema: S;
-      /** Throws when a well-formed input still can't run. */
-      check?: (input: z.infer<S>) => Promise<unknown>;
-    },
-    run: (input: z.infer<S>, context: ToolContext) => Promise<string>,
-  ): Tool {
-    const schema = spec.schema.strict();
-    const { $schema: _drop, ...inputSchema } = z.toJSONSchema(schema, { io: "input" });
-    const parse = (input: unknown): z.infer<S> => {
-      const parsed = schema.safeParse(input ?? {});
-      if (!parsed.success) throw new Error(z.prettifyError(parsed.error));
-      return parsed.data as z.infer<S>;
-    };
-    return {
-      name: spec.name,
-      description: spec.description,
-      inputSchema,
-      readOnly: spec.readOnly,
-      async check(input) {
-        try {
-          await spec.check?.(parse(input));
-          return undefined;
-        } catch (error) {
-          return error instanceof Error ? error.message : String(error);
-        }
-      },
-      run: (input, context) => run(parse(input), context),
-    };
-  }
-
   // Checked before asking, so no one approves a command its folder rules out, and again on running.
   const inProject = ({ cwd }: { cwd?: string | undefined }) => manager.resolveCwd(cwd);
 
   return [
-    define(
+    defineTool(
       {
         name: "run_command",
         description: `Runs a shell command to completion and returns its exit code and output, such as tests or a build. The person approves each command.${folders} For servers that keep running, use start_process.`,
@@ -120,7 +86,7 @@ export function shellTools(manager: ProcessManager): Tool[] {
         return `The command ${outcome}, in ${folder}.\n${tail(manager, started.id)}`;
       },
     ),
-    define(
+    defineTool(
       {
         name: "start_process",
         description: `Starts a command that keeps running, such as a dev server, and returns its id and first output. The person approves each command.${folders}`,
@@ -139,7 +105,7 @@ export function shellTools(manager: ProcessManager): Tool[] {
         return `Process ${started.id} ${state}, in ${folder}.${ports}\n${tail(manager, started.id)}`;
       },
     ),
-    define(
+    defineTool(
       {
         name: "process_output",
         description: "Returns the newest output of a process Crosswise started.",
@@ -153,7 +119,7 @@ export function shellTools(manager: ProcessManager): Tool[] {
         return `Process ${id} ${state}.\n${tail(manager, id)}`;
       },
     ),
-    define(
+    defineTool(
       {
         name: "list_processes",
         description: "Lists the processes Crosswise started, running ones first.",
@@ -173,7 +139,7 @@ export function shellTools(manager: ProcessManager): Tool[] {
           .join("\n");
       },
     ),
-    define(
+    defineTool(
       {
         name: "stop_process",
         description: "Stops a process Crosswise started, and everything it started.",

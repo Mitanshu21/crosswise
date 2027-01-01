@@ -1,6 +1,9 @@
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import type {
+  CodeRequest,
+  CodeResult,
+  CodingAgent,
   Completion,
   CompletionRequest,
   StepRequest,
@@ -45,6 +48,8 @@ interface CliRun<T> {
   env?: Record<string, string>;
   signal: AbortSignal | undefined;
   timeoutMs?: number;
+  /** Where the CLI runs; by default away from any project. */
+  cwd?: string;
   /** Reads the output; throws when it isn't a reply. */
   parse: (stdout: string) => T;
 }
@@ -60,10 +65,16 @@ export interface BridgeOptions {
  * one process. Crosswise tools reach it through a bridge: the CLI calls them in its own loop,
  * and each call goes through Crosswise's checks and approvals as usual.
  */
-export abstract class CliProvider implements ToolCallingProvider {
+export abstract class CliProvider implements ToolCallingProvider, CodingAgent {
   abstract readonly vendor: Vendor;
+  abstract readonly readsFiles: boolean;
   /** With `tools`, the CLI can call Crosswise's tools and nothing else. */
   abstract complete(request: CompletionRequest, tools?: BridgeOptions): Promise<Completion>;
+  /** Edits code in `cwd` with the CLI's own file tools, locked to that folder, and no shell. */
+  protected abstract edit(
+    request: CodeRequest,
+    tools: BridgeOptions | undefined,
+  ): Promise<CodeResult>;
 
   constructor(
     readonly model: string,
@@ -74,26 +85,42 @@ export abstract class CliProvider implements ToolCallingProvider {
     const chat = { ...request, messages: messages.map(toChat) };
     if (tools.length === 0) return turn(await this.complete(chat));
     if (!callTool) throw new Error(`${this.command} needs callTool to use Crosswise tools`);
+    return turn(await this.#withBridge(tools, callTool, (bridge) => this.complete(chat, bridge)));
+  }
+
+  code(request: CodeRequest): Promise<CodeResult> {
+    if (request.tools.length === 0) return this.edit(request, undefined);
+    return this.#withBridge(request.tools, request.callTool, (bridge) =>
+      this.edit(request, bridge),
+    );
+  }
+
+  async #withBridge<T>(
+    tools: StepRequest["tools"],
+    callTool: NonNullable<StepRequest["callTool"]>,
+    use: (bridge: BridgeOptions) => Promise<T>,
+  ): Promise<T> {
     const bridge = await openToolBridge(tools, callTool);
     try {
-      return turn(await this.complete(chat, { bridge, toolNames: tools.map((t) => t.name) }));
+      return await use({ bridge, toolNames: tools.map((t) => t.name) });
     } finally {
       await bridge.close();
     }
   }
 
-  protected run<T>({ args, messages, env, signal, parse, timeoutMs }: CliRun<T>): Promise<T> {
+  protected run<T>({ args, messages, env, signal, parse, timeoutMs, cwd }: CliRun<T>): Promise<T> {
     const passed: NodeJS.ProcessEnv = { ...env };
     for (const name of PASSED_ENV) if (process.env[name]) passed[name] = process.env[name];
     return new Promise((resolve, reject) => {
       const child = execFile(
         this.command,
         args,
-        // Away from any project, so nothing in the working folder reaches the model.
+        // Away from any project unless given one, so nothing else there reaches the model.
         {
-          cwd: tmpdir(),
+          cwd: cwd ?? tmpdir(),
           env: passed,
-          maxBuffer: 16 * 1024 * 1024,
+          // A long coding run reports every tool result it saw.
+          maxBuffer: 64 * 1024 * 1024,
           timeout: timeoutMs ?? 600_000,
           signal,
         },

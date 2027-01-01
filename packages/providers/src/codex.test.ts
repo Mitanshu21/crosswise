@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -92,5 +92,53 @@ say(JSON.stringify({ out, args })); done();`);
     );
     expect(args.join(" ")).not.toMatch(/Bearer|token=/);
     expect(args.at(-1)).toBe("-");
+  });
+
+  describe("code", () => {
+    const folder = mkdtempSync(join(dir, "task-"));
+    const code = {
+      cwd: folder,
+      system: "Edit carefully.",
+      prompt: "Fix the bug",
+      tools: [],
+      callTool: async () => ({ callId: "c", content: "", isError: false }),
+      maxTurns: 40,
+      timeoutMs: 60_000,
+    };
+
+    it("runs in the task folder with its patch tool, no shell, writes held to the folder", async () => {
+      const provider = cli("say(JSON.stringify({ args, input, cwd: process.cwd() })); done();");
+      const { text, usage, refused } = await provider.code(code);
+      const { args, input, cwd } = JSON.parse(text);
+      expect(cwd).toBe(realpathSync(folder));
+      expect(input).toBe("Fix the bug");
+      expect(args[args.indexOf("-s") + 1]).toBe("workspace-write");
+      expect(args[args.indexOf("-C") + 1]).toBe(folder);
+      expect(args).toContain("--no-subagents");
+      const off = args.flatMap((arg: string, i: number) =>
+        args[i - 1] === "--disable" ? [arg] : [],
+      );
+      expect(off).toEqual(expect.arrayContaining(["shell_tool", "unified_exec", "browser_use"]));
+      expect(args).toContain('approval_policy="never"');
+      expect(args).toContain('instructions="Edit carefully."');
+      expect(args.join(" ")).not.toMatch(/danger-full-access|dangerously|--full-auto/);
+      expect(usage).toEqual({ inputTokens: 10, outputTokens: 7 });
+      expect(refused).toEqual([]);
+    });
+
+    it("offers Crosswise's tools through the bridge", async () => {
+      const provider = cli(`
+const url = JSON.parse(args.find((a) => a.startsWith("mcp_servers.crosswise.url=")).slice(26));
+const out = await mcpCall(url, process.env.CROSSWISE_MCP_TOKEN, "read_file", { path: "a.ts" });
+say(out); done();`);
+      const callTool = vi.fn(async () => ({ callId: "c", content: "text", isError: false }));
+      const tools = [{ name: "read_file", description: "Reads", inputSchema: {} }];
+      const { text } = await provider.code({ ...code, tools, callTool });
+      expect(text).toBe("ok: text");
+      expect(callTool).toHaveBeenCalledWith(
+        { name: "read_file", input: { path: "a.ts" } },
+        expect.any(AbortSignal),
+      );
+    });
   });
 });
