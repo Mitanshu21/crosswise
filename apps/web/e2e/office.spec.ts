@@ -211,17 +211,11 @@ test("the office with several tasks, saved as pictures to look at", async ({ pag
     // Let the people settle for a moment, as someone opening the page would see them.
     await page.waitForTimeout(800);
   }
-  const shot = async (name: string) => {
-    const png = await page.screenshot({
+  const shot = (name: string) =>
+    page.screenshot({
       path: `test-results/screens/${info.project.name}-${name}.png`,
       fullPage: true,
     });
-    if (process.env.CROSSWISE_PRINT_SCREENS) {
-      const jpg = await page.screenshot({ type: "jpeg", quality: 45, scale: "css" });
-      console.log(`SCREEN ${info.project.name}-${name} ${jpg.toString("base64")}`);
-    }
-    return png;
-  };
   await shot("office");
   await target.click();
   await expect(
