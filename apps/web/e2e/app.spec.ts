@@ -171,6 +171,7 @@ test.describe("every screen", () => {
     ["Needs you", "/#/needs", "Needs you"],
     ["Chats", "/#/chats", "Chats"],
     ["Settings", "/#/settings", "Settings"],
+    ["Use on your phone", "/#/phone", "Tailscale is on, as mac.tail1234.ts.net"],
     ["Live agents", "/#/live", "agents"],
     ["Project tasks", `/#/p/${shop}/tasks`, "shop"],
     ["Project chat", `/#/p/${shop}/chat`, "shop"],

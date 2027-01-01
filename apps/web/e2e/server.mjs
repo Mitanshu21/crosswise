@@ -175,6 +175,20 @@ function api(req, res, url, data) {
     ]);
   }
   if (path === "/queue/git") return json(res, 200, { projects: [], items: {} });
+  if (path === "/phone") {
+    return json(res, 200, {
+      checks: [
+        { step: "tailscale", ok: true },
+        { step: "shared", ok: true },
+        { step: "serve", ok: true, port: 443 },
+        { step: "token", ok: true },
+      ],
+      name: "mac.tail1234.ts.net",
+      url: "https://mac.tail1234.ts.net/",
+      fallback: "http://100.101.102.103:8787/",
+      phones: [{ name: "pixel-7", os: "android", online: false }],
+    });
+  }
   if (path.startsWith("/projects/changes")) return json(res, 200, { files: [], more: false });
   if (path === "/notes") return json(res, 200, { text: "", updatedAt: 0 });
   if (path === "/command-rules" || path === "/processes" || path === "/projects/candidates") {
@@ -197,7 +211,13 @@ createServer(async (req, res) => {
   if (url.pathname.startsWith("/api/")) {
     const data = req.method === "GET" ? undefined : await body(req);
     if (url.pathname !== "/api/events") {
-      state.calls.push({ method: req.method, path: url.pathname, body: data });
+      const auth = req.headers.authorization;
+      state.calls.push({
+        method: req.method,
+        path: url.pathname,
+        body: data,
+        ...(auth ? { auth } : {}),
+      });
     }
     return api(req, res, url, data);
   }
