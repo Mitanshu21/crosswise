@@ -6,6 +6,8 @@ reach it all from your phone over Tailscale.
 
 > Early work in progress. Crosswise is a working name.
 
+![A coding task in the shop project: Claude made the change, the tests passed and GPT's review passed, ready to merge](docs/screens/task.webp)
+
 ## What it does
 
 - **Two models check each other.** With both AIs set up, one model does the task, and the other
@@ -31,6 +33,30 @@ reach it all from your phone over Tailscale.
   couch for a while. Click anyone for a short summary, with Open task and Stop. On a phone the desks
   are numbered, with the list under them.
 - **Notes and a morning brief.** Tell it how you like things done, and get a daily brief from GitHub.
+
+## Screenshots
+
+These use made-up demo projects.
+
+**Home:** what needs you across every project, and each project at a glance.
+
+![Home, with one task ready to merge, two projects and a recent answer](docs/screens/home.webp)
+
+**Live view:** each running task gets a desk. Here GPT checks Claude's cart fix, GPT writes a
+changelog, and a finished task rests on the couch.
+
+![The live office, with two desks at work and a finished task on the couch](docs/screens/office.webp)
+
+**Settings:** pick Claude, GPT or both, by your plan's sign-in or an API key, each checked live.
+
+![Settings, with Claude and GPT both signed in](docs/screens/settings.webp)
+
+**On your phone:** a project's tasks, and the office with its list.
+
+<p>
+  <img src="docs/screens/phone-project.webp" width="300" alt="A project's tasks on a phone: one ready to merge, one being reviewed, one up next">
+  <img src="docs/screens/phone-office.webp" width="300" alt="The live office on a phone, with numbered desks and the list under them">
+</p>
 
 ## How I use it
 
@@ -400,6 +426,10 @@ pnpm check   # lint, build, typecheck, tests
 `pnpm --filter @crosswise/web e2e` runs the app in a real browser, at a desktop and a phone size,
 against a stand-in server with fixed data, so no model is called. It needs Chromium from
 `pnpm --filter @crosswise/web exec playwright install chromium`; CI runs it on every change.
+
+`pnpm --filter @crosswise/web shots` takes the pictures above from the built app, with made-up
+demo data (`CROSSWISE_DEMO=1` on the stand-in server), into `apps/web/test-results/readme`.
+Convert each to lossless WebP (`cwebp -lossless -z 9`) in `docs/screens`.
 
 To work on the app with hot reload, run `pnpm --filter @crosswise/web dev` beside the server and
 open `http://localhost:5173`; it sends `/api` calls to the server.

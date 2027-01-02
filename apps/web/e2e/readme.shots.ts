@@ -2,11 +2,12 @@ import { expect, type Page, test } from "@playwright/test";
 
 /**
  * The README's pictures, from the built app with made-up demo data (CROSSWISE_DEMO=1). Run with
- * `pnpm --filter @crosswise/web shots`; they're saved in docs/screens.
+ * `pnpm --filter @crosswise/web shots`; they're saved as PNG in test-results/readme, and the
+ * README uses them as lossless WebP in docs/screens (`cwebp -lossless -z 9`).
  */
 const shop = "/Users/you/code/shop";
 const save = (page: Page, name: string) =>
-  page.screenshot({ path: `../../docs/screens/${name}.png`, animations: "disabled" });
+  page.screenshot({ path: `test-results/readme/${name}.png`, animations: "disabled" });
 const agent = (page: Page, agentId: string, vendor: string, state: string, label: string) =>
   page.request.post("/__work", {
     data: {
@@ -59,7 +60,7 @@ test("Settings, with the AIs you use", async ({ page }, info) => {
   // Down to Check again, under the two AIs, so the picture ends where that part does.
   const end = await page.getByRole("button", { name: "Check again" }).boundingBox();
   await page.screenshot({
-    path: "../../docs/screens/settings.png",
+    path: "test-results/readme/settings.png",
     clip: {
       x: 0,
       y: 0,
