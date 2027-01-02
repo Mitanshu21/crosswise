@@ -17,6 +17,9 @@ test("Settings sets how many coding tasks run at once", async ({ page }) => {
   const group = page.getByRole("radiogroup", { name: "Tasks at once" });
   await expect(group.getByRole("radio", { name: "3" })).toHaveAttribute("aria-checked", "true");
   await expect(page.getByText("How many coding tasks run at the same time")).toBeVisible();
+  await expect(
+    page.getByText("Crosswise sends no telemetry, analytics or crash reports."),
+  ).toBeVisible();
   await group.getByRole("radio", { name: "2" }).click();
   await expect(group.getByRole("radio", { name: "2" })).toHaveAttribute("aria-checked", "true");
   const sent = (await calls(page)).filter((c) => c.path === "/api/queue/at-once");

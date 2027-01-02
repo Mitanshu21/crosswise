@@ -30,6 +30,10 @@ export function SettingsPage({
       )}
       <NotesPanel />
       {features?.projects && <CommandRulesPanel projects={features.projects} active={active} />}
+      <p className="text-xs text-zinc-500 dark:text-zinc-400">
+        Crosswise sends no telemetry, analytics or crash reports. It connects only to the AIs,
+        GitHub and Tailscale you set up; the README's No telemetry section lists each one.
+      </p>
     </div>
   );
 }
