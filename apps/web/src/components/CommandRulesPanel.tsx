@@ -77,8 +77,9 @@ export function CommandRulesPanel({
                   {rule.command}
                 </code>
                 <span className="block truncate text-xs text-zinc-500 dark:text-zinc-400">
-                  {rule.tool === "start_process" ? "Keeps running" : "Runs to the end"} in{" "}
-                  {rule.cwd}
+                  {rule.tool === "start_process" ? "Keeps running" : "Runs to the end"}
+                  {rule.pattern ? ", with any plain words after it," : ""} in{" "}
+                  {rule.cwd === "*" ? "every project" : rule.cwd}
                 </span>
               </div>
               <Button

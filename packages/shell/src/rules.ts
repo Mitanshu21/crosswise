@@ -1,17 +1,19 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { neverSaved } from "./commands.js";
+import { matchesPattern, neverSaved, patternRisk } from "./commands.js";
 
 /** A command the person allowed to run in one folder without asking each time. */
 export interface CommandRule {
   id: string;
   /** The tool it was allowed for: a yes to run_command, which has a time limit, isn't one to start_process. */
   tool: string;
-  /** The real project folder, as ProcessManager.resolveCwd returns it. */
+  /** The real project folder, as ProcessManager.resolveCwd returns it, or * for every project. */
   cwd: string;
-  /** Matched exactly, after trimming. */
+  /** Matched exactly, after trimming; with `pattern`, a prefix such as `pnpm test *`. */
   command: string;
+  /** Set when `command` ends in * and covers any plain words after its fixed ones. */
+  pattern?: true;
   createdAt: number;
 }
 
@@ -24,6 +26,9 @@ export interface CommandRule {
 export function riskOf(command: string): string | undefined {
   return neverSaved(command);
 }
+
+/** A rule's folder when it holds in every project. */
+export const EVERY_PROJECT = "*";
 
 export interface RuleStore {
   load(): Promise<CommandRule[]>;
@@ -65,7 +70,8 @@ function isRule(value: unknown): value is CommandRule {
     typeof v.tool === "string" &&
     typeof v.cwd === "string" &&
     typeof v.command === "string" &&
-    typeof v.createdAt === "number"
+    typeof v.createdAt === "number" &&
+    (v.pattern === undefined || v.pattern === true)
   );
 }
 
@@ -87,24 +93,42 @@ export class CommandRules {
     return this.#rules.map((rule) => ({ ...rule }));
   }
 
-  /** A rule saved by an older, looser check never lets a command through that now asks. */
+  /**
+   * True when a rule for this tool, in this folder or every project, covers the command. A rule
+   * saved by an older, looser check never lets a command through that now asks.
+   */
   allows(tool: string, cwd: string, command: string): boolean {
     const wanted = command.trim();
     if (riskOf(wanted)) return false;
     return this.#rules.some(
-      (rule) => rule.tool === tool && rule.cwd === cwd && rule.command === wanted,
+      (rule) =>
+        rule.tool === tool &&
+        (rule.cwd === cwd || rule.cwd === EVERY_PROJECT) &&
+        (rule.pattern ? matchesPattern(rule.command, wanted) : rule.command === wanted),
     );
   }
 
-  /** Throws for a risky command, which always asks. Adding one that exists returns it. */
-  add(tool: string, cwd: string, command: string): Promise<CommandRule> {
+  /**
+   * Throws for a risky command or pattern, which always asks. `cwd` is a project folder, or * for
+   * every project. Adding one that exists returns it.
+   */
+  add(
+    tool: string,
+    cwd: string,
+    command: string,
+    options: { pattern?: boolean } = {},
+  ): Promise<CommandRule> {
     const wanted = command.trim();
-    const risk = riskOf(wanted);
+    const risk = options.pattern ? patternRisk(wanted) : riskOf(wanted);
     if (risk) return Promise.reject(new Error(`This command always asks, because ${risk}`));
     if (!wanted) return Promise.reject(new Error("The command is empty"));
     return this.#change((rules) => {
       const existing = rules.find(
-        (rule) => rule.tool === tool && rule.cwd === cwd && rule.command === wanted,
+        (rule) =>
+          rule.tool === tool &&
+          rule.cwd === cwd &&
+          rule.command === wanted &&
+          Boolean(rule.pattern) === Boolean(options.pattern),
       );
       if (existing) return { next: rules, result: { ...existing } };
       const rule: CommandRule = {
@@ -112,6 +136,7 @@ export class CommandRules {
         tool,
         cwd,
         command: wanted,
+        ...(options.pattern ? { pattern: true as const } : {}),
         createdAt: this.options.now?.() ?? Date.now(),
       };
       return { next: [...rules, rule], result: { ...rule } };

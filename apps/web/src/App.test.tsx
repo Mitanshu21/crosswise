@@ -317,7 +317,11 @@ describe("App", () => {
           tool: "run_command",
           input: { command: "pnpm test", cwd: "web" },
           verdict: { verdict: "pass", issues: [], confidence: 0.8 },
-          standing: { folder: "/Users/you/app/web", project: "/Users/you/app" },
+          standing: {
+            folder: "/Users/you/app/web",
+            project: "/Users/you/app",
+            pattern: "pnpm test *",
+          },
           createdAt: 0,
         },
       ],
@@ -328,15 +332,20 @@ describe("App", () => {
     expect(screen.getByText("pnpm test")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Allow once" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
-    expect(
-      screen.getByText(/Always allow runs exactly this command again in app without asking/),
-    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Always allow…" }));
+    // It starts on the narrowest choice: this exact command, in this project.
+    expect((screen.getByRole("radio", { name: /Exactly/ }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("radio", { name: "In app" }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole("radio", { name: /Any pnpm test \*/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /In all projects/ }));
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Always allow in app" }));
+      fireEvent.click(screen.getByRole("button", { name: "Allow and save" }));
     });
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/approvals/ap3",
-      expect.objectContaining({ body: JSON.stringify({ approved: true, remember: true }) }),
+      expect.objectContaining({
+        body: JSON.stringify({ approved: true, remember: { pattern: true, everywhere: true } }),
+      }),
     );
   });
 

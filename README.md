@@ -141,11 +141,18 @@ tests, a build or a dev server. Some run without asking:
   `cargo test`, `go test ./...`, `make test` and the like, and the test and setup commands you set
   in **Project settings**.
 
-Anything else asks, with **Allow once**, **Always allow in** the project, and **Deny**. Always
-allow saves that exact command, word for word, for the whole project, so it can't carry another
-command. It isn't offered for commands that delete, install, push or fetch, use the network, run
-as another user, throw away uncommitted work, or reach outside the project; those ask every time.
-You can see and remove what you allowed under **Settings**.
+Anything else asks, with **Allow once** first, then **Always allow…** and **Deny**. Always
+allow asks two things, and starts on the narrowest answer to each:
+
+- **What:** exactly this command, word for word, or a pattern of its first two words, such as
+  `pnpm test *`, which also covers plain words after them. A pattern still asks for anything with
+  shell syntax or a glob, anything that always asks, places outside the project, and flags that run
+  another program, such as `-exec`. `node *` or `python -c *` is never offered.
+- **Where:** in this project, or in all projects, including ones you add later.
+
+Always allow isn't offered for commands that delete files or data, install, push or fetch, use the
+network, run as another user, throw away uncommitted work, or reach outside the project; those ask
+every time. You can see and remove what you allowed under **Settings**.
 
 **The workspace.** **Home** lists what needs you, approvals and coding tasks to merge or look at,
 then your projects and recent chats. Each project's page shows its branch, files not committed and

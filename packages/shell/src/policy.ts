@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { join, sep } from "node:path";
-import { buildsOrTests, readsOnly } from "./commands.js";
+import { buildsOrTests, patternFor, readsOnly } from "./commands.js";
 import type { ProcessManager } from "./processes.js";
-import { type CommandRules, riskOf } from "./rules.js";
+import { type CommandRules, EVERY_PROJECT, riskOf } from "./rules.js";
 
 /** The tools whose calls run a command the person can allow for good. */
 const COMMAND_TOOLS = new Set(["run_command", "start_process"]);
@@ -13,8 +13,16 @@ export interface StandingInfo {
   folder: string;
   /** The project that folder is in, where Always allow applies. */
   project?: string;
+  /** A pattern such as `pnpm test *` the card can offer to allow instead of the exact command. */
+  pattern?: string;
   /** Why it can't be allowed for good, when it can't. */
   risk?: string;
+}
+
+/** How a standing yes covers commands: this one or its pattern, in this project or all. */
+export interface RememberHow {
+  pattern?: boolean;
+  everywhere?: boolean;
 }
 
 /** Ties the approval flow to the person's command rules. */
@@ -24,10 +32,16 @@ export interface ApprovalPolicy {
   /** For a command call, the folder and whether it can be allowed for good. */
   standing(tool: string, input: unknown): Promise<StandingInfo | undefined>;
   /**
-   * Allows this command in `folder`, the one the person saw on the card, from now on. Throws
-   * when it can't be, or when the folder no longer resolves to the same place.
+   * Allows this command from now on, in the project of `folder`, the one the person saw on the
+   * card, or in every project. With `pattern`, the pattern the card offered instead. Throws when
+   * it can't be, or when the folder no longer resolves to the same place.
    */
-  remember(tool: string, input: unknown, folder: string | undefined): Promise<void>;
+  remember(
+    tool: string,
+    input: unknown,
+    folder: string | undefined,
+    how?: RememberHow,
+  ): Promise<void>;
 }
 
 function commandOf(tool: string, input: unknown): { command: string; cwd?: string } | undefined {
@@ -107,9 +121,15 @@ export function commandPolicy(
       const folder = await folderOf(call.cwd);
       if (!folder) return undefined;
       const risk = riskOf(call.command) ?? folderRisk(folder, call.command);
-      return { folder, project: projectOf(folder), ...(risk ? { risk } : {}) };
+      const pattern = risk ? undefined : patternFor(call.command);
+      return {
+        folder,
+        project: projectOf(folder),
+        ...(risk ? { risk } : {}),
+        ...(pattern ? { pattern } : {}),
+      };
     },
-    async remember(tool, input, seen) {
+    async remember(tool, input, seen, how = {}) {
       const call = commandOf(tool, input);
       if (!call) throw new Error("Only commands can be allowed for good");
       const folder = await manager.resolveCwd(call.cwd);
@@ -120,8 +140,15 @@ export function commandPolicy(
       }
       const risk = folderRisk(folder, call.command);
       if (risk) throw new Error(`This command always asks here, because ${risk}`);
+      const where = how.everywhere ? EVERY_PROJECT : projectOf(folder);
+      if (how.pattern) {
+        const pattern = patternFor(call.command);
+        if (!pattern) throw new Error("This command has no pattern to allow; allow it exactly");
+        await rules.add(tool, where, pattern, { pattern: true });
+        return;
+      }
       // For the whole project, as the card says, wherever in it the command runs.
-      await rules.add(tool, projectOf(folder), call.command);
+      await rules.add(tool, where, call.command);
     },
   };
 }

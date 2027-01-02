@@ -357,11 +357,13 @@ function api(req, res, url, data) {
     const found = state.approvals.find((a) => a.id === approval[1]);
     if (!found) return json(res, 404, { error: "No such approval" });
     if (data.approved && data.remember) {
+      const how = data.remember === true ? {} : data.remember;
       state.rules.push({
         id: `r${state.rules.length + 1}`,
         tool: found.tool,
-        cwd: found.standing.project,
-        command: found.input.command,
+        cwd: how.everywhere ? "*" : found.standing.project,
+        command: how.pattern ? found.standing.pattern : found.input.command,
+        ...(how.pattern ? { pattern: true } : {}),
         createdAt: Date.now(),
       });
     }

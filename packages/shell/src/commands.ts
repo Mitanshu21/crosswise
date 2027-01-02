@@ -262,6 +262,11 @@ export function neverSaved(command: string): string | undefined {
   if (name === "go" && (args[0] === "install" || args[0] === "get"))
     return `go ${args[0]} installs`;
   if (/^python[0-9.]*$/.test(name) && args.includes("pip")) return "pip installs software";
+  if (
+    /\b(drop|truncate)\s+(table|database|schema)\b|\bdelete\s+from\b/i.test(parsed.words.join(" "))
+  ) {
+    return "it deletes data";
+  }
   if (pointsOut(program) || pathParts(args).some(pointsOut)) {
     return "it names a place outside the project";
   }
@@ -453,4 +458,66 @@ export function buildsOrTests(command: string): boolean {
   const [program = "", ...args] = parsed.words;
   const check = Object.hasOwn(BUILD, program) ? BUILD[program] : undefined;
   return check?.(args) ?? false;
+}
+
+/** Flags that make a command run another program, which a pattern must never let through. */
+const RUNS_PROGRAMS = new Set([
+  "-exec",
+  "-execdir",
+  "-ok",
+  "-okdir",
+  "-delete",
+  "--pre",
+  "--exec",
+  "--upload-pack",
+  "--receive-pack",
+]);
+
+/**
+ * Why `pattern`, such as `pnpm test *`, can't be saved, or undefined when it can. It needs a
+ * program and at least one more fixed word, the last not a flag, so `node *` or `python -c *`
+ * never covers any code at all.
+ */
+export function patternRisk(pattern: string): string | undefined {
+  const text = pattern.trim();
+  if (!text.endsWith(" *")) return "a pattern ends with a space and *";
+  const fixed = text.slice(0, -2).trim();
+  const risk = neverSaved(fixed);
+  if (risk) return risk;
+  const parsed = parseCommand(fixed);
+  if ("error" in parsed) return parsed.error;
+  if (parsed.globs) return "only the last word of a pattern can be *";
+  if (parsed.words.length < 2) return "a pattern needs the program and at least one more word";
+  if ((parsed.words.at(-1) as string).startsWith("-")) return "a pattern can't end with a flag";
+  return undefined;
+}
+
+/**
+ * True when `command` is `pattern`'s fixed words, in order, followed by anything plain: no shell
+ * syntax or globs, nothing that always asks, nothing outside the project and no flag that runs
+ * another program.
+ */
+export function matchesPattern(pattern: string, command: string): boolean {
+  if (patternRisk(pattern)) return false;
+  const fixed = parseCommand(pattern.trim().slice(0, -2).trim());
+  const parsed = parseCommand(command.trim());
+  if ("error" in fixed || "error" in parsed || parsed.globs || neverSaved(command)) return false;
+  const head = parsed.words.slice(0, fixed.words.length);
+  const rest = parsed.words.slice(fixed.words.length);
+  return (
+    head.length === fixed.words.length &&
+    head.every((word, i) => word === fixed.words[i]) &&
+    !rest.some((word) => RUNS_PROGRAMS.has(word.split("=")[0] as string))
+  );
+}
+
+/** The pattern a card offers for `command`: its first two words and *, when that can be saved. */
+export function patternFor(command: string): string | undefined {
+  const parsed = parseCommand(command.trim());
+  if ("error" in parsed || parsed.words.length < 2) return undefined;
+  // Quoted words would read back differently, so the pattern keeps only plain ones.
+  const [first, second] = parsed.words as [string, string];
+  if (!/^[\w@./:+=,-]+$/.test(first) || !/^[\w@./:+=,-]+$/.test(second)) return undefined;
+  const pattern = `${first} ${second} *`;
+  return patternRisk(pattern) ? undefined : pattern;
 }

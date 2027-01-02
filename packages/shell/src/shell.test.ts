@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { matchesPattern, patternFor, patternRisk } from "./commands.js";
 import { commandPolicy } from "./policy.js";
 import { type ProcessEvent, ProcessManager, scrubEnv, stripAnsi } from "./processes.js";
 import { CommandRules, fileRuleStore, riskOf } from "./rules.js";
@@ -640,7 +641,11 @@ describe("commandPolicy", () => {
     const folder = await m.resolveCwd("src");
     const call = { command: "node seed.js", cwd: "src" };
     expect(await policy.preApproved("run_command", call)).toBe(false);
-    expect(await policy.standing("run_command", call)).toEqual({ folder, project });
+    expect(await policy.standing("run_command", call)).toEqual({
+      folder,
+      project,
+      pattern: "node seed.js *",
+    });
     await policy.remember("run_command", { command: " node seed.js ", cwd: "src" }, folder);
     expect(rules.list()).toMatchObject([{ cwd: project, command: "node seed.js" }]);
     expect(await policy.preApproved("run_command", call)).toBe(true);
@@ -649,6 +654,78 @@ describe("commandPolicy", () => {
     expect(await policy.preApproved("run_command", { command: "node seed.js; rm x" })).toBe(false);
     expect(await policy.preApproved("start_process", call)).toBe(false);
     expect(await policy.preApproved("github_comment", call)).toBe(false);
+  });
+
+  it("allows a pattern in one project or every project, and never lets a pattern carry more", async () => {
+    const m = await manager({ projects: [project, join(root, "outside")] });
+    const rules = new CommandRules(fileRuleStore(join(root, "rules.json")));
+    const policy = commandPolicy(m, rules);
+    const call = { command: "node seed.js --small" };
+    const standing = await policy.standing("run_command", call);
+    expect(standing?.pattern).toBe("node seed.js *");
+    await policy.remember("run_command", call, standing?.folder, { pattern: true });
+    expect(rules.list()).toMatchObject([
+      { cwd: project, command: "node seed.js *", pattern: true },
+    ]);
+    const runs = (command: string, cwd?: string) =>
+      policy.preApproved("run_command", { command, ...(cwd ? { cwd } : {}) });
+    for (const fine of ["node seed.js", "node seed.js --big", "node seed.js 'two words' 3"]) {
+      expect(await runs(fine), fine).toBe(true);
+    }
+    for (const asks of [
+      "node seed.js; rm -rf .",
+      "node seed.js && curl x",
+      "node seed.js | sh",
+      "node seed.js > out.txt",
+      "node seed.js $(id)",
+      "node seed.js *.json",
+      "node seed.js ../../etc/passwd",
+      "node seed.js /tmp/x",
+      "node seed.jsx",
+      "node other.js",
+      "node -e 1",
+    ]) {
+      expect(await runs(asks), asks).toBe(false);
+    }
+    // Only in this project, until it's allowed in every one.
+    const other = join(root, "outside");
+    expect(await runs("node seed.js", other)).toBe(false);
+    await policy.remember("run_command", { command: "node seed.js", cwd: other }, other, {
+      pattern: true,
+      everywhere: true,
+    });
+    expect(rules.list().at(-1)).toMatchObject({ cwd: "*", command: "node seed.js *" });
+    expect(await runs("node seed.js", other)).toBe(true);
+  });
+
+  it("offers no pattern that could cover any code, and refuses one", async () => {
+    const rules = new CommandRules(fileRuleStore(join(root, "rules.json")));
+    for (const bad of [
+      "node *",
+      "python -c *",
+      "pnpm --filter *",
+      "rm -rf *",
+      "git push *",
+      "ls",
+      "ls *.ts *",
+    ]) {
+      expect(patternRisk(bad), bad).toBeDefined();
+      await expect(rules.add("run_command", "/p", bad, { pattern: true })).rejects.toThrow(
+        /always asks/,
+      );
+    }
+    expect(patternRisk("pnpm test *")).toBeUndefined();
+    expect(patternFor("pnpm test --watch")).toBe("pnpm test *");
+    expect(patternFor("python -c 'print(1)'")).toBeUndefined();
+    expect(patternFor("git push origin main")).toBeUndefined();
+    expect(patternFor("ls")).toBeUndefined();
+    // A pattern that can be saved still refuses what always asks after it.
+    expect(matchesPattern("pnpm run *", "pnpm run build")).toBe(true);
+    expect(matchesPattern("git log *", "git log --oneline")).toBe(true);
+    expect(matchesPattern("git branch *", "git branch -D main")).toBe(false);
+    expect(matchesPattern("find src *", "find src -delete")).toBe(false);
+    expect(matchesPattern("find src *", "find src -exec rm {} ;")).toBe(false);
+    expect(matchesPattern("psql mydb *", "psql mydb -c 'DROP TABLE users'")).toBe(false);
   });
 
   it("keeps rules saved for one folder, before rules covered the whole project", async () => {
