@@ -233,6 +233,12 @@ function api(req, res, url, data) {
     send("queue", { kind: "queue", queue: state.queue });
     return json(res, 201, added);
   }
+  if (path === "/queue/resume" && method === "POST") {
+    state.queue.paused = false;
+    delete state.queue.pauseNote;
+    send("queue", { kind: "queue", queue: state.queue });
+    return json(res, 200, { ok: true });
+  }
   if (path === "/queue/at-once" && method === "PUT") {
     if (!Number.isInteger(data.count) || data.count < 1 || data.count > 5) {
       return json(res, 400, { error: "Pick from 1 to 5 tasks at once" });
@@ -375,6 +381,13 @@ createServer(async (req, res) => {
   if (url.pathname === "/__ai") {
     const routes = await body(req);
     state.ai.sides = ["claude", "gpt"].map((id) => side(id, routes?.[id] ?? "subscription"));
+    return json(res, 200, { ok: true });
+  }
+  // Stops the queue as its spend limit does: { pauseNote }.
+  if (url.pathname === "/__paused") {
+    const { pauseNote } = (await body(req)) ?? {};
+    Object.assign(state.queue, { paused: true, pauseNote });
+    send("queue", { kind: "queue", queue: state.queue });
     return json(res, 200, { ok: true });
   }
   // Adds a queued coding task as the real queue would have it: { id, ask, status, note }.

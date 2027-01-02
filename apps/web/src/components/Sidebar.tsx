@@ -2,7 +2,14 @@ import { type ReactNode, useMemo } from "react";
 import { useStore } from "../hooks";
 import { navigate, type Route } from "../routes";
 import { isActive } from "../store";
-import { inbox, type ProjectState, projectCounts, projectDot, projectState } from "../workspace";
+import {
+  heldBySpend,
+  inbox,
+  type ProjectState,
+  projectCounts,
+  projectDot,
+  projectState,
+} from "../workspace";
 
 const DOT_LABEL: Record<ProjectState, string> = {
   needs: "needs you",
@@ -30,7 +37,10 @@ export function Sidebar({
   const tasks = useStore((s) => s.tasks);
   const agents = useStore((s) => s.agents);
   const projects = useStore((s) => s.projects);
-  const needs = useMemo(() => inbox({ approvals, queue, tasks }).length, [approvals, queue, tasks]);
+  const needs = useMemo(
+    () => inbox({ approvals, queue, tasks }).length + (heldBySpend(queue) > 0 ? 1 : 0),
+    [approvals, queue, tasks],
+  );
   const live = useMemo(() => Object.values(agents).filter(isActive).length, [agents]);
   const go = (to: Route) => {
     navigate(to);

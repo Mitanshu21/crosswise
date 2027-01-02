@@ -4,6 +4,7 @@ import { useStore } from "../hooks";
 import { folderName, navigate, openChat } from "../routes";
 import type { ProjectInfo, TaskView, Vendor } from "../types";
 import {
+  heldBySpend,
   type InboxEntry,
   inbox,
   projectCounts,
@@ -184,6 +185,9 @@ export function Inbox({ limit }: { limit?: number }) {
   const entries = useMemo(() => inbox({ approvals, queue, tasks }), [approvals, queue, tasks]);
   const [error, setError] = useState<string>();
   const shown = limit ? entries.slice(0, limit) : entries;
+  // A queue stopped by its spend limit needs a Resume, though no one task is at fault.
+  const held = heldBySpend(queue);
+  const count = entries.length + (held > 0 ? 1 : 0);
   const name = (folder: string) =>
     projects.find((p) => p.folder === folder)?.name ?? folderName(folder);
 
@@ -191,7 +195,7 @@ export function Inbox({ limit }: { limit?: number }) {
     <section aria-label="Needs you" className="space-y-2">
       <div className="flex items-center">
         <h2 className={heading}>
-          Needs you{entries.length > 0 && <span className="tabular-nums"> · {entries.length}</span>}
+          Needs you{count > 0 && <span className="tabular-nums"> · {count}</span>}
         </h2>
         {limit && entries.length > limit && (
           <button
@@ -208,18 +212,23 @@ export function Inbox({ limit }: { limit?: number }) {
           {error}
         </p>
       )}
-      {entries.length === 0 ? (
+      {held > 0 && queue?.pauseNote && (
+        <SpendLimitRow note={queue.pauseNote} waiting={held} onError={setError} />
+      )}
+      {count === 0 ? (
         <p className="rounded-xl border border-zinc-200 px-4 py-5 text-sm text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
           Nothing needs you right now.
         </p>
       ) : (
-        <ul className="divide-y divide-zinc-200 overflow-hidden rounded-xl border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
-          {shown.map((entry) => (
-            <li key={entry.kind === "approval" ? entry.approval.id : entry.item.id}>
-              <InboxRow entry={entry} projectName={name} onError={setError} />
-            </li>
-          ))}
-        </ul>
+        shown.length > 0 && (
+          <ul className="divide-y divide-zinc-200 overflow-hidden rounded-xl border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+            {shown.map((entry) => (
+              <li key={entry.kind === "approval" ? entry.approval.id : entry.item.id}>
+                <InboxRow entry={entry} projectName={name} onError={setError} />
+              </li>
+            ))}
+          </ul>
+        )
       )}
     </section>
   );
@@ -303,6 +312,47 @@ function InboxRow({
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/** The queue stopped at its spend limit: what that holds up, and Resume. */
+function SpendLimitRow({
+  note,
+  waiting,
+  onError,
+}: {
+  note: string;
+  waiting: number;
+  onError: (error: string | undefined) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const resume = async () => {
+    setBusy(true);
+    onError(undefined);
+    try {
+      await api.queue.resume();
+    } catch (failure) {
+      onError(failure instanceof Error ? failure.message : "Couldn't resume the queue");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-amber-500/40 px-3 py-2.5"
+    >
+      <span className="w-28 shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-center text-xs font-medium whitespace-nowrap text-amber-800 dark:text-amber-300">
+        Paused
+      </span>
+      <span className="min-w-0 flex-[1_1_16rem] text-sm">
+        {note} {waiting === 1 ? "1 task waits" : `${waiting} tasks wait`} to start. Resume goes on
+        with a fresh count.
+      </span>
+      <Button className="ml-auto h-8 shrink-0" disabled={busy} onClick={() => void resume()}>
+        Resume
+      </Button>
     </div>
   );
 }

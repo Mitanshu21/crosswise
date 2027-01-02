@@ -197,11 +197,22 @@ task reads them, and only you can change them: nothing a model reads or writes c
 Add coding tasks like a to-do list, in any of your projects, and Crosswise starts them in order,
 with the other vendor's model checking each one. Up to three run at the same time, across all
 projects, each in a folder of its own; pick from 1 to 5 in **Settings**, **Tasks at once**. More
-finish sooner but use your AI plan's limits faster. A task that waits for a free place says so.
-Tasks in the same project that change the same lines can conflict when you merge the second:
-Crosswise leaves your project as it was and offers to redo it on the latest code. It is on when
-at least one of Claude Code or Codex is signed in (`CROSSWISE_CLAUDE_CODE=1` or
-`CROSSWISE_CODEX=1`) and works in your project folders.
+finish sooner but use your AI plan's limits faster.
+
+A task that hasn't started always says what holds it and what starts it:
+
+- **Places:** "3 tasks are running, in shop and blog. It starts when one finishes, or run more at
+  once in Settings." The projects named are the ones using the places, so a task waiting in one
+  project because of work in another makes sense.
+- **Paused:** "the queue is paused. Press Resume to start it", or, when the queue reached its
+  spend limit, the limit and that Resume goes on with a fresh count. A stop at the spend limit
+  also shows under **Needs you** on Home, with how many tasks wait and **Resume**.
+- **Your project:** uncommitted files, no first commit or no branch checked out, each with its
+  fix. These need you, so they go to the **Needs you** list.
+  Tasks in the same project that change the same lines can conflict when you merge the second:
+  Crosswise leaves your project as it was and offers to redo it on the latest code. It is on when
+  at least one of Claude Code or Codex is signed in (`CROSSWISE_CLAUDE_CODE=1` or
+  `CROSSWISE_CODEX=1`) and works in your project folders.
 
 For each task:
 
