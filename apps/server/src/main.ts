@@ -35,6 +35,7 @@ import { phoneStatus } from "./phone.js";
 import { phoneAccess } from "./phone-access.js";
 import { createPreview, type Preview } from "./preview.js";
 import { Projects } from "./projects.js";
+import { Push } from "./push.js";
 import { QueueService } from "./queue/service.js";
 import { fileQueueStore } from "./queue/store.js";
 import { createStaticSite } from "./static.js";
@@ -205,12 +206,26 @@ const ai = aiSetup({
   },
 });
 
+let push: Push | undefined;
+try {
+  push = await Push.open({
+    file: env.CROSSWISE_PUSH_FILE ?? join(homedir(), ".crosswise", "notifications.json"),
+  });
+} catch (error) {
+  console.warn(
+    `[crosswise] notifications are off: ${error instanceof Error ? error.message : error}`,
+  );
+}
+
 const bus = new EventBus({ capacity: 4096 });
 let http: ReturnType<typeof createHttpServer> | undefined;
 const tasks = new TaskService({
   bus,
   providers,
-  onChange: (change) => http?.broadcast(change),
+  onChange: (change) => {
+    http?.broadcast(change);
+    if (change.kind === "task") push?.observe(change);
+  },
   tools,
   notes: () => notes.get().text,
   projectTools: workspaceTools,
@@ -266,7 +281,10 @@ if (env.CROSSWISE_QUEUE !== "0" && processes && rules && (claudeCode || codex)) 
         ...(taskTokens ? { taskTokens } : {}),
         ...(runTokens ? { runTokens } : {}),
       },
-      onChange: (view) => http?.broadcast({ kind: "queue", queue: view }),
+      onChange: (view) => {
+        http?.broadcast({ kind: "queue", queue: view });
+        push?.observe({ kind: "queue", queue: view });
+      },
     });
     await queue.restore();
   } catch (error) {
@@ -455,6 +473,7 @@ http = createHttpServer({
     github: github.length > 0,
     models: tasks.models(),
     ...(queue ? { queue: true } : {}),
+    ...(push ? { push: true } : {}),
     ...(processes ? { projects: processes.projects } : {}),
     ...(preview
       ? {
@@ -480,6 +499,7 @@ http = createHttpServer({
   ...(tailnet ? { tailnet } : {}),
   ...(queue ? { queue } : {}),
   ...(projects ? { projects } : {}),
+  ...(push ? { push } : {}),
   ...(env.CROSSWISE_TOKEN ? { token: env.CROSSWISE_TOKEN } : {}),
   ai,
   ...(env.CROSSWISE_RESTART === "1" ? { restart: () => void shutdown("restart", RESTART) } : {}),
