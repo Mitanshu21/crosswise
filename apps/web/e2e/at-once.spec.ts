@@ -39,10 +39,13 @@ test("a task waiting for a free place says why", async ({ page }) => {
     (el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1,
   );
   expect(cut).toBe(false);
+  // Opened, it offers the one setting that lets more run together.
+  await page.getByText("Rename the checkout button").click();
+  await page.getByRole("button", { name: "Run more at once" }).click();
+  await expect(page.getByRole("radiogroup", { name: "Tasks at once" })).toBeVisible();
 });
 
-const SLOTS =
-  "Waiting: 3 tasks are running, in shop and blog. It starts when one finishes, or run more at once in Settings.";
+const SLOTS = "Waiting: 3 tasks are running, in shop and blog. It starts when one finishes.";
 
 test("a queue stopped at its spend limit shows under Needs you, and Resume starts it", async ({
   page,

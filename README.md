@@ -201,9 +201,9 @@ finish sooner but use your AI plan's limits faster.
 
 A task that hasn't started always says what holds it and what starts it:
 
-- **Places:** "3 tasks are running, in shop and blog. It starts when one finishes, or run more at
-  once in Settings." The projects named are the ones using the places, so a task waiting in one
-  project because of work in another makes sense.
+- **Places:** "3 tasks are running, in shop and blog. It starts when one finishes." The projects
+  named are the ones using the places, so a task waiting in one project because of work in
+  another makes sense. Opened, the task offers **Run more at once**, up to 5.
 - **Paused:** "the queue is paused. Press Resume to start it", or, when the queue reached its
   spend limit, the limit and that Resume goes on with a fresh count. A stop at the spend limit
   also shows under **Needs you** on Home, with how many tasks wait and **Resume**.

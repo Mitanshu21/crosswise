@@ -651,7 +651,7 @@ export class QueueService {
     for (const item of this.#state.items) {
       if (item.status !== "queued" || this.#running.has(item.id)) continue;
       if (this.#state.paused || this.#running.size >= limit) {
-        waiting = this.#waiting(item, limit) || waiting;
+        waiting = this.#waiting(item) || waiting;
         continue;
       }
       const controller = new AbortController();
@@ -665,19 +665,19 @@ export class QueueService {
   }
 
   /** Says why a task in line hasn't started, and what starts it. True when its note changed. */
-  #waiting(item: QueueItem, limit: number): boolean {
+  #waiting(item: QueueItem): boolean {
     const note = this.#state.paused
       ? this.#state.pauseNote
         ? `Waiting: ${this.#state.pauseNote.charAt(0).toLowerCase()}${this.#state.pauseNote.slice(1)} Press Resume to go on with a fresh count.`
         : "Waiting: the queue is paused. Press Resume to start it."
-      : this.#slotsNote(limit);
+      : this.#slotsNote();
     if (item.note === note) return false;
     item.note = note;
     return true;
   }
 
   /** Which projects hold the places, so a task waiting in another project makes sense. */
-  #slotsNote(limit: number): string {
+  #slotsNote(): string {
     const projects = new Set<string>();
     for (const item of this.#state.items) {
       if (this.#running.has(item.id)) projects.add(basename(item.project));
@@ -691,8 +691,7 @@ export class QueueService {
           : `, in ${where.slice(0, -1).join(", ")} and ${where.at(-1)}`;
     const count = Math.max(this.#running.size, 1);
     const running = count === 1 ? "a task is" : `${count} tasks are`;
-    const more = limit < MAX_AT_ONCE ? ", or run more at once in Settings" : "";
-    return `Waiting: ${running} running${inWhere}. It starts when one finishes${more}.`;
+    return `Waiting: ${running} running${inWhere}. It starts when one finishes.`;
   }
 
   /** Puts blocked tasks back in line once what blocked them is fixed, or says what's left. */

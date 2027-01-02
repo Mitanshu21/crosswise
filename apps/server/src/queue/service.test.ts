@@ -207,8 +207,8 @@ describe("tasks at once", () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(service.get(b.id)).toMatchObject({
       status: "queued",
-      // It names the project holding the place, and what lets more run together.
-      note: `Waiting: a task is running, in ${basename(folder)}. It starts when one finishes, or run more at once in Settings.`,
+      // It names the project holding the place.
+      note: `Waiting: a task is running, in ${basename(folder)}. It starts when one finishes.`,
     });
     held.open();
     await until(service, a.id, ["ready"]);
@@ -250,9 +250,8 @@ describe("tasks at once", () => {
     for (let i = 0; i < 200 && held.started.length < 2; i++)
       await new Promise((r) => setTimeout(r, 25));
     expect(service.get(c.id)?.note).toBe(
-      "Waiting: 2 tasks are running, in app and blog. It starts when one finishes, or run more at once in Settings.",
+      "Waiting: 2 tasks are running, in app and blog. It starts when one finishes.",
     );
-    // At the most there can be, there's nothing to raise.
     service.setAtOnce(5);
     service.add(folder, "Fourth change");
     service.add(other, "Another blog change");
