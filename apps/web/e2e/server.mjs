@@ -11,7 +11,10 @@ import { stopFromNote } from "../../server/dist/queue/service.js";
 
 const dist = fileURLToPath(new URL("../dist", import.meta.url));
 const port = Number(process.env.PORT ?? 4173);
-const shop = "/home/mit/shop";
+// With CROSSWISE_DEMO=1 it shows made-up demo projects instead, for the README's pictures.
+const DEMO = process.env.CROSSWISE_DEMO === "1";
+const shop = DEMO ? "/Users/you/code/shop" : "/home/mit/shop";
+const blog = "/Users/you/code/blog";
 
 const types = {
   ".html": "text/html; charset=utf-8",
@@ -137,7 +140,89 @@ function fresh() {
   return state;
 }
 
-let state = fresh();
+/** Made-up projects and tasks, one at each stage, for the README's pictures. */
+function demo() {
+  const state = fresh();
+  const at = Date.now();
+  const ago = (minutes) => at - minutes * 60_000;
+  const pass = (confidence) => ({ verdict: "pass", issues: [], confidence });
+  state.projects = [
+    { folder: shop, name: "shop", source: "app", addedAt: 1 },
+    { folder: blog, name: "blog", source: "app", addedAt: 2 },
+  ];
+  state.tasks = [
+    task({
+      id: "t1",
+      ask: "How does checkout handle a failed payment?",
+      project: shop,
+      result:
+        "It shows the card error from the payment page and keeps the cart. The order is only created once the payment succeeds, in `src/checkout/confirm.ts`.",
+      verdicts: [pass(0.88)],
+      usage: { inputTokens: 38_000, outputTokens: 900 },
+      createdAt: ago(40),
+      updatedAt: ago(38),
+    }),
+  ];
+  state.queue.projects = [shop, blog];
+  state.queue.items = [
+    item({
+      id: "d1",
+      ask: "Add sign in with Google",
+      status: "ready",
+      base: { branch: "main", sha: "a1b2c3d" },
+      branch: "crosswise/d1",
+      folder: "/w/d1",
+      head: "e4f5a6b",
+      change: {
+        files: 5,
+        added: 142,
+        removed: 11,
+        paths: ["src/auth/google.ts", "src/auth/callback.ts", "src/pages/SignIn.tsx"],
+      },
+      attempts: [
+        {
+          summary:
+            "Added a Sign in with Google button to the sign-in page, the OAuth callback and a test for both.",
+          tests: { ok: true, output: "`pnpm test` exited with code 0.\n 48 passed" },
+          verdict: pass(0.86),
+          reviewNote: "Reviewed: 153 lines in 5 files",
+          refused: [],
+          declined: [],
+        },
+      ],
+      usage: { inputTokens: 612_000, outputTokens: 24_000 },
+      createdAt: ago(55),
+      updatedAt: ago(12),
+    }),
+    item({
+      id: "d2",
+      ask: "Fix the cart total when a coupon is removed",
+      status: "reviewing",
+      reviewer: "openai",
+      folder: "/w/d2",
+      change: { files: 2, added: 18, removed: 6, paths: ["src/cart/total.ts"] },
+      usage: { inputTokens: 240_000, outputTokens: 9_000 },
+      createdAt: ago(20),
+      updatedAt: ago(1),
+    }),
+    item({
+      id: "d3",
+      project: blog,
+      ask: "Write the January changelog",
+      status: "editing",
+      doer: "openai",
+      reviewer: "anthropic",
+      folder: "/w/d3",
+      usage: { inputTokens: 90_000, outputTokens: 3_000 },
+      createdAt: ago(6),
+      updatedAt: ago(1),
+    }),
+    item({ id: "d4", ask: "Search on the orders page", createdAt: ago(3), updatedAt: ago(3) }),
+  ];
+  return state;
+}
+
+let state = DEMO ? demo() : fresh();
 const streams = new Set();
 const send = (event, data) => {
   for (const res of streams) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -168,7 +253,7 @@ function api(req, res, url, data) {
         brief: null,
         queue: true,
         addProjects: true,
-        projects: [shop],
+        projects: state.queue.projects,
       },
     });
   }
@@ -289,7 +374,10 @@ function api(req, res, url, data) {
   }
   if (path === "/projects/git") {
     return json(res, 200, [
-      { folder: shop, branch: "main", uncommitted: 31, unpushed: 0, origin: true },
+      { folder: shop, branch: "main", uncommitted: DEMO ? 0 : 31, unpushed: 0, origin: true },
+      ...(DEMO
+        ? [{ folder: blog, branch: "main", uncommitted: 0, unpushed: 0, origin: true }]
+        : []),
     ]);
   }
   if (path === "/queue/git") return json(res, 200, { projects: [], items: {} });
@@ -361,7 +449,7 @@ createServer(async (req, res) => {
   // The tests' own controls: what the app sent, and a fresh start.
   if (url.pathname === "/__calls") return json(res, 200, state.calls);
   if (url.pathname === "/__reset") {
-    state = fresh();
+    state = DEMO ? demo() : fresh();
     for (const stream of streams) stream.end();
     streams.clear();
     return json(res, 200, { ok: true });

@@ -8,7 +8,8 @@
     "dev": "vite",
     "build": "vite build && node scripts/size.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "shots": "playwright test -c playwright.shots.config.ts"
   },
   "dependencies": {
     "@react-three/fiber": "9.8.2",
