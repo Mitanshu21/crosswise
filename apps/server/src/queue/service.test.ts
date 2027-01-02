@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { CodeRequest, CodeResult, CodingAgent, Vendor } from "@crosswise/core";
 import { EventBus, SAME_AI_REVIEW } from "@crosswise/core";
 import { ScriptedProvider } from "@crosswise/core/testing";
@@ -685,6 +685,157 @@ describe("QueueService", () => {
     sh(folder, "add", ".");
     sh(folder, "commit", "-q", "-m", "Start");
     expect((await until(service, id, ["ready"])).base?.sha).toBe(sh(folder, "rev-parse", "HEAD"));
+  });
+
+  it("waits for disk space before making a task folder, and starts once there's room", async () => {
+    let free = 1.5 * 1024 ** 3;
+    const agent = new FakeAgent("anthropic", writes("d.txt", "d\n"));
+    const { service, project: folder } = await setup({ anthropic: agent }, undefined, {
+      freeSpace: async () => free,
+    });
+    const { id } = service.add(folder, "Add d.txt");
+    const blocked = await until(service, id, ["blocked"]);
+    expect(blocked.wait).toEqual({ kind: "disk", free, need: 2 * 1024 ** 3 });
+    expect(blocked.note).toBe(
+      "Only 1.5 GB is free on the disk, and a new task folder needs at least 2.0 GB. Free some space, such as old task folders under Settings, Storage, and the task starts by itself.",
+    );
+    expect(agent.requests).toHaveLength(0);
+    free = 10 * 1024 ** 3;
+    expect((await until(service, id, ["ready", "parked"])).status).toBe("ready");
+  });
+
+  it("removes a stopped or cancelled task's folder after the days it's kept, keeping the task", async () => {
+    let now = Date.now();
+    const agent = new FakeAgent("anthropic", () => "Nothing to change.");
+    const { service, project: folder } = await setup({ anthropic: agent }, undefined, {
+      now: () => now,
+      keepDays: 7,
+    });
+    const { id } = service.add(folder, "Look around");
+    const parked = await until(service, id, ["parked"]);
+    const kept = parked.folder as string;
+    expect(existsSync(kept)).toBe(true);
+    now += 6 * 24 * 60 * 60_000;
+    await new Promise((r) => setTimeout(r, 200));
+    expect(existsSync(kept)).toBe(true);
+    now += 2 * 24 * 60 * 60_000;
+    // Done once the task no longer names its folder; the folder goes a moment before that.
+    for (let i = 0; i < 200 && service.get(id)?.folder; i++)
+      await new Promise((r) => setTimeout(r, 25));
+    expect(existsSync(kept)).toBe(false);
+    const after = service.get(id);
+    expect(after?.folder).toBeUndefined();
+    expect(after?.status).toBe("parked");
+    expect(after?.note).toContain("Its folder was removed after 7 days, so Try again starts over.");
+    expect(sh(folder, "branch", "--list", "crosswise/*")).toBe("");
+  });
+
+  it("measures the task folders, finds ones no task owns, and removes only those", async () => {
+    const agent = new FakeAgent("anthropic", () => "Nothing to change.");
+    const { service, project: folder } = await setup({ anthropic: agent }, undefined, {
+      folderSize: async (f) => (f.endsWith("stray") ? 5 : 100),
+      freeSpace: async () => 50 * 1024 ** 3,
+    });
+    const { id } = service.add(folder, "Look around");
+    const parked = await until(service, id, ["parked"]);
+    const root = join(top, "worktrees");
+    const group = dirname(parked.folder as string);
+    const stray = join(group, "stray");
+    mkdirSync(stray);
+    writeFileSync(join(stray, "x"), "x");
+    const storage = await service.storage();
+    expect(storage).toEqual({
+      folders: [
+        {
+          id,
+          project: folder,
+          ask: "Look around",
+          status: "parked",
+          bytes: 100,
+          updatedAt: parked.updatedAt,
+        },
+      ],
+      leftover: [{ folder: stray, bytes: 5 }],
+      free: 50 * 1024 ** 3,
+      keepDays: 7,
+      minFree: 2 * 1024 ** 3,
+    });
+    await expect(service.removeLeftover(parked.folder as string)).rejects.toThrow(
+      "A task still uses that folder",
+    );
+    await expect(service.removeLeftover(folder)).rejects.toThrow("isn't a task folder");
+    await expect(service.removeLeftover(group)).rejects.toThrow("isn't a task folder");
+    await expect(service.removeLeftover(join(root, "..", "app"))).rejects.toThrow(
+      "isn't a task folder",
+    );
+    await service.removeLeftover(stray);
+    expect(existsSync(stray)).toBe(false);
+    expect(existsSync(parked.folder as string)).toBe(true);
+    expect((await service.storage()).leftover).toEqual([]);
+  });
+
+  it("removes the folder of a finished task dropped from the list", async () => {
+    // Works until it's cancelled, so each task is cancelled with its folder made.
+    const agent = new FakeAgent(
+      "anthropic",
+      ({ signal }) =>
+        new Promise<string>((resolve) => signal?.addEventListener("abort", () => resolve("x"))),
+    );
+    const { service, project: folder } = await setup({ anthropic: agent }, undefined, {
+      maxFinished: 1,
+    });
+    const cancelled = async (ask: string) => {
+      const started = agent.requests.length;
+      const { id } = service.add(folder, ask);
+      for (let i = 0; i < 200 && agent.requests.length === started; i++)
+        await new Promise((r) => setTimeout(r, 25));
+      const item = service.get(id) as QueueItem;
+      service.cancel(id);
+      await until(service, id, ["cancelled"]);
+      return { id, folder: item.folder as string };
+    };
+    const first = await cancelled("Look around");
+    const kept = first.folder;
+    expect(existsSync(kept)).toBe(true);
+    await cancelled("Look again");
+    for (let i = 0; i < 200 && existsSync(kept); i++) await new Promise((r) => setTimeout(r, 25));
+    expect(service.get(first.id)).toBeUndefined();
+    expect(existsSync(kept)).toBe(false);
+  });
+
+  it("measures at most four folders at a time", async () => {
+    let now = 0;
+    let most = 0;
+    const agent = new FakeAgent("anthropic", () => "Done.");
+    const { service } = await setup({ anthropic: agent }, undefined, {
+      folderSize: async () => {
+        most = Math.max(most, ++now);
+        await new Promise((r) => setTimeout(r, 20));
+        now--;
+        return 1;
+      },
+    });
+    for (let i = 0; i < 9; i++)
+      mkdirSync(join(top, "worktrees", "app-x", `f${i}`), { recursive: true });
+    const { leftover } = await service.storage();
+    expect(leftover).toHaveLength(9);
+    expect(leftover.every((f) => f.bytes === 1)).toBe(true);
+    expect(most).toBe(4);
+  });
+
+  it("removes a worktree no task owns from its project's git too", async () => {
+    const agent = new FakeAgent("anthropic", () => "Nothing to change.");
+    const { service, project: folder } = await setup({ anthropic: agent });
+    const { id } = service.add(folder, "Look around");
+    const parked = await until(service, id, ["parked"]);
+    await service.discard(id);
+    // A worktree the list lost track of, as before this fix when old tasks were dropped.
+    const lost = join(dirname(parked.folder as string), "lost");
+    sh(folder, "worktree", "add", "-q", "-b", "crosswise/lost", lost);
+    expect((await service.storage()).leftover.map((l) => l.folder)).toEqual([lost]);
+    await service.removeLeftover(lost);
+    expect(existsSync(lost)).toBe(false);
+    expect(sh(folder, "worktree", "list")).not.toContain("lost");
   });
 
   it("cancels a task while its setup command runs, without starting the agent", async () => {

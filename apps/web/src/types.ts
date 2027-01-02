@@ -9,6 +9,7 @@ export type {
   QueueGit,
   QueueItem,
   QueueStatus,
+  QueueStorage,
   QueueView,
 } from "@crosswise/server/queue";
 export type {

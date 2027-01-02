@@ -49,7 +49,30 @@ export type QueueWait =
       changing?: boolean;
     }
   | { kind: "no-commits" }
-  | { kind: "no-branch" };
+  | { kind: "no-branch" }
+  /** Too little free disk space for a new task folder: bytes free, and the least it needs. */
+  | { kind: "disk"; free: number; need: number };
+
+/** What each task folder takes on the disk, and what's free, for the person to tidy up. */
+export interface QueueStorage {
+  /** Folders of tasks in the list, biggest first. */
+  folders: Array<{
+    id: string;
+    project: string;
+    ask: string;
+    status: QueueStatus;
+    bytes: number | null;
+    updatedAt: number;
+  }>;
+  /** Folders under the task folder root that no task in the list owns. */
+  leftover: Array<{ folder: string; bytes: number | null }>;
+  /** Free space on the disk that holds the task folders, when it can be read. */
+  free: number | null;
+  /** Stopped and cancelled tasks' folders are removed after this many days; 0 keeps them. */
+  keepDays: number;
+  /** New tasks wait while less than this many bytes are free. */
+  minFree: number;
+}
 
 /** Why a task stopped, so the app can offer the right next step. */
 export type QueueStop = "still-wrong" | "no-changes" | "setup" | "limit" | "error";

@@ -15,8 +15,8 @@ const budgets = [
   { match: /^ProjectTasks-.*\.js$/, kb: 9 },
   // Loaded only when the phone guide opens, with its QR code maker.
   { match: /^PhonePage-.*\.js$/, kb: 12 },
-  // Loaded only when Settings opens.
-  { match: /^SettingsPage-.*\.js$/, kb: 6 },
+  // Loaded only when Settings opens; with Notifications and Storage in it, about 6.4 kB.
+  { match: /^SettingsPage-.*\.js$/, kb: 7 },
   // Loaded only when the live view opens: the page, then the 3D office.
   { match: /^LiveView-.*\.js$/, kb: 8 },
   { match: /^OfficeScene-.*\.js$/, kb: 270 },

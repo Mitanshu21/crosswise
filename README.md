@@ -339,6 +339,22 @@ first start. Use one server per database. Notes and morning briefs are kept ther
 database a restart forgets briefs already run. Database tests run when
 `CROSSWISE_TEST_DATABASE_URL` points at a scratch database.
 
+**Task folders** take most of the disk: each coding task works in a git worktree of its own under
+`~/.crosswise/worktrees`, and a setup such as `pnpm install` can make one large. **Settings**,
+**Storage** shows what each one takes and what's free.
+
+- **Remove** takes a stopped or cancelled task off the list, with its folder and branch.
+- A folder that no task owns, for example one left from an older version, can be removed there
+  too. Crosswise removes only folders under its own task folder root.
+- A folder is removed when its task is merged. A stopped or cancelled task's folder is removed
+  after 7 days (`CROSSWISE_KEEP_FOLDERS_DAYS`, `0` to keep them). The task stays in the list,
+  and Try again then starts over.
+- New tasks wait while less than 2 GB is free on that disk (`CROSSWISE_MIN_FREE_GB`). Each one
+  says so, and starts by itself once there's room.
+
+Command output is kept in memory only, at most 512,000 characters for each of the last 50
+commands, so it never grows on the disk.
+
 ## Security notes
 
 - **Commands run as you**, with your permissions, so an approved command can do anything you can.
@@ -492,6 +508,8 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | `CROSSWISE_QUEUE`                   | on                                | `0` turns off the task queue                                                                                                                                          |
 | `CROSSWISE_QUEUE_FILE`              | `~/.crosswise/queue.json`         | Where the task queue is kept                                                                                                                                          |
 | `CROSSWISE_WORKTREES`               | `~/.crosswise/worktrees`          | Where each queued task gets its own folder                                                                                                                            |
+| `CROSSWISE_KEEP_FOLDERS_DAYS`       | `7`                               | Days a stopped or cancelled task keeps its folder; `0` keeps it until you remove it                                                                                   |
+| `CROSSWISE_MIN_FREE_GB`             | `2`                               | New tasks wait while less than this is free on the disk that holds the task folders                                                                                   |
 | `CROSSWISE_QUEUE_TASK_TOKENS`       | `5000000`                         | Tokens one queued task may spend, both models and both tries                                                                                                          |
 | `CROSSWISE_QUEUE_RUN_TOKENS`        | `30000000`                        | Tokens the queue may spend before it pauses itself                                                                                                                    |
 | `CROSSWISE_RULES_FILE`              | `~/.crosswise/command-rules.json` | Where the commands you allowed for good are kept                                                                                                                      |

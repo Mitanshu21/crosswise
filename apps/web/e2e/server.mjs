@@ -80,6 +80,8 @@ function fresh() {
     /** Until this time the server is down, as during a restart. */
     downUntil: 0,
     phoneShared: true,
+    /** Free disk space and folders no task owns, for Settings, Storage. */
+    storage: { free: 40 * 1024 ** 3, leftover: [] },
     /** Devices that get notifications. */
     pushDevices: [],
     ai: { canRestart: true, sides: [side("claude", "subscription"), side("gpt", "subscription")] },
@@ -342,6 +344,28 @@ function api(req, res, url, data) {
     send("queue", { kind: "queue", queue: state.queue });
     return json(res, 200, settings);
   }
+  if (path === "/queue/storage" && method === "GET") {
+    return json(res, 200, {
+      folders: state.queue.items
+        .filter((i) => i.folder)
+        .map(({ id, project, ask, status, updatedAt }) => ({
+          id,
+          project,
+          ask,
+          status,
+          bytes: 750 * 1024 ** 2,
+          updatedAt,
+        })),
+      leftover: state.storage.leftover.map((folder) => ({ folder, bytes: 300 * 1024 ** 2 })),
+      free: state.storage.free,
+      keepDays: 7,
+      minFree: 2 * 1024 ** 3,
+    });
+  }
+  if (path === "/queue/storage/remove" && method === "POST") {
+    state.storage.leftover = state.storage.leftover.filter((f) => f !== data.folder);
+    return json(res, 200, { ok: true });
+  }
   const one = /^\/queue\/([^/]+)$/.exec(path);
   // Rewrites a task that hasn't started, as the real queue does.
   if (one && method === "PUT") {
@@ -488,6 +512,11 @@ createServer(async (req, res) => {
     state = DEMO ? demo() : fresh();
     for (const stream of streams) stream.end();
     streams.clear();
+    return json(res, 200, { ok: true });
+  }
+  // Sets the free disk space and the folders no task owns: { free, leftover }.
+  if (url.pathname === "/__storage") {
+    Object.assign(state.storage, await body(req));
     return json(res, 200, { ok: true });
   }
   // Sets whether Crosswise is shared with the phone, for a test.

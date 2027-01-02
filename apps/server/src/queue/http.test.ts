@@ -127,6 +127,13 @@ describe("/api/queue", () => {
     expect((await call("PUT", "/settings", { project, test: "true" })).body).toEqual({
       test: "true",
     });
+    const storage = await call("GET", "/storage");
+    expect(storage.status).toBe(200);
+    expect(storage.body).toMatchObject({ folders: [], leftover: [], keepDays: 7 });
+    expect((await call("POST", "/storage/remove", { folder: 5 })).status).toBe(400);
+    const outside = await call("POST", "/storage/remove", { folder: project });
+    expect(outside.status).toBe(400);
+    expect(outside.body.error).toBe("That isn't a task folder Crosswise made");
     expect((await call("POST", "/pause")).status).toBe(200);
     const { body } = await call("GET");
     expect(body).toMatchObject({
