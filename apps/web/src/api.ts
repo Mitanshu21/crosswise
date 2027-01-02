@@ -140,6 +140,12 @@ export interface CommandRule {
 export const api = {
   health: () => request<{ ok: true; features?: Features }>("/health"),
   phone: () => request<PhoneStatus>("/phone"),
+  /** Turns phone access on or off; Crosswise restarts, and a new token comes back to keep. */
+  phoneAccess: (on: boolean, port?: number) =>
+    request<{ restarting: true; token?: string }>("/phone/access", {
+      method: "POST",
+      body: JSON.stringify({ on, ...(port ? { port } : {}) }),
+    }),
   /** Which AIs Crosswise uses, each checked now; `here` is true on the computer that runs it. */
   ai: () => request<AiView & { here: boolean }>("/ai"),
   saveAi: (choice: AiChoice) =>

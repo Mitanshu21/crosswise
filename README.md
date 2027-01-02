@@ -83,18 +83,17 @@ reached; for a code change it gets the diff and the test results but not the edi
 Its reviewer is told to look for what's wrong. It still catches less than a second AI, since a model shares blind spots with its own kind,
 so every such task says **Same-AI review**, and Settings shows how to add the other.
 
-To use it from your phone, with Tailscale on this computer:
+To use it from your phone, with Tailscale on this computer, open **Use on your phone** in the app
+and press **Turn on phone access**. Crosswise restarts in a few seconds and shares itself with
+your own devices on your tailnet only, never the internet. It's remembered, and **Turn off phone
+access** stops it. From a terminal, `pnpm start --phone` and `pnpm start --no-phone` do the same.
 
-```sh
-pnpm start --phone
-```
-
-That finds this computer's Tailscale name and your login, makes an access token (kept in
-`~/.crosswise/token`), and runs the `tailscale serve` commands, so only your own devices on your
-tailnet can reach it. It leaves alone any port Serve already uses for something else. If
-another program holds port 443, use another:
-`CROSSWISE_TAILSCALE_PORT=8444 pnpm start --phone`. It's all remembered, so later a plain
-`pnpm start` does the same; `pnpm start --no-phone` stops sharing.
+Turning it on finds this computer's Tailscale name and your login, makes an access token (kept in
+`~/.crosswise/token`; the browser you pressed it in keeps it too), and runs the `tailscale serve`
+commands. It leaves alone any port Serve already uses for something else, and offers the next
+port to try. If it can't finish, Crosswise starts without phone access and the guide shows what
+Tailscale said, with its link when Serve needs turning on. The button works only on the computer
+that runs Crosswise, started with `pnpm start`.
 The details are in [On your phone, over Tailscale](#on-your-phone-over-tailscale).
 
 You can also run the server yourself with your own settings, after `pnpm install` and
@@ -294,10 +293,11 @@ database a restart forgets briefs already run. Database tests run when
 
 The quickest way: open **Use on your phone** in the app. It checks each step live (Tailscale on
 this computer, Crosswise shared with your devices, Tailscale on your phone), says what to do for
-any that fails with the command to copy, and then shows the link with a QR code. The QR code
-carries your access token after `#`, which browsers never send to a server, so your phone signs
-in by itself; show it only to your own phone. The guide only reads Tailscale's state, and never
-turns Serve or Funnel on.
+any that fails, and then shows the link with a QR code. The QR code carries your access token
+after `#`, which browsers never send to a server, so your phone signs in by itself; show it only
+to your own phone. It checks when you open it, when you come back to it and when you press Check
+again, and in between only for two minutes while a step waits on you. It changes Tailscale only
+when you press Turn on or Turn off phone access, and never turns Funnel on.
 
 Crosswise stays on this machine, and [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
 makes it reachable from your other devices on your tailnet only, over HTTPS. Never use Funnel for

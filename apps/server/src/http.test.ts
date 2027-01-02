@@ -79,6 +79,7 @@ async function start(
     phone?: NonNullable<HttpOptions["phone"]>;
     ai?: NonNullable<HttpOptions["ai"]>;
     restart?: NonNullable<HttpOptions["restart"]>;
+    phoneAccess?: NonNullable<HttpOptions["phoneAccess"]>;
   } = {},
 ) {
   const bus = new EventBus();
@@ -408,6 +409,47 @@ describe("HTTP API", () => {
     );
   });
 
+  it("turns phone access on from this computer with a restart, and hands over the token", async () => {
+    const restart = vi.fn();
+    const asked: Array<[boolean, number | undefined]> = [];
+    const phoneAccess = {
+      problem: { message: "Tailscale already shares port 443", port: 444 },
+      request: (on: boolean, port?: number) => {
+        asked.push([on, port]);
+        return on ? { token: "t0ken" } : {};
+      },
+    };
+    const phone = async () => ({ checks: [], phones: [] });
+    const { base } = await start({ restart, phoneAccess, phone });
+    expect(await (await fetch(`${base}/phone`)).json()).toEqual({
+      checks: [],
+      phones: [],
+      access: { button: true, error: "Tailscale already shares port 443", port: 444 },
+    });
+    // Seen from the phone, there's no button.
+    const remote = await fetch(`${base}/phone`, { headers: { "x-forwarded-host": "mac.ts.net" } });
+    expect(((await remote.json()) as { access: unknown }).access).toMatchObject({ button: false });
+    const on = await post(`${base}/phone/access`, { on: true, port: 444 });
+    expect(on.status).toBe(202);
+    expect(await on.json()).toEqual({ restarting: true, token: "t0ken" });
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(1));
+    expect(asked).toEqual([[true, 444]]);
+    for (const bad of [{ on: "yes" }, { on: false, port: 444 }, { on: true, port: 70000 }]) {
+      expect((await post(`${base}/phone/access`, bad)).status).toBe(400);
+    }
+    const elsewhere = await post(
+      `${base}/phone/access`,
+      { on: false },
+      { "x-forwarded-host": "mac.ts.net" },
+    );
+    expect(elsewhere.status).toBe(403);
+    expect(asked).toHaveLength(1);
+    const unsupervised = await start({ phoneAccess, phone });
+    expect((await post(`${unsupervised.base}/phone/access`, { on: true })).status).toBe(409);
+    const view = await (await fetch(`${unsupervised.base}/phone`)).json();
+    expect((view as { access: unknown }).access).toMatchObject({ button: false });
+  });
+
   it("asks for an AI to be set up before a task, when there's none", async () => {
     const bus = new EventBus();
     const tasks = new TaskService({ bus, providers: {} });
@@ -427,7 +469,11 @@ describe("HTTP API", () => {
     const { base } = await start({ token: "s3cret", phone });
     expect((await fetch(`${base}/phone`)).status).toBe(401);
     const answer = await fetch(`${base}/phone`, { headers: { authorization: "Bearer s3cret" } });
-    expect(await answer.json()).toEqual({ checks: [{ step: "token", ok: true }], phones: [] });
+    expect(await answer.json()).toEqual({
+      checks: [{ step: "token", ok: true }],
+      phones: [],
+      access: { button: false },
+    });
     const without = await start({});
     expect((await fetch(`${without.base}/phone`)).status).toBe(404);
   });

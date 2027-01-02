@@ -69,6 +69,7 @@ function fresh() {
     calls: [],
     /** Until this time the server is down, as during a restart. */
     downUntil: 0,
+    phoneShared: true,
     ai: { canRestart: true, sides: [side("claude", "subscription"), side("gpt", "subscription")] },
     tasks: [
       task({}),
@@ -254,14 +255,24 @@ function api(req, res, url, data) {
     ]);
   }
   if (path === "/queue/git") return json(res, 200, { projects: [], items: {} });
+  if (path === "/phone/access" && method === "POST") {
+    json(res, 202, { restarting: true, ...(data?.on ? { token: "e2e-token" } : {}) });
+    state.downUntil = Date.now() + 1500;
+    for (const stream of streams) stream.end();
+    streams.clear();
+    state.phoneShared = data?.on === true;
+    return;
+  }
   if (path === "/phone") {
+    const on = state.phoneShared;
     return json(res, 200, {
       checks: [
         { step: "tailscale", ok: true },
-        { step: "shared", ok: true },
-        { step: "serve", ok: true, port: 443 },
-        { step: "token", ok: true },
+        { step: "shared", ok: on },
+        { step: "serve", ok: on, ...(on ? {} : { problem: "off" }), port: 443 },
+        { step: "token", ok: on },
       ],
+      access: { button: true },
       name: "mac.tail1234.ts.net",
       url: "https://mac.tail1234.ts.net/",
       fallback: "http://100.101.102.103:8787/",
@@ -315,6 +326,11 @@ createServer(async (req, res) => {
     state = fresh();
     for (const stream of streams) stream.end();
     streams.clear();
+    return json(res, 200, { ok: true });
+  }
+  // Sets whether Crosswise is shared with the phone, for a test.
+  if (url.pathname === "/__phone") {
+    state.phoneShared = (await body(req))?.shared === true;
     return json(res, 200, { ok: true });
   }
   // Sets which AIs are on, for a test: { claude: "off", gpt: "key" }.

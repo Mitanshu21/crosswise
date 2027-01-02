@@ -9,6 +9,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -467,10 +468,16 @@ export function start(argv, deps = {}) {
     writeSettings(settingsFile, { ...settings, phone: false });
   }
 
+  let freePort;
   /** Shares Crosswise on the tailnet and adds its settings to `out`; returns why it couldn't. */
   const openToPhone = () => {
+    const added = [];
+    // What this run shared comes off again when a later port fails, so nothing is left half on.
+    const undo = () => {
+      for (const port of added) run(tailscale, ["serve", `--https=${port}`, "off"], env);
+    };
     if (!tailscale) {
-      return "--phone needs Tailscale on this computer. Install it from tailscale.com, sign in and try again.";
+      return "Phone access needs Tailscale on this computer. Install it from tailscale.com, sign in and try again.";
     }
     const self = tailnetSelf(run(tailscale, ["status", "--json"], env).stdout);
     if (self.error) return self.error;
@@ -491,12 +498,20 @@ export function start(argv, deps = {}) {
       if (state === "taken") {
         const setting =
           onTailnet === appPort ? "CROSSWISE_TAILSCALE_PORT" : "CROSSWISE_TAILSCALE_PREVIEW_PORT";
-        return `Tailscale already shares port ${onTailnet} on this computer (${what}), so Crosswise leaves it alone. Pick a free one, such as ${setting}=${onTailnet + 1} pnpm start --phone.`;
+        undo();
+        if (onTailnet === appPort) freePort = onTailnet + 1;
+        return again
+          ? `Tailscale already shares port ${onTailnet} on this computer (${what}), so Crosswise leaves it alone.`
+          : `Tailscale already shares port ${onTailnet} on this computer (${what}), so Crosswise leaves it alone. Pick a free one, such as ${setting}=${onTailnet + 1} pnpm start --phone.`;
       }
       const result = run(tailscale, ["serve", "--bg", `--https=${onTailnet}`, target], env);
       if (result.code !== 0) {
-        return `tailscale serve failed:\n${(result.stderr || result.stdout).trim()}\nIf it says Serve isn't enabled, open the link it gave, enable Serve with HTTPS (leave Funnel off), and run pnpm start --phone again.`;
+        undo();
+        // A wait for Serve to be turned on ends in a timeout, with the link in what it printed.
+        const said = [result.stderr, result.stdout].map((text) => text.trim()).filter(Boolean);
+        return `tailscale serve failed:\n${said.join("\n")}\nIf it says Serve isn't enabled, open the link it gave, enable Serve with HTTPS (leave Funnel off), and ${again ? "turn on phone access again" : "run pnpm start --phone again"}.`;
       }
+      added.push(onTailnet);
     }
     const { token, created } = tokenFor(env, join(dataDir, "token"));
     Object.assign(out, {
@@ -531,16 +546,34 @@ export function start(argv, deps = {}) {
     const problem = openToPhone();
     // A restart from the app must not leave you with no Crosswise, so it starts without the phone.
     if (problem && !again) return fail(problem);
-    if (problem) log(`${problem}\nStarting without phone access.`);
+    if (problem) {
+      log(`${problem}\nStarting without phone access.`);
+      // The phone guide shows why, with a free port to pick when the one asked for is taken.
+      out.CROSSWISE_PHONE_ERROR = JSON.stringify({
+        message: problem,
+        ...(freePort ? { port: freePort } : {}),
+      });
+    }
   }
 
   // Settings in the app ask for a restart this way; it starts again with what they saved.
-  serve(join(root, "apps", "server", "dist", "main.js"), out, () =>
-    start(
-      argv.filter((arg) => arg !== "--phone" && arg !== "--no-phone"),
-      { ...deps, again: true },
-    ),
-  );
+  const restartFile = join(dataDir, "restart.json");
+  out.CROSSWISE_RESTART_FILE = restartFile;
+  serve(join(root, "apps", "server", "dist", "main.js"), out, () => {
+    // The app may ask for the phone on or off with the restart, as --phone and --no-phone do.
+    const asked = readSettings(restartFile);
+    rmSync(restartFile, { force: true });
+    const rest = argv.filter((arg) => arg !== "--phone" && arg !== "--no-phone");
+    const phoneArg =
+      asked.phone === true ? ["--phone"] : asked.phone === false ? ["--no-phone"] : [];
+    const port =
+      Number.isInteger(asked.port) && asked.port > 0 && asked.port < 65536 ? asked.port : undefined;
+    return start([...rest, ...phoneArg], {
+      ...deps,
+      again: true,
+      ...(port ? { env: { ...env, CROSSWISE_TAILSCALE_PORT: String(port) } } : {}),
+    });
+  });
   return undefined;
 }
 
