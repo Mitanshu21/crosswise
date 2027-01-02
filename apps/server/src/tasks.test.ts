@@ -61,6 +61,15 @@ describe("TaskService", () => {
       reviewer: "openai",
       usage: { inputTokens: 20, outputTokens: 10 },
     });
+    // The answer and the review are counted apart, each under its own model.
+    expect(
+      tasks
+        .get(created.id)
+        ?.usage.spend?.map(({ role, model, inputTokens }) => [role, model, inputTokens]),
+    ).toEqual([
+      ["doer", "anthropic-scripted", 10],
+      ["reviewer", "openai-scripted", 10],
+    ]);
     const last = changes.at(-1);
     expect(last?.kind === "task" && last.task.status).toBe("done");
   });
@@ -655,6 +664,15 @@ describe("TaskService", () => {
     const copy = tasks.get(task.id);
     if (copy) copy.usage.inputTokens = 999;
     expect(tasks.get(task.id)?.usage.inputTokens).not.toBe(999);
+  });
+
+  it("hands out copies of the cost lines too", async () => {
+    const { tasks } = service(["anthropic", [{ text: "Answer" }]], ["openai", [], [pass]]);
+    const { id } = tasks.create("Q");
+    await tasks.idle();
+    const line = tasks.get(id)?.usage.spend?.[0];
+    if (line) line.inputTokens = 999;
+    expect(tasks.get(id)?.usage.spend?.[0]?.inputTokens).toBe(10);
   });
 });
 

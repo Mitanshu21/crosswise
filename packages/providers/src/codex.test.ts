@@ -2,6 +2,7 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { ClaudeCodeProvider } from "./claude-code.js";
 import { CodexProvider } from "./codex.js";
 import { ProviderIncompleteError } from "./errors.js";
 import { MCP_CALL } from "./testing.js";
@@ -25,7 +26,7 @@ if (args.at(-1) === "--help") {
 const input = require("node:fs").readFileSync(0, "utf8");
 const emit = (event) => console.log(JSON.stringify(event));
 const say = (text) => emit({ type: "item.completed", item: { type: "agent_message", text } });
-const done = () => emit({ type: "turn.completed", usage: { input_tokens: 10, output_tokens: 7 } });
+const done = () => emit({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 4, output_tokens: 7 } });
 emit({ type: "turn.started" });
 ${MCP_CALL}
 (async () => {
@@ -54,7 +55,14 @@ describe("CodexProvider", () => {
     expect(args[args.indexOf("shell_tool") - 1]).toBe("--disable");
     expect(args[args.indexOf("-s") + 1]).toBe("read-only");
     expect(JSON.stringify(env)).not.toContain("secret");
-    expect(usage).toEqual({ inputTokens: 10, outputTokens: 7 });
+    // One count for the whole run, so it's never taken as one long request.
+    expect(usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 7,
+      cachedInputTokens: 4,
+      cacheWriteTokens: 0,
+      manyRequests: true,
+    });
   });
 
   it("finds Codex inside the ChatGPT app when it isn't on the PATH, and says when it's nowhere", async () => {
@@ -72,6 +80,12 @@ describe("CodexProvider", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("counts as running on the person's plan, with ChatGPT's and Claude's CLIs alike", () => {
+    // Neither CLI is given an API key, so what they use comes out of the signed-in plan.
+    expect(new CodexProvider().plan).toBe(true);
+    expect(new ClaudeCodeProvider().plan).toBe(true);
   });
 
   it("answers with the last message, not the progress notes", async () => {
@@ -145,7 +159,14 @@ say(JSON.stringify({ out, args })); done();`);
       expect(args).toContain('approval_policy="never"');
       expect(args).toContain('instructions="Edit carefully."');
       expect(args.join(" ")).not.toMatch(/danger-full-access|dangerously|--full-auto/);
-      expect(usage).toEqual({ inputTokens: 10, outputTokens: 7 });
+      // One count for the whole run, so it's never taken as one long request.
+      expect(usage).toEqual({
+        inputTokens: 10,
+        outputTokens: 7,
+        cachedInputTokens: 4,
+        cacheWriteTokens: 0,
+        manyRequests: true,
+      });
       expect(refused).toEqual([]);
     });
 

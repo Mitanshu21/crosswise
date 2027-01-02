@@ -370,6 +370,44 @@ describe("QueueService", () => {
     expect(gpt.requests[0]?.system).toContain(SAME_AI_REVIEW);
   });
 
+  it("counts what the coding agent and the reviewer each cost, across both tries", async () => {
+    // A CLI on the person's plan codes; a priced API model reviews, 1M tokens in and 0.1M out.
+    const agent = Object.assign(
+      new FakeAgent("anthropic", writes("hello.txt", "hello\n"), true, "claude-opus-5-6"),
+      { plan: true },
+    );
+    const gpt = new ScriptedProvider("openai", [revise, pass], "gpt-6.3-astra", {
+      inputTokens: 100_000,
+      outputTokens: 10_000,
+    });
+    const { service, project: folder } = await setup({ anthropic: agent }, [], {
+      reviewers: { openai: gpt },
+    });
+    const { id } = service.add(folder, "Add hello.txt saying hello");
+    const item = await until(service, id, ["ready", "parked"]);
+    expect(item.status).toBe("ready");
+    expect(item.usage.spend).toEqual([
+      {
+        role: "doer",
+        model: "claude-opus-5-6",
+        plan: true,
+        inputTokens: 200,
+        cachedInputTokens: 0,
+        outputTokens: 20,
+        usd: (200 * 4 + 20 * 20) / 1_000_000,
+      },
+      {
+        role: "reviewer",
+        model: "gpt-6.3-astra",
+        plan: false,
+        inputTokens: 200_000,
+        cachedInputTokens: 0,
+        outputTokens: 20_000,
+        usd: expect.closeTo(2 * (0.8 + 0.4), 10),
+      },
+    ]);
+  });
+
   it("sends a change back once with the reviewer's issues, then accepts the fix", async () => {
     const agent = new FakeAgent("openai", (request, call) =>
       writes("hello.txt", call === 1 ? "hi\n" : "hello\n")(request, call),
@@ -795,7 +833,7 @@ describe("QueueService", () => {
     later.service.setAtOnce(1);
     const c = later.service.add(later.project, "Add j.txt");
     const d = later.service.add(later.project, "Add k.txt");
-    expect((await until(later.service, c.id, ["ready"])).usage).toEqual({
+    expect((await until(later.service, c.id, ["ready"])).usage).toMatchObject({
       inputTokens: 110,
       outputTokens: 15,
     });

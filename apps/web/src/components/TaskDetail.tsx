@@ -5,6 +5,7 @@ import { folderName, navigate, openChat } from "../routes";
 import type { TaskView, Verdict } from "../types";
 import { ApprovalCard } from "./ApprovalCard";
 import { Markdown } from "./Markdown";
+import { TaskSpend } from "./Spend";
 import {
   Button,
   NoReviewBadge,
@@ -140,8 +141,8 @@ export function TaskDetail({ task }: { task: TaskView }) {
 
       {(task.status === "failed" || task.status === "cancelled") && <Stopped task={task} />}
 
-      <footer className="text-xs text-zinc-500 dark:text-zinc-400">
-        {(task.usage.inputTokens + task.usage.outputTokens).toLocaleString()} tokens used
+      <footer>
+        <TaskSpend usage={task.usage} />
       </footer>
     </article>
   );

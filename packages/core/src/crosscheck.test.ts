@@ -176,7 +176,31 @@ describe("crossCheck", () => {
 
     const roomy = setup(["fixed"], [revise, pass]);
     const outcome = await crossCheck({ ...roomy, input, budget: new TokenBudget(1000) });
-    expect(outcome.usage).toEqual({ inputTokens: 30, outputTokens: 15 });
+    // The revision is the doer's; both reviews are the reviewer's, for the cost each side ran up.
+    expect(outcome.usage).toEqual({
+      inputTokens: 30,
+      outputTokens: 15,
+      spend: [
+        {
+          role: "reviewer",
+          model: "anthropic-scripted",
+          plan: false,
+          inputTokens: 20,
+          cachedInputTokens: 0,
+          outputTokens: 10,
+          usd: null,
+        },
+        {
+          role: "doer",
+          model: "openai-scripted",
+          plan: false,
+          inputTokens: 10,
+          cachedInputTokens: 0,
+          outputTokens: 5,
+          usd: null,
+        },
+      ],
+    });
   });
 
   it("publishes the events the task board and 3D view need", async () => {
@@ -290,7 +314,21 @@ describe("reviewOnce", () => {
     const bus = new EventBus();
     const { verdict, usage } = await reviewOnce({ doerVendor: "openai", reviewer, input, bus });
     expect(verdict.verdict).toBe("revise");
-    expect(usage).toEqual({ inputTokens: 10, outputTokens: 5 });
+    expect(usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      spend: [
+        {
+          role: "reviewer",
+          model: "anthropic-scripted",
+          plan: false,
+          inputTokens: 10,
+          cachedInputTokens: 0,
+          outputTokens: 5,
+          usd: null,
+        },
+      ],
+    });
     expect(reviewer.requests).toHaveLength(1);
     expect(bus.since(0).at(-1)?.event).toMatchObject({ state: "done" });
     await expect(

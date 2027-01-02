@@ -20,6 +20,7 @@ import {
 import { Markdown } from "./Markdown";
 import { ProjectBox } from "./ProjectBox";
 import { QueueFixButton, RemoveButton } from "./QueueFix";
+import { TaskSpend } from "./Spend";
 import { TaskDetail } from "./TaskDetail";
 import { Added, canEdit, EditAsk, TellMore } from "./TaskMore";
 import {
@@ -762,11 +763,6 @@ function ItemCard({ item }: { item: QueueItem }) {
               </>
             )}
             {item.attempts.length > 1 && <span>Sent back once</span>}
-            {item.usage.inputTokens + item.usage.outputTokens > 0 && (
-              <span className="tabular-nums">
-                {tokens(item.usage.inputTokens + item.usage.outputTokens)} tokens
-              </span>
-            )}
           </p>
         </div>
         {badge && (
@@ -820,6 +816,8 @@ function ItemCard({ item }: { item: QueueItem }) {
       )}
 
       {last && <AttemptSummary attempt={last} />}
+
+      <TaskSpend usage={item.usage} />
 
       {!isAnswer && item.status !== "merged" && item.status !== "pushed" && (
         <TellMore item={item} />

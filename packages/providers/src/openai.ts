@@ -177,5 +177,11 @@ function parseArguments(json: string): unknown {
 /** A missing count would let the task budget under-count, so it is treated as a failed call. */
 function readUsage(response: Response) {
   if (!response.usage) throw new ProviderIncompleteError("openai", "no token usage reported");
-  return { inputTokens: response.usage.input_tokens, outputTokens: response.usage.output_tokens };
+  const { input_tokens, output_tokens, input_tokens_details: details } = response.usage;
+  return {
+    inputTokens: input_tokens,
+    outputTokens: output_tokens,
+    cachedInputTokens: details?.cached_tokens ?? 0,
+    cacheWriteTokens: details?.cache_write_tokens ?? 0,
+  };
 }

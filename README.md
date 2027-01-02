@@ -262,6 +262,21 @@ start again. Cache reads count, so the numbers run high; the defaults, 5,000,000
 are starting points to change, not estimates. The queue is kept in `~/.crosswise/queue.json`, and
 a task cut off by a restart starts again from its last commit.
 
+### What a task cost
+
+Every chat and coding task shows its tokens and cost, such as **144k tokens, about $0.16 used**.
+Press it to see doing and review apart: each model, its tokens, how many were read from the
+model's cache, and its cost.
+
+- **Prices** are each model's published API price, checked on January 2, 2027, with cached input
+  and the long-prompt rates (over 272,000 input tokens for GPT-6.3 Astra, over 100,000 for
+  Claude Haiku 5.5) priced apart. They're close to the bill, not the bill: a cache write is priced
+  at the shortest retention, and a CLI's run is priced at the standard rate.
+- **Claude Code and Codex** run on your own sign-in, so their part says **on your plan**, with
+  what it would cost at API prices. It comes out of your plan's limits, not this money.
+- **A model with no known price**, such as one set with `CROSSWISE_OPENAI_MODEL`, shows its
+  tokens and "no price known for this model", never a guess.
+
 ## Your own sign-ins
 
 Calls through Claude Code or Codex count against your plans' limits and start a process each. The

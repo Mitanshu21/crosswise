@@ -76,7 +76,12 @@ const gptReply = (overrides: Record<string, unknown> = {}) => ({
       content: [{ type: "output_text", text: "Hello there", annotations: [] }],
     },
   ],
-  usage: { input_tokens: 7, output_tokens: 3, total_tokens: 10 },
+  usage: {
+    input_tokens: 7,
+    output_tokens: 3,
+    total_tokens: 10,
+    input_tokens_details: { cached_tokens: 2, cache_write_tokens: 1 },
+  },
   ...overrides,
 });
 
@@ -92,7 +97,7 @@ describe("AnthropicProvider", () => {
     const completion = await claude(claudeReply(), captured).complete(request);
     expect(completion).toEqual({
       text: "Hello there",
-      usage: { inputTokens: 15, outputTokens: 4 },
+      usage: { inputTokens: 15, outputTokens: 4, cachedInputTokens: 3, cacheWriteTokens: 2 },
     });
     const [call] = captured;
     expect(call?.url).toMatch(/\/v1\/messages/);
@@ -164,7 +169,11 @@ describe("OpenAIProvider", () => {
   it("sends instructions, input and the token cap without storing the response", async () => {
     const captured: Captured[] = [];
     const completion = await gpt(gptReply(), captured).complete(request);
-    expect(completion).toEqual({ text: "Hello there", usage: { inputTokens: 7, outputTokens: 3 } });
+    // Cached and cache-written input are part of the 7, priced apart.
+    expect(completion).toEqual({
+      text: "Hello there",
+      usage: { inputTokens: 7, outputTokens: 3, cachedInputTokens: 2, cacheWriteTokens: 1 },
+    });
     const [call] = captured;
     expect(call?.url).toMatch(/\/responses$/);
     expect(call?.body).toMatchObject({

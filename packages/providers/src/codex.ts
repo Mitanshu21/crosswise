@@ -15,7 +15,15 @@ import { DEFAULT_OPENAI_MODEL } from "./openai.js";
 /** The events read from `codex exec --json`. */
 type CodexEvent =
   | { type: "item.completed"; item: { type: string; text?: string } }
-  | { type: "turn.completed"; usage: { input_tokens: number; output_tokens: number } }
+  | {
+      type: "turn.completed";
+      usage: {
+        input_tokens: number;
+        output_tokens: number;
+        cached_input_tokens?: number;
+        cache_write_input_tokens?: number;
+      };
+    }
   | { type: "turn.failed"; error: { message: string } }
   | { type: "other" };
 
@@ -161,7 +169,13 @@ function read(events: CodexEvent[]): Completion {
   if (!done) throw new ProviderIncompleteError("openai", "no token usage reported");
   return {
     text,
-    usage: { inputTokens: done.usage.input_tokens, outputTokens: done.usage.output_tokens },
+    usage: {
+      inputTokens: done.usage.input_tokens,
+      outputTokens: done.usage.output_tokens,
+      cachedInputTokens: done.usage.cached_input_tokens ?? 0,
+      cacheWriteTokens: done.usage.cache_write_input_tokens ?? 0,
+      manyRequests: true,
+    },
   };
 }
 

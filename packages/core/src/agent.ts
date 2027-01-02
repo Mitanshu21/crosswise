@@ -1,5 +1,6 @@
 import type { TokenBudget } from "./budget.js";
 import type { EventBus, AgentEventPayload as EventPayload } from "./events.js";
+import { charge } from "./pricing.js";
 import type {
   ToolCall,
   ToolCallingProvider,
@@ -192,9 +193,12 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRun> {
         callTool,
       });
       budget?.charge(stepUsage);
-      usage.inputTokens += stepUsage.inputTokens;
-      usage.outputTokens += stepUsage.outputTokens;
-      emit({ type: "usage", ...stepUsage });
+      charge(usage, "doer", provider, stepUsage);
+      emit({
+        type: "usage",
+        inputTokens: stepUsage.inputTokens,
+        outputTokens: stepUsage.outputTokens,
+      });
       messages.push(turn);
 
       if (turn.toolCalls.length === 0) {

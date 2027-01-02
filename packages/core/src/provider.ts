@@ -1,4 +1,5 @@
 import type { Vendor } from "./events.js";
+import type { SpendLine } from "./pricing.js";
 
 export interface ChatMessage {
   role: "user" | "assistant";
@@ -13,8 +14,17 @@ export interface CompletionRequest {
 }
 
 export interface Usage {
+  /** All input, cached and cache-written tokens included. */
   inputTokens: number;
   outputTokens: number;
+  /** Input tokens read from the vendor's cache, billed at a lower price. */
+  cachedInputTokens?: number;
+  /** Input tokens written to the vendor's cache. */
+  cacheWriteTokens?: number;
+  /** The count covers a CLI's whole run of requests, not one request. */
+  manyRequests?: boolean;
+  /** Totals only: each role and model's share, with its price. */
+  spend?: SpendLine[];
 }
 
 export interface Completion {
@@ -26,6 +36,8 @@ export interface Completion {
 export interface ModelProvider {
   readonly vendor: Vendor;
   readonly model: string;
+  /** Signed in to the person's plan, so its tokens aren't billed one by one. */
+  readonly plan?: boolean;
   complete(request: CompletionRequest): Promise<Completion>;
 }
 
@@ -123,6 +135,8 @@ export interface CodeResult {
 export interface CodingAgent {
   readonly vendor: ModelProvider["vendor"];
   readonly model: string;
+  /** Signed in to the person's plan, so its tokens aren't billed one by one. */
+  readonly plan?: boolean;
   /** True when the agent can read and search files itself; otherwise it needs tools for that. */
   readonly readsFiles: boolean;
   code(request: CodeRequest): Promise<CodeResult>;
