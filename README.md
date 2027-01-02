@@ -24,6 +24,8 @@ reach it all from your phone over Tailscale.
   its own folder and checked by tests and the other model before you merge it.
 - **Phone access over Tailscale.** Reach Crosswise from your phone on your own tailnet only,
   never the public internet.
+- **Notifications.** Your phone and computers hear when a task needs you, is ready, or stopped,
+  even with the app closed.
 - **A workspace for your projects.** Home shows what needs you across every project; each project
   has one box to ask about it or give it a change, with its tasks, answers, changes, terminal and
   preview.
@@ -288,6 +290,38 @@ start again. Cache reads count, so the numbers run high; the defaults, 5,000,000
 are starting points to change, not estimates. The queue is kept in `~/.crosswise/queue.json`, and
 a task cut off by a restart starts again from its last commit.
 
+## Notifications
+
+Crosswise can tell your phone and computers when a task needs you, is ready, or stopped, even
+with the app closed. Turn it on under **Settings**, **Notifications**, on each device, or with
+**Turn on** on Home the first time. Each device picks what it hears about:
+
+- **Needs you:** a command waits for your OK, or a task waits on you.
+- **Ready:** an answer is ready, or a change is ready to merge.
+- **Stopped:** a task stopped, or an answer couldn't be finished.
+
+Tap a notification to open its task. Nothing shows while Crosswise is open in front of you, and a
+newer notification about the same task replaces the last one. While you're using Crosswise on any
+device, a **Ready** notification waits 2 minutes before it goes to your other devices, and isn't
+sent at all if you open the task in that time or already have it open. **Needs you** and
+**Stopped** go at once. **Send a test** checks the whole
+way, from this computer through your browser's push service to the device. Settings also lists
+the other devices that get them, so you can remove one.
+
+- **Where it works:** Chrome, Edge, Firefox and Safari on a computer, at `http://127.0.0.1` or the
+  `https://` Tailscale link. On Android, in Chrome or the installed app. On iPhone and iPad, only
+  in the app added to the Home Screen (iOS 16.4 or later). The `http://` fallback link can't have
+  them, because browsers allow notifications only over HTTPS.
+- **If none arrive:** on Android, check that Chrome, or the installed app, may show notifications
+  and isn't kept from running in the background by battery saving. On a computer, check the
+  system's notification settings for your browser, and Focus or Do Not Disturb.
+- **What leaves this computer:** each notification goes to your browser's push service (Google
+  for Chrome, Mozilla for Firefox, Apple for Safari, Microsoft for Edge) encrypted for that one
+  device, so the service can't read it. It holds a task's title and the first line of its ask.
+  Crosswise posts only to those services' addresses, and sends nothing until you turn
+  notifications on for a device. Its signing key and the devices are kept in
+  `~/.crosswise/notifications.json`, readable only by you.
+
 ## Your own sign-ins
 
 Calls through Claude Code or Codex count against your plans' limits and start a process each. The
@@ -461,6 +495,7 @@ open `http://localhost:5173`; it sends `/api` calls to the server.
 | `CROSSWISE_QUEUE_TASK_TOKENS`       | `5000000`                         | Tokens one queued task may spend, both models and both tries                                                                                                          |
 | `CROSSWISE_QUEUE_RUN_TOKENS`        | `30000000`                        | Tokens the queue may spend before it pauses itself                                                                                                                    |
 | `CROSSWISE_RULES_FILE`              | `~/.crosswise/command-rules.json` | Where the commands you allowed for good are kept                                                                                                                      |
+| `CROSSWISE_PUSH_FILE`               | `~/.crosswise/notifications.json` | Where the devices that get notifications, and the key they're sent with, are kept                                                                                     |
 | `CROSSWISE_PREVIEW_PORT`            | app port + 1                      | With `CROSSWISE_PROJECTS`, where the dev server preview listens, on the same host as the app                                                                          |
 | `CROSSWISE_TAILSCALE`               | none                              | This machine's Tailscale name, like `mac.tail1234.ts.net`, to reach Crosswise through `tailscale serve`; needs `CROSSWISE_TOKEN`                                      |
 | `CROSSWISE_TAILSCALE_USERS`         | none                              | Tailscale logins let in that way, comma-separated; needed with `CROSSWISE_TAILSCALE`                                                                                  |

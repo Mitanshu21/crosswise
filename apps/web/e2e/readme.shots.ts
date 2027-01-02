@@ -26,6 +26,8 @@ test.beforeEach(async ({ page }) => {
 
 test("home", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop");
+  // The notifications offer shows once per device, so the picture shows Home as it is after it.
+  await page.addInitScript(() => localStorage.setItem("crosswise.notifyHint", "1"));
   await page.goto("/#/");
   await expect(page.getByText("Add sign in with Google").first()).toBeVisible();
   await save(page, "home");
