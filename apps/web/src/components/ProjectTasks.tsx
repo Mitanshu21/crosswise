@@ -343,6 +343,8 @@ function rowLine(item: QueueItem): string {
   if (item.status === "testing") return "Running the tests";
   if (item.status === "reviewing")
     return `${vendorName[item.reviewer]} is reviewing the change${same ? " in a fresh session" : ""}`;
+  // Why it hasn't started, when it waits for a free place.
+  if (item.status === "queued" && item.note?.startsWith("Waiting:")) return item.note;
   if (item.status === "queued" && item.noReview)
     return `${vendorName[item.doer]} edits; no review, only the tests`;
   if (item.status === "queued")

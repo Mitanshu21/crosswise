@@ -723,7 +723,13 @@ async function queueRoute(
     } as Record<string, unknown>;
     return json(res, 200, queue.setSettings(text(body, "project"), settings as never));
   }
-  if (!first || ["git", "pause", "resume", "push", "settings"].includes(first)) {
+  if (first === "at-once" && !action && method === "PUT") {
+    const count = (await readJson(req)).count;
+    return json(res, 200, {
+      atOnce: queue.setAtOnce(typeof count === "number" ? count : Number.NaN),
+    });
+  }
+  if (!first || ["git", "pause", "resume", "push", "settings", "at-once"].includes(first)) {
     throw new HttpError(405, "Method not allowed");
   }
   const id = first;

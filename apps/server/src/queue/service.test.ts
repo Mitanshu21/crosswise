@@ -78,8 +78,9 @@ async function setup(
   agents: Partial<Record<Vendor, CodingAgent>>,
   reviews: string[] = [pass, pass, pass],
   extra: Partial<QueueServiceOptions> = {},
+  more: string[] = [],
 ) {
-  const processes = await ProcessManager.create({ projects: [project] });
+  const processes = await ProcessManager.create({ projects: [project, ...more] });
   const rules = new CommandRules(fileRuleStore(join(top, "rules.json")));
   await rules.load();
   const reviewers = {
@@ -120,6 +121,172 @@ const writes =
     writeFileSync(join(cwd, file), text);
     return `Wrote ${file}.`;
   };
+
+/** Another git project beside the first, with one commit. */
+function secondProject(name = "site"): string {
+  const dir = join(top, name);
+  mkdirSync(dir);
+  sh(dir, "init", "-q", "-b", "main");
+  sh(dir, "config", "user.email", "me@example.com");
+  sh(dir, "config", "user.name", "Me");
+  writeFileSync(join(dir, "README.md"), `# ${name}\n`);
+  sh(dir, "add", ".");
+  sh(dir, "commit", "-q", "-m", "Start");
+  return dir;
+}
+
+/** A script that waits until `open` is called, so a test can hold tasks mid-edit. */
+function gate() {
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const started: string[] = [];
+  const script: Script = async ({ cwd }) => {
+    started.push(cwd);
+    await opened;
+    writeFileSync(join(cwd, "done.txt"), "done\n");
+    return "Wrote done.txt.";
+  };
+  return { script, open: () => open(), started };
+}
+
+describe("tasks at once", () => {
+  it("runs tasks from different projects at the same time", async () => {
+    const other = secondProject();
+    const held = gate();
+    const { service, processes } = await setup(
+      { anthropic: new FakeAgent("anthropic", held.script) },
+      [pass, pass, pass],
+      {},
+      [other],
+    );
+    const [app, site] = processes.projects as [string, string];
+    const a = service.add(app, "Change the app");
+    const b = service.add(site, "Change the site");
+    await until(service, a.id, ["editing"]);
+    await until(service, b.id, ["editing"]);
+    for (let i = 0; i < 200 && held.started.length < 2; i++)
+      await new Promise((r) => setTimeout(r, 25));
+    // Both agents are at work before either finishes.
+    expect(held.started).toHaveLength(2);
+    expect(service.view()).toMatchObject({ atOnce: 3, maxAtOnce: 5 });
+    held.open();
+    expect((await until(service, a.id, ["ready", "parked"])).status).toBe("ready");
+    expect((await until(service, b.id, ["ready", "parked"])).status).toBe("ready");
+  });
+
+  it("runs tasks in the same project side by side, each in its own folder", async () => {
+    const held = gate();
+    const { service, project: folder } = await setup({
+      anthropic: new FakeAgent("anthropic", held.script),
+    });
+    const a = service.add(folder, "First change");
+    const b = service.add(folder, "Second change");
+    for (let i = 0; i < 200 && held.started.length < 2; i++)
+      await new Promise((r) => setTimeout(r, 25));
+    expect(new Set(held.started).size).toBe(2);
+    held.open();
+    const [x, y] = [
+      await until(service, a.id, ["ready", "parked"]),
+      await until(service, b.id, ["ready", "parked"]),
+    ];
+    expect([x.status, y.status]).toEqual(["ready", "ready"]);
+    expect(x.branch).not.toBe(y.branch);
+  });
+
+  it("holds the rest at the limit, says why, and starts one as soon as a task finishes", async () => {
+    const held = gate();
+    const { service, project: folder } = await setup({
+      anthropic: new FakeAgent("anthropic", held.script),
+    });
+    service.setAtOnce(1);
+    const a = service.add(folder, "First change");
+    const b = service.add(folder, "Second change");
+    await until(service, a.id, ["editing"]);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(service.get(b.id)).toMatchObject({
+      status: "queued",
+      note: "Waiting: a task is already running. It starts when one finishes.",
+    });
+    held.open();
+    await until(service, a.id, ["ready"]);
+    expect((await until(service, b.id, ["ready", "parked"])).status).toBe("ready");
+  });
+
+  it("starts waiting tasks at once when the limit goes up", async () => {
+    const held = gate();
+    const { service, project: folder } = await setup({
+      anthropic: new FakeAgent("anthropic", held.script),
+    });
+    service.setAtOnce(1);
+    service.add(folder, "First change");
+    const b = service.add(folder, "Second change");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(service.get(b.id)?.status).toBe("queued");
+    expect(service.setAtOnce(2)).toBe(2);
+    await until(service, b.id, ["editing"]);
+    expect(service.view().atOnce).toBe(2);
+    held.open();
+  });
+
+  it("refuses a limit outside 1 to 5, and keeps the one chosen across a restart", async () => {
+    const store = fileQueueStore(join(top, "queue.json"));
+    const { service } = await setup(
+      { anthropic: new FakeAgent("anthropic", writes("a", "a")) },
+      [],
+      { store },
+    );
+    for (const bad of [0, 6, 1.5, Number.NaN]) {
+      expect(() => service.setAtOnce(bad)).toThrow("Pick from 1 to 5 tasks at once");
+    }
+    service.setAtOnce(4);
+    await new Promise((r) => setTimeout(r, 50));
+    await service.close();
+    const { service: again } = await setup(
+      { anthropic: new FakeAgent("anthropic", writes("a", "a")) },
+      [],
+      { store },
+    );
+    expect(again.view().atOnce).toBe(4);
+  });
+
+  it("puts every running task back in line when the queue reaches its spend limit", async () => {
+    const held = gate();
+    const { service, project: folder } = await setup(
+      { anthropic: new FakeAgent("anthropic", held.script) },
+      [pass, pass],
+      { limits: { runTokens: 100 } },
+    );
+    const a = service.add(folder, "First change");
+    const b = service.add(folder, "Second change");
+    for (let i = 0; i < 200 && held.started.length < 2; i++)
+      await new Promise((r) => setTimeout(r, 25));
+    held.open();
+    for (const id of [a.id, b.id]) {
+      for (let i = 0; i < 400 && !service.get(id)?.note?.includes("spend limit"); i++) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(service.get(id)).toMatchObject({ status: "queued", attempts: [] });
+    }
+    expect(service.view().paused).toBe(true);
+  });
+
+  it("cancels one running task without touching the others, and stops them all on close", async () => {
+    const held = gate();
+    const { service, project: folder } = await setup({
+      anthropic: new FakeAgent("anthropic", held.script),
+    });
+    const a = service.add(folder, "First change");
+    const b = service.add(folder, "Second change");
+    for (let i = 0; i < 200 && held.started.length < 2; i++)
+      await new Promise((r) => setTimeout(r, 25));
+    service.cancel(a.id);
+    held.open();
+    expect((await until(service, a.id, ["cancelled"])).status).toBe("cancelled");
+    expect((await until(service, b.id, ["ready", "parked"])).status).toBe("ready");
+  });
+});
 
 describe("QueueService", () => {
   it("edits in a folder of its own, tests, reviews the real diff, and merges on request", async () => {
@@ -594,6 +761,8 @@ describe("QueueService", () => {
 
     const other = new FakeAgent("anthropic", writes("f.txt", "f\n"));
     const paused = await setup({ anthropic: other }, [pass, pass], { limits: { runTokens: 100 } });
+    // One at a time, so which task crosses the limit is known.
+    paused.service.setAtOnce(1);
     const a = paused.service.add(paused.project, "Add f.txt");
     const b = paused.service.add(paused.project, "Add g.txt");
     for (let i = 0; i < 400 && !paused.service.view().paused; i++) {
@@ -623,6 +792,7 @@ describe("QueueService", () => {
     // A limit crossed during a review lets that task finish, then the queue pauses.
     const third = new FakeAgent("anthropic", writes("j.txt", "j\n"));
     const later = await setup({ anthropic: third }, [pass, pass], { limits: { runTokens: 120 } });
+    later.service.setAtOnce(1);
     const c = later.service.add(later.project, "Add j.txt");
     const d = later.service.add(later.project, "Add k.txt");
     expect((await until(later.service, c.id, ["ready"])).usage).toEqual({

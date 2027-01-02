@@ -38,6 +38,8 @@ const queue = (patch: Partial<Queue> = {}): Queue => ({
   projects: ["/code/app"],
   doers: ["anthropic", "openai"],
   limits: { taskTokens: 5_000_000, runTokens: 30_000_000 },
+  atOnce: 3,
+  maxAtOnce: 5,
   ...patch,
 });
 
@@ -469,6 +471,26 @@ describe("ProjectTasks", () => {
     });
     expect(calls.some((c) => c.url === "/api/tasks")).toBe(true);
     expect(calls.some((c) => c.url === "/api/queue")).toBe(false);
+  });
+
+  it("says why a task in line hasn't started when the others fill every place", () => {
+    setup(
+      queue({
+        items: [
+          item({
+            id: "w",
+            ask: "Rename the button",
+            note: "Waiting: 3 tasks are already running. It starts when one finishes.",
+          }),
+          item({ id: "x", ask: "Next one" }),
+        ],
+      }),
+    );
+    expect(
+      screen.getByText("Waiting: 3 tasks are already running. It starts when one finishes."),
+    ).toBeTruthy();
+    // One just put in line, with room to start, says who does what.
+    expect(screen.getByText("Claude edits, GPT reviews")).toBeTruthy();
   });
 
   it("says plainly when a task wasn't reviewed, as chosen", () => {

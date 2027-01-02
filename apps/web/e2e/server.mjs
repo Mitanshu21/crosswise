@@ -129,6 +129,8 @@ function fresh() {
       projects: [shop],
       doers: ["anthropic", "openai"],
       limits: { taskTokens: 5_000_000, runTokens: 30_000_000 },
+      atOnce: 3,
+      maxAtOnce: 5,
     },
   };
   for (const saved of state.queue.items) stopFromNote(saved);
@@ -230,6 +232,14 @@ function api(req, res, url, data) {
     state.queue.items.push(added);
     send("queue", { kind: "queue", queue: state.queue });
     return json(res, 201, added);
+  }
+  if (path === "/queue/at-once" && method === "PUT") {
+    if (!Number.isInteger(data.count) || data.count < 1 || data.count > 5) {
+      return json(res, 400, { error: "Pick from 1 to 5 tasks at once" });
+    }
+    state.queue.atOnce = data.count;
+    send("queue", { kind: "queue", queue: state.queue });
+    return json(res, 200, { atOnce: data.count });
   }
   if (path === "/queue/settings" && method === "PUT") {
     const { project, ...settings } = data;
@@ -346,6 +356,13 @@ createServer(async (req, res) => {
   if (url.pathname === "/__ai") {
     const routes = await body(req);
     state.ai.sides = ["claude", "gpt"].map((id) => side(id, routes?.[id] ?? "subscription"));
+    return json(res, 200, { ok: true });
+  }
+  // Adds a queued coding task as the real queue would have it: { id, ask, status, note }.
+  if (url.pathname === "/__queue") {
+    const added = item({ createdAt: Date.now(), updatedAt: Date.now(), ...(await body(req)) });
+    state.queue.items.push(added);
+    send("queue", { kind: "queue", queue: state.queue });
     return json(res, 200, { ok: true });
   }
   // Puts a chat task to work and sends its agents' events, for the live office:

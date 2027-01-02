@@ -50,6 +50,8 @@ const queue = (items: QueueItem[]): QueueView => ({
   projects: ["/home/mit/shop", "/home/mit/blog"],
   doers: ["anthropic", "openai"],
   limits: { taskTokens: 1, runTokens: 10 },
+  atOnce: 3,
+  maxAtOnce: 5,
 });
 
 const projects: ProjectInfo[] = [

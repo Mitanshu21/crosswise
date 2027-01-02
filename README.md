@@ -18,8 +18,8 @@ reach it all from your phone over Tailscale.
 - **Commands in your projects.** Agents can run tests, builds and dev servers in folders you list.
 - **Live terminal and preview.** Watch each command's output as it runs, and open a dev server an
   agent started right inside the app, at desktop or phone width.
-- **A task queue.** Line up coding tasks; one agent works through them, each checked by tests
-  and the other model before you merge it.
+- **A task queue.** Give coding tasks in any project; up to three run at the same time, each in
+  its own folder and checked by tests and the other model before you merge it.
 - **Phone access over Tailscale.** Reach Crosswise from your phone on your own tailnet only,
   never the public internet.
 - **A workspace for your projects.** Home shows what needs you across every project; each project
@@ -194,10 +194,14 @@ task reads them, and only you can change them: nothing a model reads or writes c
 
 ## Task queue
 
-Add coding tasks one at a time, like a to-do list, and Crosswise works through them in order,
-one at a time, with the other vendor's model checking each one. It is on when at least one of
-Claude Code or Codex is signed in (`CROSSWISE_CLAUDE_CODE=1` or `CROSSWISE_CODEX=1`) and works in
-your project folders.
+Add coding tasks like a to-do list, in any of your projects, and Crosswise starts them in order,
+with the other vendor's model checking each one. Up to three run at the same time, across all
+projects, each in a folder of its own; pick from 1 to 5 in **Settings**, **Tasks at once**. More
+finish sooner but use your AI plan's limits faster. A task that waits for a free place says so.
+Tasks in the same project that change the same lines can conflict when you merge the second:
+Crosswise leaves your project as it was and offers to redo it on the latest code. It is on when
+at least one of Claude Code or Codex is signed in (`CROSSWISE_CLAUDE_CODE=1` or
+`CROSSWISE_CODEX=1`) and works in your project folders.
 
 For each task:
 
@@ -243,7 +247,7 @@ files and dependency lists are flagged on the task.
 
 Spend is capped in tokens, counted from what each CLI reports when it finishes. A task that
 passes `CROSSWISE_QUEUE_TASK_TOKENS` stops. When the queue passes
-`CROSSWISE_QUEUE_RUN_TOKENS` since you last resumed it, it pauses, and the task it was on waits to
+`CROSSWISE_QUEUE_RUN_TOKENS` since you last resumed it, it pauses, and the tasks it was on wait to
 start again. Cache reads count, so the numbers run high; the defaults, 5,000,000 and 30,000,000,
 are starting points to change, not estimates. The queue is kept in `~/.crosswise/queue.json`, and
 a task cut off by a restart starts again from its last commit.

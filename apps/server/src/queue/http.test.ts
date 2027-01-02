@@ -147,6 +147,23 @@ describe("/api/queue", () => {
     await until(call, second.body.id, "ready");
   });
 
+  it("sets how many tasks run at once, from 1 to 5", async () => {
+    const { call } = await start();
+    expect((await call("GET")).body).toMatchObject({ atOnce: 3, maxAtOnce: 5 });
+    expect(await call("PUT", "/at-once", { count: 2 })).toMatchObject({
+      status: 200,
+      body: { atOnce: 2 },
+    });
+    expect((await call("GET")).body.atOnce).toBe(2);
+    for (const count of [0, 9, "3", undefined]) {
+      expect(await call("PUT", "/at-once", { count })).toMatchObject({
+        status: 400,
+        body: { error: "Pick from 1 to 5 tasks at once" },
+      });
+    }
+    expect((await call("POST", "/at-once")).status).toBe(405);
+  });
+
   it("answers bad requests with the reason", async () => {
     const { call, project, base } = await start();
     expect(await call("POST", "", { project: "/etc", ask: "x" })).toMatchObject({

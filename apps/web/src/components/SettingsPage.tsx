@@ -1,5 +1,6 @@
 import type { Features } from "../api";
 import { AiSettings } from "./AiSettings";
+import { AtOnce } from "./AtOnce";
 import { CommandRulesPanel } from "./CommandRulesPanel";
 import { NotesPanel } from "./NotesPanel";
 import { QueueControls } from "./ProjectTasks";
@@ -23,6 +24,8 @@ export function SettingsPage({
           <div className="max-w-sm">
             <QueueControls />
           </div>
+          <h3 className="pt-2 text-sm font-medium">Tasks at once</h3>
+          <AtOnce />
         </section>
       )}
       <NotesPanel />

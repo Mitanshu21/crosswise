@@ -128,6 +128,8 @@ describe("reduce: keeping live agents honest", () => {
       projects: ["/app"],
       doers: ["openai"],
       limits: { taskTokens: 1, runTokens: 1 },
+      atOnce: 3,
+      maxAtOnce: 5,
     });
     let state = reduce(initialState, { type: "queue", queue: queue("editing") });
     state = reduce(state, {

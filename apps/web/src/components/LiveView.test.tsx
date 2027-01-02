@@ -313,6 +313,8 @@ describe("App live view", () => {
         projects: ["/app"],
         doers: ["anthropic"],
         limits: { taskTokens: 1, runTokens: 10 },
+        atOnce: 3,
+        maxAtOnce: 5,
       },
     });
     store.dispatch({
