@@ -239,6 +239,15 @@ if (env.CROSSWISE_QUEUE !== "0" && processes && rules && (claudeCode || codex)) 
     if (!Number.isInteger(number) || number < 1) fail(`${name} must be a whole number of tokens.`);
     return number;
   };
+  const count = (name: string) => {
+    const value = env[name];
+    if (value === undefined) return undefined;
+    const number = Number(value);
+    if (!Number.isFinite(number) || number < 0) fail(`${name} must be a number, 0 or more.`);
+    return number;
+  };
+  const minFreeGb = count("CROSSWISE_MIN_FREE_GB");
+  const keepDays = count("CROSSWISE_KEEP_FOLDERS_DAYS");
   const taskTokens = limit("CROSSWISE_QUEUE_TASK_TOKENS");
   const runTokens = limit("CROSSWISE_QUEUE_RUN_TOKENS");
   const home = join(homedir(), ".crosswise");
@@ -256,6 +265,8 @@ if (env.CROSSWISE_QUEUE !== "0" && processes && rules && (claudeCode || codex)) 
         ...(taskTokens ? { taskTokens } : {}),
         ...(runTokens ? { runTokens } : {}),
       },
+      ...(minFreeGb !== undefined ? { minFreeBytes: minFreeGb * 1024 ** 3 } : {}),
+      ...(keepDays !== undefined ? { keepDays } : {}),
       onChange: (view) => http?.broadcast({ kind: "queue", queue: view }),
     });
     await queue.restore();

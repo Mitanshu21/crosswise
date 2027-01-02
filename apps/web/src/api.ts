@@ -11,6 +11,7 @@ import type {
   ProjectSettings,
   QueueGit,
   QueueItem,
+  QueueStorage,
   QueueView,
   ReviewChoice,
   TaskChange,
@@ -224,6 +225,12 @@ export const api = {
       }),
     discard: (id: string) =>
       request<{ ok: true }>(`/queue/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    storage: () => request<QueueStorage>("/queue/storage"),
+    removeLeftover: (folder: string) =>
+      request<{ ok: true }>("/queue/storage/remove", {
+        method: "POST",
+        body: JSON.stringify({ folder }),
+      }),
     diff: (id: string) =>
       request<{ text: string; cut: boolean }>(`/queue/${encodeURIComponent(id)}/diff`),
     git: () => request<QueueGit>("/queue/git"),

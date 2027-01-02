@@ -729,7 +729,19 @@ async function queueRoute(
       atOnce: queue.setAtOnce(typeof count === "number" ? count : Number.NaN),
     });
   }
-  if (!first || ["git", "pause", "resume", "push", "settings", "at-once"].includes(first)) {
+  if (first === "storage") {
+    if (method === "GET" && !action) return json(res, 200, await queue.storage());
+    if (method === "POST" && action === "remove") {
+      const { folder } = await readJson(req);
+      if (typeof folder !== "string") throw new HttpError(400, "folder must be text");
+      await queue.removeLeftover(folder);
+      return json(res, 200, { ok: true });
+    }
+  }
+  if (
+    !first ||
+    ["git", "pause", "resume", "push", "settings", "at-once", "storage"].includes(first)
+  ) {
     throw new HttpError(405, "Method not allowed");
   }
   const id = first;

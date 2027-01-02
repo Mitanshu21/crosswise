@@ -1,7 +1,8 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, realpath, stat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { mkdir, readdir, realpath, rm, stat, statfs } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
   type AgentEventPayload,
   type CodingAgent,
@@ -45,6 +46,7 @@ import type {
   QueueState,
   QueueStatus,
   QueueStop,
+  QueueStorage,
   QueueView,
   QueueWait,
 } from "./types.js";
@@ -87,7 +89,43 @@ export interface QueueServiceOptions {
   onChange?: (view: QueueView) => void;
   /** How often blocked tasks are checked again. */
   recheckMs?: number;
+  /** New tasks wait while less than this many bytes are free for their folders. */
+  minFreeBytes?: number;
+  /** Days a stopped or cancelled task keeps its folder; 0 keeps it until removed. */
+  keepDays?: number;
+  /** Free bytes on the disk holding a folder; stands in for the real check in tests. */
+  freeSpace?: (folder: string) => Promise<number>;
+  /** Bytes a folder takes; stands in for du in tests. */
+  folderSize?: (folder: string) => Promise<number>;
+  /** Finished tasks kept in the list; 200 unless a test sets fewer. */
+  maxFinished?: number;
 }
+
+export const DEFAULT_MIN_FREE = 2 * 1024 ** 3;
+export const DEFAULT_KEEP_DAYS = 7;
+const DAY_MS = 24 * 60 * 60_000;
+
+/** Free bytes where the folder is, or at the nearest folder above it that exists. */
+async function freeBytes(folder: string): Promise<number> {
+  for (let at = folder; ; at = dirname(at)) {
+    try {
+      const info = await statfs(at);
+      return info.bavail * info.bsize;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || dirname(at) === at) throw error;
+    }
+  }
+}
+
+/** Bytes a folder takes on the disk, as du counts them; node_modules can hold many files. */
+const duBytes = (folder: string) =>
+  new Promise<number>((resolve, reject) => {
+    execFile("du", ["-sk", folder], { timeout: 60_000 }, (error, stdout) => {
+      const kb = Number(String(stdout).split("\t")[0]);
+      if (Number.isFinite(kb) && String(stdout).trim()) resolve(kb * 1024);
+      else reject(error ?? new Error(`du gave no size for ${folder}`));
+    });
+  });
 
 export class QueueError extends Error {
   override readonly name = "QueueError";
@@ -616,9 +654,14 @@ export class QueueService {
 
   #changed(): void {
     const finished = this.#state.items.filter((item) => FINISHED.has(item.status));
-    if (finished.length > MAX_FINISHED) {
-      const drop = new Set(finished.slice(0, finished.length - MAX_FINISHED));
+    const max = this.#options.maxFinished ?? MAX_FINISHED;
+    if (finished.length > max) {
+      const drop = new Set(finished.slice(0, finished.length - max));
       this.#state.items = this.#state.items.filter((item) => !drop.has(item));
+      // Their folders go with them, or nothing would ever remove them.
+      for (const item of drop) {
+        if (item.folder) void this.#lock(item.project, () => this.#removeFolder(item));
+      }
     }
     const saved = this.#away.length
       ? { ...this.#state, items: [...this.#state.items, ...this.#away] }
@@ -663,6 +706,107 @@ export class QueueService {
     if (waiting) this.#changed();
   }
 
+  /**
+   * Removes the folders of tasks stopped or cancelled longer ago than the person keeps them. The
+   * task stays in the list; Try again on a stopped one starts over.
+   */
+  async #sweep(): Promise<void> {
+    const keep = this.#options.keepDays ?? DEFAULT_KEEP_DAYS;
+    if (keep <= 0) return;
+    const before = this.#now() - keep * DAY_MS;
+    for (const item of this.#state.items) {
+      if (!item.folder || (item.status !== "parked" && item.status !== "cancelled")) continue;
+      if (item.updatedAt > before || this.#running.has(item.id)) continue;
+      await this.#lock(item.project, () => this.#removeFolder(item));
+      if (item.status === "parked") {
+        item.note = `${item.note ? `${item.note}\n\n` : ""}Its folder was removed after ${keep} days, so Try again starts over.`;
+      }
+      this.#changed();
+    }
+  }
+
+  /** What the task folders take on the disk, and the ones no task owns any more. */
+  async storage(): Promise<QueueStorage> {
+    const size = this.#options.folderSize ?? duBytes;
+    // A few at a time, so a long list doesn't start dozens of du runs at once.
+    let slots = 4;
+    const waiting: Array<() => void> = [];
+    const measure = async (folder: string) => {
+      if (slots > 0) slots--;
+      else await new Promise<void>((go) => waiting.push(go));
+      try {
+        return await size(folder).catch(() => null);
+      } finally {
+        // The slot goes straight to the next in line, or back to the pool.
+        const next = waiting.shift();
+        if (next) next();
+        else slots++;
+      }
+    };
+    const owned = this.#state.items.filter((item) => item.folder);
+    const mine = new Set([...owned, ...this.#away].map((item) => item.folder));
+    const leftover = (await this.#leftoverFolders()).filter((folder) => !mine.has(folder));
+    const [sizes, spare, free] = await Promise.all([
+      Promise.all(owned.map((item) => measure(item.folder as string))),
+      Promise.all(leftover.map(measure)),
+      (this.#options.freeSpace ?? freeBytes)(this.#options.worktrees).catch(() => null),
+    ]);
+    return {
+      folders: owned
+        .map((item, i) => ({
+          id: item.id,
+          project: item.project,
+          ask: item.ask,
+          status: item.status,
+          bytes: sizes[i] ?? null,
+          updatedAt: item.updatedAt,
+        }))
+        .sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0)),
+      leftover: leftover.map((folder, i) => ({ folder, bytes: spare[i] ?? null })),
+      free,
+      keepDays: this.#options.keepDays ?? DEFAULT_KEEP_DAYS,
+      minFree: this.#options.minFreeBytes ?? DEFAULT_MIN_FREE,
+    };
+  }
+
+  /** Task folders are made two levels down: <project>-<hash>/<task id>. */
+  async #leftoverFolders(): Promise<string[]> {
+    const root = this.#options.worktrees;
+    const found: string[] = [];
+    for (const group of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+      if (!group.isDirectory()) continue;
+      for (const entry of await readdir(join(root, group.name), { withFileTypes: true }).catch(
+        () => [],
+      )) {
+        if (entry.isDirectory()) found.push(join(root, group.name, entry.name));
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Removes a folder under the task folder root that no task owns, such as one left by a task
+   * that was dropped from the list. Nothing outside that root is ever touched.
+   */
+  async removeLeftover(folder: string): Promise<void> {
+    const root = await realpath(this.#options.worktrees).catch(() => this.#options.worktrees);
+    const real = await realpath(folder).catch(() => undefined);
+    const parts = real ? relative(root, real).split(sep) : [];
+    if (!real || parts.length !== 2 || parts.some((part) => !part || part === "..")) {
+      throw new QueueError(400, "That isn't a task folder Crosswise made");
+    }
+    const mine = [...this.#state.items, ...this.#away].some(
+      (item) => item.folder && (item.folder === folder || item.folder === real),
+    );
+    if (mine) throw new QueueError(409, "A task still uses that folder; remove the task instead");
+    // A worktree is taken out of its project's list too; anything else is only deleted.
+    const common = await git(real, ["rev-parse", "--git-common-dir"]).catch(() => "");
+    const repo = common.trim() ? dirname(resolve(real, common.trim())) : undefined;
+    if (repo) await git(repo, ["worktree", "remove", "--force", real]).catch(() => {});
+    await rm(real, { recursive: true, force: true });
+    if (repo) await git(repo, ["worktree", "prune"]).catch(() => {});
+  }
+
   /** Says why a task in line hasn't started. True when its note changed. */
   #waiting(item: QueueItem, limit: number): boolean {
     const note = `Waiting: ${limit === 1 ? "a task is" : `${limit} tasks are`} already running. It starts when one finishes.`;
@@ -673,6 +817,7 @@ export class QueueService {
 
   /** Puts blocked tasks back in line once what blocked them is fixed, or says what's left. */
   async #recheck(): Promise<void> {
+    await this.#sweep().catch((error) => console.error("[crosswise] folder clean-up:", error));
     for (const item of this.#state.items) {
       if (item.status !== "blocked" || !item.wait) continue;
       try {
@@ -693,6 +838,14 @@ export class QueueService {
    * nothing uncommitted, unless the person chose to start from the last commit without it.
    */
   async #waitFor(item: QueueItem): Promise<{ wait: QueueWait; seen?: string } | undefined> {
+    // A new folder needs room: a setup such as pnpm install can take gigabytes.
+    const need = this.#options.minFreeBytes ?? DEFAULT_MIN_FREE;
+    if (!item.folder && need > 0) {
+      const free = await (this.#options.freeSpace ?? freeBytes)(this.#options.worktrees).catch(
+        () => Number.POSITIVE_INFINITY,
+      );
+      if (free < need) return { wait: { kind: "disk", free, need } };
+    }
     // A folder just made with git init has nothing to branch from yet.
     if (!(await gitTest(item.project, ["rev-parse", "--verify", "-q", "HEAD"]))) {
       return { wait: { kind: "no-commits" } };
@@ -733,12 +886,15 @@ export class QueueService {
     const name = basename(item.project);
     const files = (n: number) => (n === 1 ? "file" : "files");
     const them = (n: number) => (n === 1 ? "it" : "them");
+    const gb = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GB`;
     const note =
-      wait.kind === "no-commits"
-        ? `${name} has no commits yet. Make a first commit, and the task starts by itself.`
-        : wait.kind === "no-branch"
-          ? `${name} isn't on a branch. Check one out, and the task starts by itself.`
-          : `${wait.count} ${files(wait.count)} in ${name} ${wait.count === 1 ? "isn't" : "aren't"} committed. Commit or stash ${them(wait.count)}, or start from the last commit without ${them(wait.count)}.${wait.changing ? ` ${wait.count === 1 ? "It keeps" : "They keep"} changing, so another app, such as an editor, a dev server or another agent, may be writing there.` : ""}`;
+      wait.kind === "disk"
+        ? `Only ${gb(wait.free)} is free on the disk, and a new task folder needs at least ${gb(wait.need)}. Free some space, such as old task folders under Settings, Storage, and the task starts by itself.`
+        : wait.kind === "no-commits"
+          ? `${name} has no commits yet. Make a first commit, and the task starts by itself.`
+          : wait.kind === "no-branch"
+            ? `${name} isn't on a branch. Check one out, and the task starts by itself.`
+            : `${wait.count} ${files(wait.count)} in ${name} ${wait.count === 1 ? "isn't" : "aren't"} committed. Commit or stash ${them(wait.count)}, or start from the last commit without ${them(wait.count)}.${wait.changing ? ` ${wait.count === 1 ? "It keeps" : "They keep"} changing, so another app, such as an editor, a dev server or another agent, may be writing there.` : ""}`;
     this.#set(item, "blocked", note, { wait });
   }
 

@@ -63,6 +63,7 @@ export function queueReason(item: QueueItem): string | undefined {
     }
     if (wait?.kind === "no-commits") return "No commits yet: make a first commit, and it starts";
     if (wait?.kind === "no-branch") return "No branch checked out: check one out, and it starts";
+    if (wait?.kind === "disk") return "Disk nearly full: free some space, and it starts";
     return firstLine;
   }
   if (item.status === "parked") {

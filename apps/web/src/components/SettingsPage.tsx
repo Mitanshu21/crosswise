@@ -4,6 +4,7 @@ import { AtOnce } from "./AtOnce";
 import { CommandRulesPanel } from "./CommandRulesPanel";
 import { NotesPanel } from "./NotesPanel";
 import { QueueControls } from "./ProjectTasks";
+import { StoragePanel } from "./StoragePanel";
 
 /** Your AIs, the notes they read, the queue's switch, and the commands allowed for good. */
 export function SettingsPage({
@@ -28,6 +29,7 @@ export function SettingsPage({
           <AtOnce />
         </section>
       )}
+      {features?.queue && <StoragePanel active={active} />}
       <NotesPanel />
       {features?.projects && <CommandRulesPanel projects={features.projects} active={active} />}
     </div>
