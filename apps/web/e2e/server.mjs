@@ -1,6 +1,7 @@
 // A stand-in Crosswise for the browser tests: it serves the built app and answers the API with
 // fixed data, so no model is ever called. It records each call for the tests to check, and
 // sends new chats and queue changes down the live stream the way the real server does.
+import { createECDH, createHash } from "node:crypto";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, join, normalize } from "node:path";
@@ -12,6 +13,12 @@ import { stopFromNote } from "../../server/dist/queue/service.js";
 const dist = fileURLToPath(new URL("../dist", import.meta.url));
 const port = Number(process.env.PORT ?? 4173);
 const shop = "/home/mit/shop";
+/** The key browsers subscribe with, a real P-256 public key as the real server has. */
+const pushKey = (() => {
+  const ecdh = createECDH("prime256v1");
+  ecdh.generateKeys();
+  return ecdh.getPublicKey("base64url");
+})();
 
 const types = {
   ".html": "text/html; charset=utf-8",
@@ -72,6 +79,8 @@ function fresh() {
     phoneShared: true,
     /** Free disk space and folders no task owns, for Settings, Storage. */
     storage: { free: 40 * 1024 ** 3, leftover: [] },
+    /** Devices that get notifications. */
+    pushDevices: [],
     ai: { canRestart: true, sides: [side("claude", "subscription"), side("gpt", "subscription")] },
     tasks: [
       task({}),
@@ -169,6 +178,7 @@ function api(req, res, url, data) {
           .map((s) => (s.id === "claude" ? "anthropic" : "openai")),
         brief: null,
         queue: true,
+        push: true,
         addProjects: true,
         projects: [shop],
       },
@@ -370,6 +380,32 @@ function api(req, res, url, data) {
       return s.savedKey ? { ...next, savedKey: s.savedKey } : next;
     });
     return;
+  }
+  if (path === "/push" && method === "GET") {
+    return json(res, 200, { key: pushKey, devices: state.pushDevices });
+  }
+  if (path === "/push/presence" && method === "POST") return json(res, 200, { ok: true });
+  if (path === "/push/devices" && method === "PUT") {
+    const id = createHash("sha256").update(data.subscription.endpoint).digest("hex").slice(0, 16);
+    const found = state.pushDevices.find((d) => d.id === id);
+    const device = {
+      id,
+      name: data.name,
+      kinds: data.kinds,
+      addedAt: found?.addedAt ?? Date.now(),
+    };
+    state.pushDevices = [...state.pushDevices.filter((d) => d.id !== id), device];
+    return json(res, 200, device);
+  }
+  const pushDevice = /^\/push\/devices\/([^/]+)(\/test)?$/.exec(path);
+  if (pushDevice) {
+    const device = state.pushDevices.find((d) => d.id === pushDevice[1]);
+    if (!device) return json(res, 404, { error: "That device no longer gets notifications" });
+    if (method === "DELETE") {
+      state.pushDevices = state.pushDevices.filter((d) => d !== device);
+      return json(res, 200, { ok: true });
+    }
+    if (method === "POST" && pushDevice[2]) return json(res, 200, device);
   }
   if (path.startsWith("/projects/changes")) return json(res, 200, { files: [], more: false });
   if (path === "/notes") return json(res, 200, { text: "", updatedAt: 0 });

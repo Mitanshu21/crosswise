@@ -3,10 +3,11 @@ import { AiSettings } from "./AiSettings";
 import { AtOnce } from "./AtOnce";
 import { CommandRulesPanel } from "./CommandRulesPanel";
 import { NotesPanel } from "./NotesPanel";
+import { NotificationsPanel } from "./NotificationsPanel";
 import { QueueControls } from "./ProjectTasks";
 import { StoragePanel } from "./StoragePanel";
 
-/** Your AIs, the notes they read, the queue's switch, and the commands allowed for good. */
+/** Your AIs, notifications, the notes, the queue's switch, and the commands allowed for good. */
 export function SettingsPage({
   features,
   active,
@@ -19,6 +20,7 @@ export function SettingsPage({
     <div className="mx-auto max-w-3xl space-y-10 px-4 py-6 md:px-8">
       <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
       <AiSettings />
+      {features?.push && <NotificationsPanel active={active} />}
       {features?.queue && (
         <section aria-label="Queue" className="space-y-3">
           <h2 className="text-sm font-medium">Coding queue</h2>

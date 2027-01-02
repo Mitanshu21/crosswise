@@ -20,6 +20,7 @@ import type { PhoneStatus } from "./phone.js";
 import type { PhoneAccess } from "./phone-access.js";
 import type { Preview } from "./preview.js";
 import { ProjectError, type ProjectInfo, type Projects } from "./projects.js";
+import { type Push, PushError } from "./push.js";
 import { QueueError, type QueueService, type QueueView } from "./queue/service.js";
 import type { StaticSite } from "./static.js";
 import type { TaskChange, TaskService, TaskView } from "./tasks.js";
@@ -71,6 +72,8 @@ export interface HttpOptions {
   restart?: () => void;
   /** Turns phone access on or off with a restart, at POST /api/phone/access. */
   phoneAccess?: PhoneAccess;
+  /** Devices that get notifications, added, tested and removed at /api/push. */
+  push?: Push;
 }
 
 export interface Features {
@@ -86,6 +89,8 @@ export interface Features {
   addProjects?: boolean;
   /** True when the task queue is on. */
   queue?: boolean;
+  /** True when devices can get notifications. */
+  push?: boolean;
   /** Where the dev server preview listens, and Crosswise's own ports it never shows. */
   preview?: {
     port: number;
@@ -369,6 +374,15 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
         // A fresh pass each time, for the frame and for opening it in its own tab.
         const ticket = preview.ticket();
         return json(res, 200, { port, ...(ticket ? { ticket } : {}) });
+      }
+    }
+
+    if (resource === "push" && options.push) {
+      try {
+        return await pushRoute(options.push, req, res, method, parts.slice(1));
+      } catch (error) {
+        if (error instanceof PushError) throw new HttpError(error.status, error.message);
+        throw error;
       }
     }
 
@@ -766,6 +780,39 @@ async function queueRoute(
     return json(res, 200, { ok: true });
   }
   throw new HttpError(405, "Method not allowed");
+}
+
+/** /api/push: the key a browser subscribes with, and the devices that get notifications. */
+async function pushRoute(
+  push: Push,
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  [what, id, action, ...rest]: string[],
+): Promise<void> {
+  if (method === "GET" && !what) {
+    return json(res, 200, { key: push.publicKey, devices: push.devices() });
+  }
+  if (method === "POST" && what === "presence" && !id) {
+    const { looking } = await readJson(req);
+    if (looking !== undefined && (typeof looking !== "string" || looking.length > 200)) {
+      throw new HttpError(400, "looking must be the id of the task the app shows");
+    }
+    push.present(looking);
+    return json(res, 200, { ok: true });
+  }
+  if (what === "devices" && !rest.length) {
+    if (method === "PUT" && !id) {
+      const body = await readJson(req);
+      return json(res, 200, await push.add(body.subscription, body.name, body.kinds));
+    }
+    if (method === "DELETE" && id && !action) {
+      if (!(await push.remove(id))) throw new HttpError(404, "No such device");
+      return json(res, 200, { ok: true });
+    }
+    if (method === "POST" && id && action === "test") return json(res, 200, await push.test(id));
+  }
+  throw new HttpError(404, "Not found");
 }
 
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
