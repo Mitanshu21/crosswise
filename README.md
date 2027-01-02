@@ -339,6 +339,24 @@ first start. Use one server per database. Notes and morning briefs are kept ther
 database a restart forgets briefs already run. Database tests run when
 `CROSSWISE_TEST_DATABASE_URL` points at a scratch database.
 
+## No telemetry
+
+Crosswise sends no telemetry, analytics or crash reports, and has no account or sign-up. The app
+in your browser talks only to your own Crosswise server. The server connects out only to do what
+you set up:
+
+- **Your AIs:** the Anthropic and OpenAI APIs when you use API keys, including a small check that a
+  key works when you save it or open **Settings**, **Your AIs**.
+- **GitHub,** only when `CROSSWISE_GITHUB_TOKEN` is set, and only to the repositories you list.
+- **Tailscale,** only through the `tailscale` program on this computer, for the phone guide and
+  when you turn phone access on or off.
+- **Notifications,** only after you turn them on for a device: each one goes, encrypted for that
+  device, to its browser's push service, as [Notifications](#notifications) says.
+
+The Claude Code and Codex programs that Crosswise runs for your plans are separate apps. They send
+what their own settings say, so check those if that matters to you. `pnpm install` and the first
+`pnpm start` download packages from the npm registry, as any Node project does.
+
 ## Security notes
 
 - **Commands run as you**, with your permissions, so an approved command can do anything you can.
