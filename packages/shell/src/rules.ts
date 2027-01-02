@@ -1,95 +1,34 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { matchesPattern, neverSaved, patternRisk } from "./commands.js";
 
 /** A command the person allowed to run in one folder without asking each time. */
 export interface CommandRule {
   id: string;
   /** The tool it was allowed for: a yes to run_command, which has a time limit, isn't one to start_process. */
   tool: string;
-  /** The real project folder, as ProcessManager.resolveCwd returns it. */
+  /** The real project folder, as ProcessManager.resolveCwd returns it, or * for every project. */
   cwd: string;
-  /** Matched exactly, after trimming. */
+  /** Matched exactly, after trimming; with `pattern`, a prefix such as `pnpm test *`. */
   command: string;
+  /** Set when `command` ends in * and covers any plain words after its fixed ones. */
+  pattern?: true;
   createdAt: number;
 }
 
-/** Plain words only: no pipes, redirects, quotes, variables, globs or hidden characters. */
-const PLAIN = /^[A-Za-z0-9_\-./:=@,+% ]+$/;
-
-/** A name inside the folder: no flag, no absolute path, no way up. */
-const NAME = /^[A-Za-z0-9_][A-Za-z0-9_:.@+-]*$/;
-const isName = (word: string | undefined) =>
-  word !== undefined && NAME.test(word) && !word.includes("..");
-
-/** Package scripts the project defines, which a person usually runs again and again. */
-const PACKAGE_SCRIPTS = new Set([
-  "test",
-  "t",
-  "build",
-  "lint",
-  "typecheck",
-  "check",
-  "dev",
-  "start",
-]);
-
-function packageCommand(args: readonly string[]): boolean {
-  let rest = args;
-  if (rest[0] === "--filter" || rest[0] === "-F") {
-    if (!isName(rest[1])) return false;
-    rest = rest.slice(2);
-  }
-  const [sub, script, ...extra] = rest;
-  if (extra.length > 0) return false;
-  if (sub === "run") return isName(script);
-  return PACKAGE_SCRIPTS.has(sub ?? "") && script === undefined;
-}
-
-/** Exactly one of `forms`, word for word. */
-const oneOf =
-  (...forms: string[]) =>
-  (args: readonly string[]) =>
-    forms.includes(args.join(" "));
-
-/**
- * The commands that can be allowed for good. Each takes almost no arguments, so a saved rule
- * can't carry a flag that writes elsewhere, loads outside code or reads outside the folder.
- * What they do still depends on the folder's own scripts, which the card says.
- */
-const ALLOWED: Record<string, (args: readonly string[]) => boolean> = {
-  pwd: oneOf(""),
-  ls: (args) => args.every(isName),
-  // Only these git commands, with no arguments: diff and show can run programs a repository's
-  // settings name.
-  git: oneOf("status", "log", "log --oneline"),
-  npm: packageCommand,
-  pnpm: packageCommand,
-  yarn: packageCommand,
-  cargo: oneOf("test", "build", "check", "clippy"),
-  go: oneOf("test ./...", "build ./...", "vet ./..."),
-  make: (args) => args.every(isName),
-  tsc: oneOf("--noEmit"),
-  vitest: oneOf("", "run"),
-  pytest: oneOf(""),
-};
-
 /**
  * Why a command must always ask, or undefined when it may be allowed for good. A rule replays
- * the exact command, so only a short list of build and test commands qualifies, written plainly.
+ * the exact command, one plain command with no shell syntax, so it can't carry another; those
+ * that delete, install, use the network, run as another user or reach outside the project never
+ * qualify.
  */
 export function riskOf(command: string): string | undefined {
-  const text = command.trim();
-  if (!PLAIN.test(text)) {
-    return "it uses shell syntax such as pipes, redirects, quotes or variables";
-  }
-  const [program = "", ...args] = text.split(/ +/);
-  const check = Object.hasOwn(ALLOWED, program) ? ALLOWED[program] : undefined;
-  if (!check?.(args)) {
-    return "only a few plain build and test commands, with no extra flags, can be allowed for good";
-  }
-  return undefined;
+  return neverSaved(command);
 }
+
+/** A rule's folder when it holds in every project. */
+export const EVERY_PROJECT = "*";
 
 export interface RuleStore {
   load(): Promise<CommandRule[]>;
@@ -131,7 +70,8 @@ function isRule(value: unknown): value is CommandRule {
     typeof v.tool === "string" &&
     typeof v.cwd === "string" &&
     typeof v.command === "string" &&
-    typeof v.createdAt === "number"
+    typeof v.createdAt === "number" &&
+    (v.pattern === undefined || v.pattern === true)
   );
 }
 
@@ -153,24 +93,42 @@ export class CommandRules {
     return this.#rules.map((rule) => ({ ...rule }));
   }
 
-  /** A rule saved by an older, looser check never lets a command through that now asks. */
+  /**
+   * True when a rule for this tool, in this folder or every project, covers the command. A rule
+   * saved by an older, looser check never lets a command through that now asks.
+   */
   allows(tool: string, cwd: string, command: string): boolean {
     const wanted = command.trim();
     if (riskOf(wanted)) return false;
     return this.#rules.some(
-      (rule) => rule.tool === tool && rule.cwd === cwd && rule.command === wanted,
+      (rule) =>
+        rule.tool === tool &&
+        (rule.cwd === cwd || rule.cwd === EVERY_PROJECT) &&
+        (rule.pattern ? matchesPattern(rule.command, wanted) : rule.command === wanted),
     );
   }
 
-  /** Throws for a risky command, which always asks. Adding one that exists returns it. */
-  add(tool: string, cwd: string, command: string): Promise<CommandRule> {
+  /**
+   * Throws for a risky command or pattern, which always asks. `cwd` is a project folder, or * for
+   * every project. Adding one that exists returns it.
+   */
+  add(
+    tool: string,
+    cwd: string,
+    command: string,
+    options: { pattern?: boolean } = {},
+  ): Promise<CommandRule> {
     const wanted = command.trim();
-    const risk = riskOf(wanted);
+    const risk = options.pattern ? patternRisk(wanted) : riskOf(wanted);
     if (risk) return Promise.reject(new Error(`This command always asks, because ${risk}`));
     if (!wanted) return Promise.reject(new Error("The command is empty"));
     return this.#change((rules) => {
       const existing = rules.find(
-        (rule) => rule.tool === tool && rule.cwd === cwd && rule.command === wanted,
+        (rule) =>
+          rule.tool === tool &&
+          rule.cwd === cwd &&
+          rule.command === wanted &&
+          Boolean(rule.pattern) === Boolean(options.pattern),
       );
       if (existing) return { next: rules, result: { ...existing } };
       const rule: CommandRule = {
@@ -178,6 +136,7 @@ export class CommandRules {
         tool,
         cwd,
         command: wanted,
+        ...(options.pattern ? { pattern: true as const } : {}),
         createdAt: this.options.now?.() ?? Date.now(),
       };
       return { next: [...rules, rule], result: { ...rule } };

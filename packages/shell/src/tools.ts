@@ -9,6 +9,15 @@ const MAX_OUTPUT = 12_000;
 const START_WATCH_MS = 2000;
 
 const command = z.string().trim().min(1).max(4000).describe("The shell command, run with /bin/sh");
+/** What the command does and why, shown to the person beside it when it asks. */
+export const purpose = z
+  .string()
+  .trim()
+  .max(200)
+  .optional()
+  .describe(
+    "One short sentence in plain words for the person approving it: what this command does and why, such as 'Starts the dev server so the new page can be checked'",
+  );
 const cwd = z
   .string()
   .min(1)
@@ -63,6 +72,7 @@ export function shellTools(manager: ProcessManager): Tool[] {
         readOnly: false,
         schema: z.object({
           command,
+          purpose,
           cwd,
           timeout_seconds: z
             .number()
@@ -94,7 +104,7 @@ export function shellTools(manager: ProcessManager): Tool[] {
         description: () =>
           `Starts a command that keeps running, such as a dev server, and returns its id and first output. The person approves each command.${folders()}`,
         readOnly: false,
-        schema: z.object({ command, cwd }),
+        schema: z.object({ command, purpose, cwd }),
         check: inProject,
       },
       async ({ command, cwd }, { signal, taskId }) => {

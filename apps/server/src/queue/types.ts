@@ -34,6 +34,8 @@ export interface QueueAttempt {
   refused: string[];
   /** Commands it asked to run that weren't allowed. */
   declined: string[];
+  /** Commands that ran without asking because of the project's approvals: Auto or Trusted. */
+  approved?: Array<{ command: string; by: "reviewer" | "trusted"; purpose?: string }>;
   /** How many of the person's additions it was given. */
   seen?: number;
 }
@@ -117,6 +119,8 @@ export interface ProjectSettings {
   review?: "always" | "none";
   /** "same" has the AI that made a change review it, in a fresh session, not the other AI. */
   reviewer?: "same";
+  /** How commands are approved, in its chats and tasks. Left out, each one asks. */
+  approvals?: "auto" | "trusted";
 }
 
 export interface QueueState {

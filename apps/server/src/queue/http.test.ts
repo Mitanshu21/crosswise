@@ -124,6 +124,10 @@ describe("/api/queue", () => {
 
   it("sets each project's commands and pauses and resumes the queue", async () => {
     const { call, project, changes } = await start();
+    expect(
+      (await call("PUT", "/settings", { project, test: "true", approvals: "trusted" })).body,
+    ).toEqual({ test: "true", approvals: "trusted" });
+    expect((await call("PUT", "/settings", { project, approvals: "always" })).status).toBe(400);
     expect((await call("PUT", "/settings", { project, test: "true" })).body).toEqual({
       test: "true",
     });

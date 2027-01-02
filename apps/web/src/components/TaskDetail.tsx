@@ -8,6 +8,7 @@ import { Markdown } from "./Markdown";
 import {
   Button,
   NoReviewBadge,
+  RanWithoutAsking,
   SameAiBadge,
   StatusBadge,
   taskTitle,
@@ -87,6 +88,8 @@ export function TaskDetail({ task }: { task: TaskView }) {
       {approvals.map((approval) => (
         <ApprovalCard key={approval.id} approval={approval} />
       ))}
+
+      <RanWithoutAsking list={task.approved ?? []} reviewer={task.reviewer} />
 
       {running && approvals.length === 0 && (
         <p className="flex items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">

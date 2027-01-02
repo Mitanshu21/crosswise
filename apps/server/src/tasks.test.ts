@@ -505,9 +505,9 @@ describe("TaskService", () => {
       policy: {
         preApproved: async () => false,
         standing: async () => ({ folder: "/repo" }),
-        remember: async (tool, input) => {
+        remember: async (tool, input, _folder, how) => {
           if (refuse) throw new Error("This command always asks, because x");
-          remembered.push([tool, input]);
+          remembered.push([tool, input, how]);
         },
       },
     });
@@ -518,9 +518,117 @@ describe("TaskService", () => {
     await expect(tasks.answer(approval?.id ?? "", true, true)).rejects.toThrow(/always asks/);
     expect(tasks.approvals()).toHaveLength(1);
     refuse = false;
-    expect(await tasks.answer(approval?.id ?? "", true, true)).toBe(true);
-    expect(remembered).toEqual([["run_command", { command: "pnpm dev" }]]);
+    expect(await tasks.answer(approval?.id ?? "", true, { pattern: true, everywhere: false })).toBe(
+      true,
+    );
+    expect(remembered).toEqual([
+      ["run_command", { command: "pnpm dev" }, { pattern: true, everywhere: false }],
+    ]);
     await tasks.idle();
+  });
+
+  it("in Auto runs a command the reviewer passes, in Trusted any safe one, and asks for the rest", async () => {
+    const revise = JSON.stringify({
+      verdict: "revise",
+      issues: [{ claim: "node other.js", problem: "Not needed for the ask", evidence: "ask" }],
+      confidence: 0.8,
+    });
+    const ran: string[] = [];
+    const run: Tool = {
+      ...send,
+      name: "run_command",
+      run: async (input) => {
+        ran.push((input as { command: string }).command);
+        return "ok";
+      },
+    };
+    let mode: "ask" | "auto" | "trusted" = "auto";
+    const call = (id: string, command: string, purpose?: string) => ({
+      toolCalls: [{ id, name: "run_command", input: { command, ...(purpose ? { purpose } : {}) } }],
+    });
+    const tasks = new TaskService({
+      bus: new EventBus(),
+      providers: {
+        anthropic: new ScriptedToolProvider("anthropic", [
+          call("c1", "node seed.js", "Seeds the test data"),
+          call("c2", "node other.js"),
+          call("c3", "node third.js"),
+          call("c4", "rm -rf build"),
+          { text: "Done" },
+        ]),
+        // Reviews: c1, c2, c4 for its card, then the answer. Trusted skips c3's review.
+        openai: new ScriptedToolProvider("openai", [], [pass, revise, pass, pass]),
+      },
+      tools: [run],
+      policy: {
+        preApproved: async () => false,
+        standing: async (_tool, input) => ({
+          folder: "/repo/app",
+          project: "/repo",
+          ...((input as { command: string }).command.startsWith("rm")
+            ? { risk: "rm deletes files" }
+            : {}),
+        }),
+        remember: async () => {},
+      },
+      approvalsFor: (project) => (project === "/repo" ? mode : "ask"),
+    });
+    const task = tasks.create("Seed the data", "anthropic");
+    // c2: the reviewer asked for changes, so the person is asked.
+    await until(() => tasks.approvals().length === 1);
+    expect(tasks.approvals()[0]?.input).toEqual({ command: "node other.js" });
+    mode = "trusted"; // Changed while the task waits: the next command goes by it.
+    await tasks.answer(tasks.approvals()[0]?.id ?? "", true);
+    // c4 always asks, even in Trusted.
+    await until(() => tasks.approvals()[0]?.input !== undefined && ran.length === 3);
+    await until(() => tasks.approvals().length === 1);
+    expect(tasks.approvals()[0]?.input).toEqual({ command: "rm -rf build" });
+    await tasks.answer(tasks.approvals()[0]?.id ?? "", false);
+    await tasks.idle();
+    expect(ran).toEqual(["node seed.js", "node other.js", "node third.js"]);
+    expect(tasks.get(task.id)?.approved).toEqual([
+      {
+        tool: "run_command",
+        command: "node seed.js",
+        purpose: "Seeds the test data",
+        by: "reviewer",
+        at: expect.any(Number),
+      },
+      { tool: "run_command", command: "node third.js", by: "trusted", at: expect.any(Number) },
+    ]);
+    expect(tasks.get(task.id)?.error).toBeUndefined();
+    expect(tasks.get(task.id)?.status).toBe("done");
+  });
+
+  it("asks in Auto when the reviewer isn't sure enough, or couldn't review", async () => {
+    const unsure = JSON.stringify({ verdict: "pass", issues: [], confidence: 0.6 });
+    const run: Tool = { ...send, name: "run_command" };
+    const tasks = new TaskService({
+      bus: new EventBus(),
+      providers: {
+        anthropic: new ScriptedToolProvider("anthropic", [
+          { toolCalls: [{ id: "c1", name: "run_command", input: { command: "node a.js" } }] },
+          { toolCalls: [{ id: "c2", name: "run_command", input: { command: "node b.js" } }] },
+          { text: "Done" },
+        ]),
+        openai: new ScriptedToolProvider("openai", [], [unsure, "not json", "still not", pass]),
+      },
+      tools: [run],
+      policy: {
+        preApproved: async () => false,
+        standing: async () => ({ folder: "/repo", project: "/repo" }),
+        remember: async () => {},
+      },
+      approvalsFor: () => "auto",
+    });
+    const task = tasks.create("Run them", "anthropic");
+    await until(() => tasks.approvals().length === 1);
+    await tasks.answer(tasks.approvals()[0]?.id ?? "", true);
+    await until(() => tasks.approvals().length === 1);
+    expect(tasks.approvals()[0]?.input).toEqual({ command: "node b.js" });
+    await tasks.answer(tasks.approvals()[0]?.id ?? "", true);
+    await tasks.idle();
+    expect(tasks.get(task.id)?.approved).toBeUndefined();
   });
 
   it("refuses a second answer while Always allow here is being saved", async () => {

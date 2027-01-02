@@ -571,6 +571,104 @@ describe("QueueService", () => {
     expect(item.attempts[0]?.declined).toEqual(["cat ~/.ssh/id_rsa"]);
   });
 
+  it("runs plain reads in the task's own folder without a rule, and refuses reads outside", async () => {
+    const outputs: string[] = [];
+    const agent = new FakeAgent("anthropic", async ({ cwd, callTool }) => {
+      writeFileSync(join(cwd, "a.txt"), "a\n");
+      for (const command of [
+        "cat README.md",
+        "git status --short",
+        "grep -rn App .",
+        "cat ../README.md",
+        "ls | sh",
+        "rm a.txt",
+      ]) {
+        const result = await callTool({ name: "run_command", input: { command } });
+        outputs.push(`${result.isError}:${result.content}`);
+      }
+      return "Done.";
+    });
+    const { service, project: folder } = await setup({ anthropic: agent });
+    const { id } = service.add(folder, "Add a.txt");
+    const item = await until(service, id, ["ready", "parked"]);
+    expect(outputs[0]).toMatch(/^false:The command exited with code 0\.\n# App/);
+    expect(outputs[1]).toMatch(/^false:The command exited with code 0\.\n\?\? a\.txt/);
+    expect(outputs[2]).toMatch(/^false:The command exited with code 0\.\n\.\/README\.md:1:# App/);
+    expect(outputs.slice(3).every((output) => output.startsWith("true:Not allowed here"))).toBe(
+      true,
+    );
+    expect(item.attempts[0]?.declined).toEqual(["cat ../README.md", "ls | sh", "rm a.txt"]);
+    expect(item.status).toBe("ready");
+  });
+
+  it("in Auto, runs a command the reviewer finds safe, and in Trusted any that doesn't always ask", async () => {
+    const revise = JSON.stringify({
+      verdict: "revise",
+      issues: [{ claim: "touch", problem: "not needed", evidence: "ask" }],
+      confidence: 0.8,
+    });
+    const unsure = JSON.stringify({ verdict: "pass", issues: [], confidence: 0.5 });
+    const outputs: string[] = [];
+    let service!: QueueService;
+    let folder = "";
+    const agent = new FakeAgent("anthropic", async ({ cwd, callTool }) => {
+      writeFileSync(join(cwd, "a.txt"), "a\n");
+      const run = async (command: string, purpose?: string) => {
+        const result = await callTool({
+          name: "run_command",
+          input: { command, ...(purpose ? { purpose } : {}) },
+        });
+        outputs.push(`${result.isError ? "no" : "ran"} ${command}`);
+      };
+      await run("node -e 1", "Checks that node runs");
+      await run("touch b.txt");
+      await run("node -e 2");
+      await run("rm a.txt");
+      // Changed while the task runs: the next command goes by it.
+      service.setSettings(folder, { approvals: "trusted" });
+      await run("touch c.txt");
+      await run("rm a.txt");
+      return "Done.";
+    });
+    const set = await setup({ anthropic: agent }, [pass, revise, unsure, pass]);
+    service = set.service;
+    folder = set.project;
+    service.setSettings(folder, { approvals: "auto" });
+    expect(service.approvalsFor(folder)).toBe("auto");
+    const { id } = service.add(folder, "Add a.txt");
+    const item = await until(service, id, ["ready", "parked"]);
+    expect(outputs).toEqual([
+      "ran node -e 1",
+      "no touch b.txt",
+      "no node -e 2",
+      "no rm a.txt",
+      "ran touch c.txt",
+      "no rm a.txt",
+    ]);
+    expect(item.attempts[0]?.approved).toEqual([
+      { command: "node -e 1", by: "reviewer", purpose: "Checks that node runs" },
+      { command: "touch c.txt", by: "trusted" },
+    ]);
+    expect(item.attempts[0]?.declined).toEqual([
+      "touch b.txt",
+      "node -e 2",
+      "rm a.txt",
+      "rm a.txt",
+    ]);
+    // Three commands reviewed, and the change; rm always asks, so it wasn't even reviewed.
+    const reviews = set.reviewers.openai.requests.map((r) => r.messages[0]?.content ?? "");
+    expect(reviews).toHaveLength(4);
+    expect(reviews[0]).toContain('"command":"node -e 1","purpose":"Checks that node runs"');
+    expect(item.usage.inputTokens).toBeGreaterThan(0);
+    expect(item.status).toBe("ready");
+    expect(() => service.setSettings(folder, { approvals: "yolo" as "auto" })).toThrow(
+      "approvals must be ask, auto or trusted",
+    );
+    service.setSettings(folder, { approvals: "ask" });
+    expect(service.approvalsFor(folder)).toBe("ask");
+    expect(service.view().settings[folder]).toEqual({});
+  });
+
   it("gives an agent that can't read files Crosswise's read tools, held to its folder", async () => {
     const seen: string[] = [];
     const agent = new FakeAgent(
