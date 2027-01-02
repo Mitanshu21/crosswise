@@ -115,6 +115,8 @@ export interface QueueState {
   pauseNote?: string;
   /** Tokens spent since the queue was last started or resumed. */
   runTokens: number;
+  /** How many tasks run at the same time, across all projects; left out, the default. */
+  atOnce?: number;
 }
 
 /** The queue as the app sees it. */
@@ -124,6 +126,9 @@ export interface QueueView extends QueueState {
   /** The vendors that can do a task. */
   doers: Vendor[];
   limits: { taskTokens: number; runTokens: number };
+  /** How many tasks run at the same time, and the most that can be chosen. */
+  atOnce: number;
+  maxAtOnce: number;
 }
 
 export interface ProjectGit {

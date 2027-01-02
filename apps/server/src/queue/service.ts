@@ -106,6 +106,14 @@ export const DEFAULT_LIMITS: QueueLimits = {
   commandMs: 15 * 60_000,
 };
 
+/**
+ * Tasks that run at the same time, across all projects, unless the person picks another number.
+ * Each has its own folder, so they don't get in each other's way; the limit keeps an AI plan's
+ * rate limits and the computer's processes in check (each task runs its setup and tests).
+ */
+export const DEFAULT_AT_ONCE = 3;
+export const MAX_AT_ONCE = 5;
+
 const MAX_ASK = 4000;
 const MAX_COMMAND = 500;
 const MAX_DIFF = 60_000;
@@ -137,7 +145,7 @@ const READ_TOOLS_NOTE =
   "\nRead and search files with the read_file, list_files and search tools, and edit them with your patch tool.";
 
 /**
- * Runs queued coding tasks one at a time. Each gets its own git folder and branch; a coding agent
+ * Runs queued coding tasks, a few at a time across all projects. Each gets its own git folder and branch; a coding agent
  * edits there, the project's tests run, and the other vendor's model reviews the real diff. A
  * task that fails is sent back once; failing again parks it. Merging and pushing wait for the
  * person.
@@ -150,7 +158,7 @@ export class QueueService {
   readonly #projects = new Map<string, string>();
   /** Saved tasks of projects not here now, kept so a folder that comes back brings them back. */
   #away: QueueItem[] = [];
-  #running: { id: string; controller: AbortController; done: Promise<void> } | undefined;
+  readonly #running = new Map<string, { controller: AbortController; done: Promise<void> }>();
   /** Serializes git work on each project, so a merge never crosses a task being set up. */
   readonly #locks = new Map<string, Promise<unknown>>();
   /** What a blocked task's uncommitted files looked like last time, to tell when they keep changing. */
@@ -235,7 +243,28 @@ export class QueueService {
       projects: [...this.#projects.keys()],
       doers: this.#doers(),
       limits: { taskTokens: this.#limits.taskTokens, runTokens: this.#limits.runTokens },
+      atOnce: this.#atOnce(),
+      maxAtOnce: MAX_AT_ONCE,
     });
+  }
+
+  /** Sets how many tasks run at the same time. More start at once if there's room now. */
+  setAtOnce(count: number): number {
+    if (!Number.isInteger(count) || count < 1 || count > MAX_AT_ONCE) {
+      throw new QueueError(400, `Pick from 1 to ${MAX_AT_ONCE} tasks at once`);
+    }
+    if (count === DEFAULT_AT_ONCE) delete this.#state.atOnce;
+    else this.#state.atOnce = count;
+    this.#changed();
+    this.#kick();
+    return count;
+  }
+
+  #atOnce(): number {
+    const n = this.#state.atOnce;
+    return n !== undefined && Number.isInteger(n) && n >= 1 && n <= MAX_AT_ONCE
+      ? n
+      : DEFAULT_AT_ONCE;
   }
 
   /** True when the project is set to have the same AI review its own work. */
@@ -350,8 +379,9 @@ export class QueueService {
   /** Stops a running task, or takes a waiting one out of line. Its folder stays. */
   cancel(id: string): void {
     const item = this.#find(id);
-    if (this.#running?.id === id) {
-      this.#running.controller.abort(new Error("Cancelled"));
+    const running = this.#running.get(id);
+    if (running) {
+      running.controller.abort(new Error("Cancelled"));
       return;
     }
     if (item.status !== "queued" && item.status !== "blocked") {
@@ -376,7 +406,7 @@ export class QueueService {
   /** Removes a task that isn't running from the list, with its folder and branch. */
   async discard(id: string): Promise<void> {
     const item = this.#find(id);
-    if (this.#running?.id === id || item.status === "queued") {
+    if (this.#running.has(id) || item.status === "queued") {
       throw new QueueError(409, "Cancel the task first");
     }
     await this.#lock(item.project, () => this.#removeFolder(item));
@@ -478,13 +508,13 @@ export class QueueService {
     return { projects, items };
   }
 
-  /** Stops the running task and waits for it; the task goes back in line for next time. */
+  /** Stops the running tasks and waits for them; they go back in line for next time. */
   async close(): Promise<void> {
     this.#closed = true;
     if (this.#timer) clearInterval(this.#timer);
-    const running = this.#running;
-    running?.controller.abort(new Error("Crosswise is stopping"));
-    await running?.done;
+    const running = [...this.#running.values()];
+    for (const run of running) run.controller.abort(new Error("Crosswise is stopping"));
+    await Promise.all(running.map((run) => run.done));
     await this.#options.store?.save(this.#state).catch(() => {});
   }
 
@@ -544,17 +574,36 @@ export class QueueService {
     return run;
   }
 
-  /** Starts the next task in line, unless one is running or the queue is paused. */
+  /**
+   * Starts tasks in line, oldest first, while fewer than the limit run, whatever their project.
+   * Those left waiting say why.
+   */
   #kick(): void {
-    if (this.#running || this.#state.paused || this.#closed) return;
-    const item = this.#state.items.find((i) => i.status === "queued");
-    if (!item) return;
-    const controller = new AbortController();
-    const done = this.#run(item, controller.signal).finally(() => {
-      this.#running = undefined;
-      this.#kick();
-    });
-    this.#running = { id: item.id, controller, done };
+    if (this.#state.paused || this.#closed) return;
+    const limit = this.#atOnce();
+    let waiting = false;
+    for (const item of this.#state.items) {
+      if (item.status !== "queued" || this.#running.has(item.id)) continue;
+      if (this.#running.size >= limit) {
+        waiting = this.#waiting(item, limit) || waiting;
+        continue;
+      }
+      const controller = new AbortController();
+      const done = this.#run(item, controller.signal).finally(() => {
+        this.#running.delete(item.id);
+        this.#kick();
+      });
+      this.#running.set(item.id, { controller, done });
+    }
+    if (waiting) this.#changed();
+  }
+
+  /** Says why a task in line hasn't started. True when its note changed. */
+  #waiting(item: QueueItem, limit: number): boolean {
+    const note = `Waiting: ${limit === 1 ? "a task is" : `${limit} tasks are`} already running. It starts when one finishes.`;
+    if (item.note === note) return false;
+    item.note = note;
+    return true;
   }
 
   /** Puts blocked tasks back in line once what blocked them is fixed, or says what's left. */

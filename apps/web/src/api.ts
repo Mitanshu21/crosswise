@@ -216,6 +216,12 @@ export const api = {
       request<{ text: string; cut: boolean }>(`/queue/${encodeURIComponent(id)}/diff`),
     git: () => request<QueueGit>("/queue/git"),
     pause: () => request<{ ok: true }>("/queue/pause", { method: "POST" }),
+    /** How many tasks run at the same time, across all projects. */
+    atOnce: (count: number) =>
+      request<{ atOnce: number }>("/queue/at-once", {
+        method: "PUT",
+        body: JSON.stringify({ count }),
+      }),
     resume: () => request<{ ok: true }>("/queue/resume", { method: "POST" }),
     push: (project: string) =>
       request<{ ok: true }>("/queue/push", { method: "POST", body: JSON.stringify({ project }) }),
