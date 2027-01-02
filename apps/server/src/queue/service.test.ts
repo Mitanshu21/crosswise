@@ -1064,3 +1064,176 @@ describe("QueueService", () => {
     expect(later.view().projects).toEqual([first.project]);
   });
 });
+
+/** An edit that waits until `open`, or stops when it's cut short, like a real CLI. */
+function held() {
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  let calls = 0;
+  const script: Script = async ({ cwd, signal }) => {
+    calls++;
+    if (calls === 1) {
+      writeFileSync(join(cwd, "half.txt"), "half\n");
+      await new Promise<void>((resolve, reject) => {
+        void opened.then(resolve);
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }
+    writeFileSync(join(cwd, "done.txt"), `try ${calls}\n`);
+    return `Wrote done.txt, try ${calls}.`;
+  };
+  return { script, open: () => open() };
+}
+
+describe("adding to a task", () => {
+  it("edits a task that hasn't started, and not one that has", async () => {
+    const hold = held();
+    const { service, project: folder } = await setup(
+      { anthropic: new FakeAgent("anthropic", hold.script) },
+      [pass],
+    );
+    service.setAtOnce(1);
+    const first = service.add(folder, "First");
+    const second = service.add(folder, "Second");
+    await until(service, first.id, ["editing"]);
+    expect(service.edit(second.id, "  Second, in blue  ").ask).toBe("Second, in blue");
+    expect(() => service.edit(first.id, "Other")).toThrow(/add what changed instead/);
+    expect(() => service.edit(second.id, "   ")).toThrow(/empty/);
+    hold.open();
+    await until(service, first.id, ["ready"]);
+  });
+
+  it("gives a waiting task what was added when it starts", async () => {
+    const agent = new FakeAgent("anthropic", writes("a.txt", "a\n"));
+    const { service, project: folder } = await setup({ anthropic: agent }, [pass]);
+    service.pause();
+    const item = service.add(folder, "Add a.txt");
+    await service.addMore(item.id, "Make it say a twice");
+    service.resume();
+    const done = await until(service, item.id, ["ready", "parked"]);
+    expect(done.status).toBe("ready");
+    expect(agent.requests[0]?.prompt).toContain("Make it say a twice");
+    expect(agent.requests[0]?.prompt).not.toContain("You had started");
+    expect(done.more?.map((more) => more.text)).toEqual(["Make it say a twice"]);
+  });
+
+  it("stops a running edit and starts again with what was added, keeping the work so far", async () => {
+    const hold = held();
+    const agent = new FakeAgent("anthropic", hold.script);
+    const { service, reviewers, project: folder } = await setup({ anthropic: agent }, [pass]);
+    const item = service.add(folder, "Write done.txt");
+    for (let i = 0; i < 200 && agent.requests.length < 1; i++)
+      await new Promise((r) => setTimeout(r, 25));
+    await service.addMore(item.id, "Also keep half.txt");
+    const done = await until(service, item.id, ["ready", "parked"]);
+    expect(done.status).toBe("ready");
+    expect(agent.requests).toHaveLength(2);
+    const prompt = agent.requests[1]?.prompt ?? "";
+    expect(prompt).toContain("Also keep half.txt");
+    expect(prompt).toContain("You had started on it");
+    // The cut try doesn't count: one try, not "sent back once".
+    expect(done.attempts).toHaveLength(1);
+    expect(done.attempts[0]?.seen).toBe(1);
+    expect(readFileSync(join(done.folder as string, "half.txt"), "utf8")).toBe("half\n");
+    // The reviewer checks the change against the task and what was added.
+    const reviewed = JSON.stringify(reviewers.openai.requests.at(-1));
+    expect(reviewed).toContain("Also keep half.txt");
+  });
+
+  it("stops a review in progress and edits again with what was added", async () => {
+    let release = () => {};
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const agent = new FakeAgent("anthropic", writes("a.txt", "a\n"));
+    const { service, reviewers, project: folder } = await setup({ anthropic: agent }, [pass, pass]);
+    const review = reviewers.openai;
+    const original = review.complete.bind(review);
+    let calls = 0;
+    review.complete = async (request) => {
+      if (++calls === 1) await slow;
+      return original(request);
+    };
+    const item = service.add(folder, "Add a.txt");
+    await until(service, item.id, ["reviewing"]);
+    await service.addMore(item.id, "Name it b.txt instead");
+    release();
+    const done = await until(service, item.id, ["ready", "parked"]);
+    expect(done.status).toBe("ready");
+    expect(agent.requests).toHaveLength(2);
+    expect(agent.requests[1]?.prompt).toContain("Name it b.txt instead");
+    expect(done.attempts).toHaveLength(1);
+  });
+
+  it("reopens a ready task for more, in its own folder, with two more tries", async () => {
+    const agent = new FakeAgent("anthropic", ({ cwd }, call) => {
+      writeFileSync(join(cwd, "a.txt"), `try ${call}\n`);
+      return `Try ${call}.`;
+    });
+    const { service, project: folder } = await setup({ anthropic: agent }, [
+      revise,
+      pass,
+      revise,
+      pass,
+    ]);
+    const item = service.add(folder, "Add a.txt");
+    const first = await until(service, item.id, ["ready", "parked"]);
+    expect(first.status).toBe("ready");
+    expect(first.attempts).toHaveLength(2);
+    const reopened = await service.addMore(item.id, "Put a line at the end");
+    expect(["queued", "editing"]).toContain(reopened.status);
+    await until(service, item.id, ["editing", "testing", "reviewing"]);
+    await expect(service.merge(item.id)).rejects.toThrow(/Only a ready task/);
+    const done = await until(service, item.id, ["ready", "parked"]);
+    // A fresh round: it was sent back once more and still got its second try.
+    expect(done.status).toBe("ready");
+    expect(done.attempts).toHaveLength(4);
+    expect(done.folder).toBe(first.folder);
+    expect(agent.requests[2]?.prompt).toContain("was done before");
+    expect(agent.requests[2]?.prompt).toContain("Put a line at the end");
+    expect((await service.merge(item.id)).status).toBe("merged");
+    expect(readFileSync(join(folder, "a.txt"), "utf8")).toBe("try 4\n");
+  });
+
+  it("takes one more round when something is added as the last try finishes", async () => {
+    const agent = new FakeAgent("anthropic", writes("a.txt", "a\n"));
+    let id = "";
+    let added = false;
+    const { service, project: folder } = await setup({ anthropic: agent }, [pass, pass], {
+      onChange: (view) => {
+        const item = view.items.find((i) => i.id === id);
+        if (!added && item?.status === "ready") {
+          added = true;
+          void service.addMore(id, "One more thing");
+        }
+      },
+    });
+    id = service.add(folder, "Add a.txt").id;
+    await until(service, id, ["editing"]);
+    const done = await until(service, id, ["ready", "parked"]);
+    // Wait for the extra round that picks up the late addition.
+    for (let i = 0; i < 200 && agent.requests.length < 2; i++)
+      await new Promise((r) => setTimeout(r, 25));
+    const last = await until(service, id, ["ready", "parked"]);
+    expect(done.status).toBe("ready");
+    expect(agent.requests).toHaveLength(2);
+    expect(agent.requests[1]?.prompt).toContain("One more thing");
+    expect(last.attempts.at(-1)?.seen).toBe(1);
+  });
+
+  it("refuses additions to a merged task, and empty or too many ones", async () => {
+    const agent = new FakeAgent("anthropic", writes("a.txt", "a\n"));
+    const { service, project: folder } = await setup({ anthropic: agent }, [pass]);
+    service.pause();
+    const item = service.add(folder, "Add a.txt");
+    await expect(service.addMore(item.id, "  ")).rejects.toThrow(/Say what to add/);
+    for (let i = 0; i < 20; i++) await service.addMore(item.id, `Note ${i}`);
+    await expect(service.addMore(item.id, "One too many")).rejects.toThrow(/at most 20/);
+    service.resume();
+    await until(service, item.id, ["ready"]);
+    await service.merge(item.id);
+    await expect(service.addMore(item.id, "More")).rejects.toThrow(/merged already/);
+  });
+});

@@ -21,6 +21,7 @@ import { Markdown } from "./Markdown";
 import { ProjectBox } from "./ProjectBox";
 import { QueueFixButton, RemoveButton } from "./QueueFix";
 import { TaskDetail } from "./TaskDetail";
+import { Added, canEdit, EditAsk, TellMore } from "./TaskMore";
 import {
   Button,
   Chip,
@@ -138,7 +139,11 @@ export function ProjectTasks({
   const queue = useStore((s) => s.queue);
   const tasks = useStore((s) => s.tasks);
   const [error, run, setError] = useRun();
+  const [added, setAdded] = useState<string>();
   const items = queue?.items.filter((item) => item.project === project) ?? [];
+  const justAdded = items.find(
+    (item) => item.id === added && item.status !== "merged" && item.status !== "pushed",
+  );
   const open = taskId ? items.find((item) => item.id === taskId) : undefined;
 
   if (answerId) {
@@ -236,7 +241,24 @@ export function ProjectTasks({
             : "The other AI"
         }
         onError={(e) => setError(e)}
+        onAdded={(item) => setAdded(item.id)}
       />
+      {justAdded && (
+        <p role="status" className="-mt-3 text-sm text-zinc-500 dark:text-zinc-400">
+          Added “{justAdded.ask.split("\n")[0]}”.{" "}
+          <button
+            type="button"
+            onClick={() => {
+              setAdded(undefined);
+              onOpen(justAdded.id);
+            }}
+            className="font-medium text-zinc-900 underline underline-offset-2 dark:text-zinc-100"
+          >
+            Open it
+          </button>{" "}
+          to edit it or add more.
+        </p>
+      )}
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,20rem)]">
         <div className="min-w-0 space-y-6">
           {!queueOn ? (
@@ -679,7 +701,10 @@ function Stages({ status }: { status: QueueStatus }) {
 /** One task opened: its progress, checks, changes and every action it allows. */
 function ItemCard({ item }: { item: QueueItem }) {
   const [diffOpen, setDiffOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [error, run, onError] = useRun();
+  // Once it starts, it can't be rewritten: the box below takes additions instead.
+  const rewriting = editing && canEdit(item);
   const [uncommitted, setUncommitted] = useState(0);
   const last = item.attempts.at(-1);
   const badge = BADGES[item.status];
@@ -708,11 +733,17 @@ function ItemCard({ item }: { item: QueueItem }) {
     <article className="space-y-3 rounded-xl border border-zinc-200 p-4 dark:border-zinc-800">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1 space-y-1">
-          <h2 className="text-lg font-semibold tracking-tight break-words">{title}</h2>
-          {rest.length > 0 && (
-            <p className="line-clamp-2 text-sm text-zinc-500 dark:text-zinc-400">
-              {rest.join(" ")}
-            </p>
+          {rewriting ? (
+            <EditAsk item={item} onDone={() => setEditing(false)} />
+          ) : (
+            <>
+              <h2 className="text-lg font-semibold tracking-tight break-words">{title}</h2>
+              {rest.length > 0 && (
+                <p className="line-clamp-2 text-sm text-zinc-500 dark:text-zinc-400">
+                  {rest.join(" ")}
+                </p>
+              )}
+            </>
           )}
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-500 dark:text-zinc-400">
             <span className="inline-flex items-center gap-1.5">
@@ -746,6 +777,7 @@ function ItemCard({ item }: { item: QueueItem }) {
       </div>
 
       <Stages status={item.status} />
+      <Added item={item} />
 
       {(hasChange || uncommitted > 0 || item.sensitive.length > 0) && (
         <div className="flex flex-wrap items-center gap-2">
@@ -789,7 +821,11 @@ function ItemCard({ item }: { item: QueueItem }) {
 
       {last && <AttemptSummary attempt={last} />}
 
-      <div className="flex flex-wrap items-center gap-2">
+      {!isAnswer && item.status !== "merged" && item.status !== "pushed" && (
+        <TellMore item={item} />
+      )}
+
+      <div hidden={rewriting} className="flex flex-wrap items-center gap-2">
         {item.status === "ready" && (
           <Button variant="primary" onClick={act("merge")}>
             Merge into {item.base?.branch ?? "its branch"}
@@ -800,6 +836,7 @@ function ItemCard({ item }: { item: QueueItem }) {
             {diffOpen ? "Hide changes" : "Show changes"}
           </Button>
         )}
+        {canEdit(item) && <Button onClick={() => setEditing(true)}>Edit</Button>}
         {waiting && (
           <>
             <Button aria-label="Move up" onClick={act("up")}>

@@ -12,7 +12,7 @@ const budgets = [
   // Loaded only when a project page opens.
   { match: /^ProjectPage-.*\.js$/, kb: 10 },
   // The task list and queue switch, shared by the two above.
-  { match: /^ProjectTasks-.*\.js$/, kb: 8 },
+  { match: /^ProjectTasks-.*\.js$/, kb: 9 },
   // Loaded only when the phone guide opens, with its QR code maker.
   { match: /^PhonePage-.*\.js$/, kb: 12 },
   // Loaded only when Settings opens.

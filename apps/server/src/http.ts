@@ -739,6 +739,11 @@ async function queueRoute(
     await queue.discard(id);
     return json(res, 200, { ok: true });
   }
+  if (method === "PUT" && !action)
+    return json(res, 200, queue.edit(id, text(await readJson(req), "ask")));
+  if (method === "POST" && action === "more") {
+    return json(res, 200, await queue.addMore(id, text(await readJson(req), "text")));
+  }
   if (method === "POST") {
     if (action === "cancel") queue.cancel(id);
     else if (action === "retry") await queue.retry(id);

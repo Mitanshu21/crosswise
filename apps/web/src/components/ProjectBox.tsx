@@ -1,7 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { folderName, openChat } from "../routes";
-import type { ReviewChoice, Vendor } from "../types";
+import type { QueueItem, ReviewChoice, Vendor } from "../types";
 import { looksLikeQuestion } from "../workspace";
 import { Button, onTouchScreen, sendsOnEnter } from "./ui";
 
@@ -33,6 +33,7 @@ export function ProjectBox({
   startReview,
   reviewer,
   onError,
+  onAdded,
 }: {
   project: string;
   /** The AIs that can edit code here; none when coding tasks are off. */
@@ -44,6 +45,8 @@ export function ProjectBox({
   /** Who reviews here, to name in the hints. */
   reviewer: string;
   onError: (error: string | undefined) => void;
+  /** A change went in as a task. */
+  onAdded?: (item: QueueItem) => void;
 }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -84,8 +87,9 @@ export function ProjectBox({
         setText("");
         openChat({ id: chat.id, project });
       } else {
-        await api.queue.add(project, text, doers[0], review);
+        const item = await api.queue.add(project, text, doers[0], review);
         setText("");
+        onAdded?.(item);
       }
     } catch (failure) {
       onError(failure instanceof Error ? failure.message : "That didn't go through");

@@ -225,6 +225,16 @@ For each task:
    your tap, when that branch is checked out with nothing uncommitted. **Push** sends that branch
    to `origin`, never forced.
 
+**Changing a task after you give it.** Open it; the box under it, **Add to this task**, takes
+more instructions at any point until it's merged, and says before you send what will happen. A
+task still waiting starts with them. A running one stops its current try and starts again with
+them, keeping its work so far in its folder; that try doesn't count as a send-back. A ready or
+stopped one goes back in line to make the change on its own branch, then is tested and reviewed
+again, with two tries and its own token limit for that round. The reviewer checks the change
+against the task and everything you added. A task that hasn't started also has **Edit**, to
+rewrite it. After you give a task, the line under the box has **Open it**, for when you think
+of something straight away. To change something already merged, give a new task.
+
 Add and follow tasks on the project's **Tasks** tab. Each row shows where the task is and one line
 about it; a task that is Waiting or Stopped says why, such as "Review failed twice" or "Codex
 isn't installed here", with the fix one press away, and a ready task can

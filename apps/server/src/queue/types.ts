@@ -34,6 +34,8 @@ export interface QueueAttempt {
   refused: string[];
   /** Commands it asked to run that weren't allowed. */
   declined: string[];
+  /** How many of the person's additions it was given. */
+  seen?: number;
 }
 
 /** Why a task waits, so the app can say it plainly and offer the fix. */
@@ -83,13 +85,23 @@ export interface QueueItem {
   change?: DiffStat;
   /** Paths the change touches that deserve a closer look, such as CI settings. */
   sensitive: string[];
-  /** One or two: the first try, and the send-back. */
+  /** What the person added after giving the task, oldest first. */
+  more?: QueueMore[];
+  /** Set when the person asked for more on a finished task: where that round of tries starts. */
+  round?: { attempt: number; tokens: number };
+  /** Every try, oldest first: up to two a round, the first and the send-back. */
   attempts: QueueAttempt[];
   usage: Usage;
   /** The merge commit on the base branch, once merged. */
   merged?: string;
   createdAt: number;
   updatedAt: number;
+}
+
+/** Instructions the person added to a task after giving it. */
+export interface QueueMore {
+  text: string;
+  at: number;
 }
 
 /** What the person set for each project: how to get a fresh folder ready, and how to test it. */

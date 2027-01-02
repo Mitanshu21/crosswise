@@ -248,6 +248,17 @@ function api(req, res, url, data) {
     return json(res, 200, settings);
   }
   const one = /^\/queue\/([^/]+)$/.exec(path);
+  // Rewrites a task that hasn't started, as the real queue does.
+  if (one && method === "PUT") {
+    const found = state.queue.items.find((i) => i.id === one[1]);
+    if (!found) return json(res, 404, { error: "No such task" });
+    if (found.status !== "queued" || found.folder) {
+      return json(res, 409, { error: "It has started, so add what changed instead of editing it" });
+    }
+    found.ask = data.ask.trim();
+    send("queue", { kind: "queue", queue: state.queue });
+    return json(res, 200, found);
+  }
   if (one && method === "DELETE") {
     const before = state.queue.items.length;
     state.queue.items = state.queue.items.filter((i) => i.id !== one[1]);
@@ -259,6 +270,14 @@ function api(req, res, url, data) {
   if (action && method === "POST") {
     const found = state.queue.items.find((i) => i.id === action[1]);
     if (!found) return json(res, 404, { error: "No such task" });
+    // Adds instructions; a finished task goes back in line, as the real queue does.
+    if (action[2] === "more") {
+      const text = data.text.trim();
+      found.more = [...(found.more ?? []), { text, at: Date.now() }];
+      if (["ready", "parked", "cancelled"].includes(found.status)) found.status = "queued";
+      send("queue", { kind: "queue", queue: state.queue });
+      return json(res, 200, found);
+    }
     if (action[2] === "from-last-commit" || action[2] === "retry") {
       Object.assign(found, { status: "queued", fromLastCommit: action[2] === "from-last-commit" });
       delete found.wait;
