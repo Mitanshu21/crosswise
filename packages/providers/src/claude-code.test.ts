@@ -49,7 +49,13 @@ describe("ClaudeCodeProvider", () => {
     expect(args).toContain("--safe-mode");
     expect(env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe("100");
     expect(JSON.stringify(env)).not.toContain("secret");
-    expect(usage).toEqual({ inputTokens: 10, outputTokens: 7 });
+    expect(usage).toEqual({
+      inputTokens: 10,
+      outputTokens: 7,
+      cachedInputTokens: 5,
+      cacheWriteTokens: 3,
+      manyRequests: true,
+    });
   });
 
   it("keeps the whole conversation when there is more than one message", async () => {
@@ -183,7 +189,13 @@ reply({ result: config.url });`);
       expect(args).toContain("--strict-mcp-config");
       expect(args).not.toContain("--mcp-config");
       expect(args.join(" ")).not.toMatch(/Bash|bypassPermissions|dangerously/);
-      expect(usage).toEqual({ inputTokens: 10, outputTokens: 7 });
+      expect(usage).toEqual({
+        inputTokens: 10,
+        outputTokens: 7,
+        cachedInputTokens: 5,
+        cacheWriteTokens: 3,
+        manyRequests: true,
+      });
       expect(refused).toEqual(["Write /etc/x", "Grep /home"]);
     });
 

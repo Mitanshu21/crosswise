@@ -4,12 +4,15 @@ import { mkdir, realpath, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import {
   type AgentEventPayload,
+  addUsage,
   type CodingAgent,
+  charge,
   type EventBus,
   type ModelProvider,
   reviewChange,
   type Tool,
   type ToolResult,
+  type Usage,
   type Vendor,
 } from "@crosswise/core";
 import {
@@ -920,7 +923,7 @@ export class QueueService {
       timeoutMs: this.#limits.editMs,
       signal,
     });
-    this.#charge(item, result.usage);
+    this.#charge(item, result.usage, agent);
     // A CLI that ends on its own as it's stopped still counts as stopped.
     signal.throwIfAborted();
     attempt.summary = result.text;
@@ -1034,9 +1037,10 @@ export class QueueService {
     return undefined;
   }
 
-  #charge(item: QueueItem, usage: { inputTokens: number; outputTokens: number }): void {
-    item.usage.inputTokens += usage.inputTokens;
-    item.usage.outputTokens += usage.outputTokens;
+  /** With `doer`, `usage` is one run of that agent; without, a total with its own spend lines. */
+  #charge(item: QueueItem, usage: Usage, doer?: CodingAgent): void {
+    if (doer) charge(item.usage, "doer", doer, usage);
+    else addUsage(item.usage, usage);
     this.#state.runTokens += usage.inputTokens + usage.outputTokens;
     this.#changed();
   }

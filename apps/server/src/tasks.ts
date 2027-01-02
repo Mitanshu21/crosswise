@@ -1,6 +1,7 @@
 import {
   type AgentEvidence,
   type ApprovalRequest,
+  addUsage,
   BudgetExceededError,
   crossCheck,
   type EventBus,
@@ -651,12 +652,9 @@ function isRunning(status: TaskStatus): boolean {
 
 /** A copy that callers can't use to change the task. */
 function snapshot(view: TaskView): TaskView {
-  return { ...view, usage: { ...view.usage }, verdicts: [...view.verdicts] };
-}
-
-function addUsage(total: Usage, more: Usage): void {
-  total.inputTokens += more.inputTokens;
-  total.outputTokens += more.outputTokens;
+  const { spend } = view.usage;
+  const usage = { ...view.usage, ...(spend ? { spend: spend.map((line) => ({ ...line })) } : {}) };
+  return { ...view, usage, verdicts: [...view.verdicts] };
 }
 
 function formatEvidence({ tool, input, output, isError }: AgentEvidence): string {

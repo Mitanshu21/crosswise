@@ -87,6 +87,8 @@ export interface BridgeOptions {
 export abstract class CliProvider implements ToolCallingProvider, CodingAgent {
   abstract readonly vendor: Vendor;
   abstract readonly readsFiles: boolean;
+  /** A CLI gets no API key, so it always runs on the person's own sign-in. */
+  readonly plan = true;
   /** With `tools`, the CLI can call Crosswise's tools and nothing else. */
   abstract complete(request: CompletionRequest, tools?: BridgeOptions): Promise<Completion>;
   /** Edits code in `cwd` with the CLI's own file tools, locked to that folder, and no shell. */

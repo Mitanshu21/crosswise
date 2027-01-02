@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { TokenBudget } from "./budget.js";
 import type { EventBus, AgentEventPayload as EventPayload } from "./events.js";
+import { charge } from "./pricing.js";
 import type { ChatMessage, Completion, ModelProvider, Usage } from "./provider.js";
 
 export const VerdictSchema = z
@@ -202,9 +203,9 @@ function createSession(options: SessionOptions, reviewSystem = REVIEW_SYSTEM) {
       throw error;
     }
     budget?.charge(completion.usage);
-    usage.inputTokens += completion.usage.inputTokens;
-    usage.outputTokens += completion.usage.outputTokens;
-    emit(provider, role, { type: "usage", ...completion.usage });
+    charge(usage, role, provider, completion.usage);
+    const { inputTokens, outputTokens } = completion.usage;
+    emit(provider, role, { type: "usage", inputTokens, outputTokens });
     return completion;
   };
 
