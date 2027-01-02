@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../hooks";
+import { ALL_KINDS, pushState, turnOn } from "../notify";
 import { folderName, navigate, openChat } from "../routes";
 import type { ProjectInfo, TaskView, Vendor } from "../types";
 import {
@@ -26,6 +27,7 @@ export function Home({
   onCreated,
   phoneSetUp,
   models,
+  push = false,
 }: {
   canAddProjects: boolean;
   onAddProject: () => void;
@@ -34,6 +36,8 @@ export function Home({
   phoneSetUp: boolean;
   /** The AIs set up. */
   models?: Vendor[] | undefined;
+  /** True when Crosswise can send notifications. */
+  push?: boolean | undefined;
 }) {
   const projects = useStore((s) => s.projects);
   const tasks = useStore((s) => s.tasks);
@@ -59,6 +63,7 @@ export function Home({
       ) : (
         <Composer onCreated={onCreated} {...(models ? { models } : {})} />
       )}
+      {push && <NotifyHint />}
       <Inbox limit={5} />
       {(projects.length > 0 || canAddProjects) && (
         <section aria-label="Projects" className="space-y-2">
@@ -314,5 +319,82 @@ export function NeedsYouPage() {
       <h1 className="text-xl font-semibold tracking-tight">Needs you</h1>
       <Inbox />
     </div>
+  );
+}
+
+const HINT_KEY = "crosswise.notifyHint";
+
+/**
+ * Offers notifications once, on a device that can have them and hasn't been asked. The browser's
+ * own prompt comes only after the person taps Turn on, so it's never a surprise.
+ */
+function NotifyHint() {
+  const [key, setKey] = useState<string>();
+  const [step, setStep] = useState<"ask" | "busy" | "on">("ask");
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    if (
+      localStorage.getItem(HINT_KEY) ||
+      !("Notification" in window) ||
+      Notification.permission !== "default"
+    ) {
+      return;
+    }
+    let live = true;
+    api.push
+      .get()
+      .then(async (found) => {
+        if (live && (await pushState(found.devices)).kind === "off") setKey(found.key);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  if (!key) return null;
+  const close = () => {
+    localStorage.setItem(HINT_KEY, "1");
+    setKey(undefined);
+  };
+  return (
+    <section
+      aria-label="Notifications"
+      className="flex flex-wrap items-center gap-3 rounded-xl border border-zinc-200 p-4 dark:border-zinc-800"
+    >
+      <p className="min-w-0 flex-1 text-sm text-zinc-600 dark:text-zinc-300">
+        {step === "on"
+          ? "Notifications are on for this device. Pick what you hear about in Settings."
+          : "Get a notification on this device when a task needs you, is ready, or stopped."}
+        {error && (
+          <span role="alert" className="block text-rose-600 dark:text-rose-400">
+            {error}
+          </span>
+        )}
+      </p>
+      {step === "on" ? (
+        <Button onClick={close}>OK</Button>
+      ) : (
+        <>
+          <Button
+            variant="primary"
+            disabled={step === "busy"}
+            onClick={async () => {
+              setStep("busy");
+              setError(undefined);
+              try {
+                await turnOn(key, ALL_KINDS);
+                setStep("on");
+              } catch (e) {
+                setError(e instanceof Error ? e.message : "That didn't work");
+                setStep("ask");
+              }
+            }}
+          >
+            {step === "busy" ? "Turning on…" : "Turn on"}
+          </Button>
+          <Button onClick={close}>Not now</Button>
+        </>
+      )}
+    </section>
   );
 }

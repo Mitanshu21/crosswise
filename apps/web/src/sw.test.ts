@@ -6,7 +6,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 const ORIGIN = "https://mac.tail1234.ts.net";
 const source = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
 
-type Handler = (event: FetchEvent) => void;
+// biome-ignore lint/suspicious/noExplicitAny: each event kind has its own shape here.
+type Handler = (event: any) => void;
 interface FetchEvent {
   request: { method: string; url: string; mode: string; headers: Headers };
   respondWith: (answer: Promise<Response>) => void;
@@ -17,6 +18,28 @@ let handlers: Record<string, Handler>;
 let stores: Map<string, Map<string, Response>>;
 let network: (url: string) => Promise<Response>;
 let fetched: string[];
+interface Window {
+  url: string;
+  visibilityState: string;
+  focused: boolean;
+  messages: unknown[];
+  postMessage: (message: unknown) => void;
+  focus: () => Promise<unknown>;
+}
+let windows: Window[];
+let shown: Array<{ title: string; options: Record<string, unknown> }>;
+let opened: string[];
+const window = (url: string, visibilityState = "visible", focused = true): Window => {
+  const w: Window = {
+    url,
+    visibilityState,
+    focused,
+    messages: [],
+    postMessage: (message) => void w.messages.push(message),
+    focus: async () => w,
+  };
+  return w;
+};
 
 /** A response as the network gives it: same origin, so its type is "basic". */
 const reply = (body: string, status = 200) => {
@@ -31,6 +54,9 @@ beforeEach(() => {
   handlers = {};
   stores = new Map();
   fetched = [];
+  windows = [];
+  shown = [];
+  opened = [];
   network = async (url) => reply(`network ${url}`);
   const cache = (name: string) => {
     const store = stores.get(name) ?? new Map<string, Response>();
@@ -48,7 +74,15 @@ beforeEach(() => {
         handlers[type] = fn;
       },
       skipWaiting: () => undefined,
-      clients: { claim: async () => undefined },
+      clients: {
+        claim: async () => undefined,
+        matchAll: async () => windows,
+        openWindow: async (url: string) => void opened.push(url),
+      },
+      registration: {
+        showNotification: async (title: string, options: Record<string, unknown>) =>
+          void shown.push({ title, options }),
+      },
     },
     caches: {
       open: async (name: string) => cache(name),
@@ -133,5 +167,78 @@ describe("the offline worker", () => {
     network = async () => reply("Not found", 404);
     expect((await visit("/assets/gone.js"))?.status).toBe(404);
     expect(kept("crosswise-assets")).toEqual([]);
+  });
+});
+
+/** Runs an event the way the browser does, waiting for what it asked to be waited on. */
+async function dispatch(type: string, event: Record<string, unknown>) {
+  let done: Promise<unknown> = Promise.resolve();
+  handlers[type]?.({ ...event, waitUntil: (p: Promise<unknown>) => (done = p) });
+  await done;
+}
+const push = (data: unknown) =>
+  dispatch("push", {
+    data: {
+      json: () => (typeof data === "string" ? JSON.parse(data) : data),
+    },
+  });
+
+describe("notifications", () => {
+  const message = {
+    title: "shop · Ready to merge",
+    body: "Add dark mode",
+    tag: "q1",
+    url: "/#/p/%2Fhome%2Fshop/tasks/q1",
+  };
+
+  it("shows one with its task's place, replacing the last about the same task", async () => {
+    windows = [window(`${ORIGIN}/`, "hidden", false)];
+    await push(message);
+    expect(shown).toEqual([
+      {
+        title: "shop · Ready to merge",
+        options: {
+          body: "Add dark mode",
+          icon: "/icon-192.png",
+          data: { url: "/#/p/%2Fhome%2Fshop/tasks/q1" },
+          tag: "q1",
+          renotify: true,
+        },
+      },
+    ]);
+  });
+
+  it("stays quiet while the app is open in front, except for a test", async () => {
+    windows = [window(`${ORIGIN}/`)];
+    await push(message);
+    expect(shown).toEqual([]);
+    await push({ ...message, tag: "test" });
+    expect(shown.map((s) => s.options.tag)).toEqual(["test"]);
+  });
+
+  it("never sends the person outside the app, and copes with a message it can't read", async () => {
+    for (const url of ["https://evil.example/", "//evil.example/", "javascript:alert(1)", 5]) {
+      await push({ ...message, url });
+    }
+    await push("not json{");
+    expect(shown.map((s) => (s.options.data as { url: string }).url)).toEqual(Array(5).fill("/#/"));
+    expect(shown.at(-1)).toMatchObject({ title: "Crosswise", options: { body: "" } });
+    expect(shown.at(-1)?.options.tag).toBeUndefined();
+  });
+
+  it("opens the task in the app when it's open, or in a new window", async () => {
+    let closed = 0;
+    const tap = () =>
+      dispatch("notificationclick", {
+        notification: { data: { url: message.url }, close: () => closed++ },
+      });
+    await tap();
+    expect(opened).toEqual([message.url]);
+    const app = window(`${ORIGIN}/#/needs`, "hidden", false);
+    windows = [window("https://other.example/"), app];
+    await tap();
+    expect(app.messages).toEqual([{ open: "#/p/%2Fhome%2Fshop/tasks/q1" }]);
+    expect(opened).toHaveLength(1);
+    expect(closed).toBe(2);
   });
 });

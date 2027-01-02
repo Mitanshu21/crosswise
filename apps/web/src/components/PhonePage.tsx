@@ -477,6 +477,7 @@ function InstallSteps() {
         <span className="font-medium">iPhone, in Safari:</span> tap Share, then Add to Home Screen.
         The home screen app asks for the access token once, since iPhone keeps it apart from Safari.
       </p>
+      <p>Then, in the app, turn on notifications under Settings to hear when a task needs you.</p>
     </section>
   );
 }

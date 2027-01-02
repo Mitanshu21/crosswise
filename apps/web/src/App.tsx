@@ -206,6 +206,7 @@ export function App() {
         onCreated={onCreated}
         phoneSetUp={Boolean(features?.tailnet)}
         models={features?.models}
+        push={features?.push}
       />
     );
   }

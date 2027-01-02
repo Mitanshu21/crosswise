@@ -89,6 +89,8 @@ export interface Features {
   projects?: string[];
   /** True when the task queue is on. */
   queue?: boolean;
+  /** True when devices can get notifications. */
+  push?: boolean;
   /** True when project folders can be added and removed in the app. */
   addProjects?: boolean;
   /** Where the dev server preview listens, and Crosswise's own ports it never shows. */
@@ -127,6 +129,23 @@ export interface ProcessView {
   endedAt?: number;
   /** Local web addresses it printed while running, by port. */
   ports: number[];
+}
+
+/** What a device is told about. */
+export interface PushKinds {
+  needsYou: boolean;
+  ready: boolean;
+  stopped: boolean;
+}
+
+/** A device that gets notifications. */
+export interface PushDevice {
+  id: string;
+  name: string;
+  kinds: PushKinds;
+  addedAt: number;
+  /** Why the last notification to it couldn't be sent. */
+  lastError?: string;
 }
 
 export interface CommandRule {
@@ -182,6 +201,18 @@ export const api = {
       body: JSON.stringify({ port }),
     }),
   commandRules: () => request<CommandRule[]>("/command-rules"),
+  push: {
+    get: () => request<{ key: string; devices: PushDevice[] }>("/push"),
+    add: (subscription: PushSubscriptionJSON, name: string, kinds: PushKinds) =>
+      request<PushDevice>("/push/devices", {
+        method: "PUT",
+        body: JSON.stringify({ subscription, name, kinds }),
+      }),
+    remove: (id: string) =>
+      request<{ ok: true }>(`/push/devices/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    test: (id: string) =>
+      request<PushDevice>(`/push/devices/${encodeURIComponent(id)}/test`, { method: "POST" }),
+  },
   projects: {
     list: () => request<ProjectInfo[]>("/projects"),
     candidates: () => request<string[]>("/projects/candidates"),

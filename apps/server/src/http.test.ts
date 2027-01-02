@@ -12,6 +12,7 @@ import { aiSetup } from "./ai.js";
 import { runningBrief, startBrief } from "./brief.js";
 import { createHttpServer, type HttpOptions } from "./http.js";
 import { MAX_NOTES, Notes } from "./notes.js";
+import { Push } from "./push.js";
 import { TaskService } from "./tasks.js";
 
 /** A doer whose step waits until the task is cancelled. */
@@ -80,6 +81,7 @@ async function start(
     ai?: NonNullable<HttpOptions["ai"]>;
     restart?: NonNullable<HttpOptions["restart"]>;
     phoneAccess?: NonNullable<HttpOptions["phoneAccess"]>;
+    push?: Push;
   } = {},
 ) {
   const bus = new EventBus();
@@ -346,6 +348,61 @@ describe("HTTP API", () => {
       "wasn't reviewed can be double-checked",
     );
     expect((await post(`${base}/tasks/nope/check`, {})).status).toBe(409);
+  });
+
+  it("adds, tests and removes a device for notifications, refusing a bad subscription", async () => {
+    const { createECDH } = await import("node:crypto");
+    let status = 201;
+    const push = await Push.open({
+      file: join(mkdtempSync(join(tmpdir(), "crosswise-http-push-")), "push.json"),
+      post: (async () => new Response(null, { status })) as unknown as typeof fetch,
+      log: () => {},
+    });
+    const { base } = await start({ push });
+    const put = (body: unknown) =>
+      fetch(`${base}/push/devices`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const first = (await (await fetch(`${base}/push`)).json()) as { key: string; devices: [] };
+    expect(first).toEqual({ key: push.publicKey, devices: [] });
+    const ecdh = createECDH("prime256v1");
+    ecdh.generateKeys();
+    const subscription = {
+      endpoint: "https://fcm.googleapis.com/fcm/send/abc",
+      keys: {
+        p256dh: ecdh.getPublicKey("base64url"),
+        auth: Buffer.alloc(16).toString("base64url"),
+      },
+    };
+    const kinds = { needsYou: true, ready: true, stopped: false };
+    const bad = await put({
+      subscription: { ...subscription, endpoint: "https://evil.example/x" },
+      kinds,
+    });
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { error: string }).error).toContain("evil.example");
+    expect((await put({ subscription, kinds: {} })).status).toBe(400);
+    const added = await put({ subscription, name: "Pixel", kinds });
+    expect(added.status).toBe(200);
+    const device = (await added.json()) as { id: string };
+    expect(device).toMatchObject({ name: "Pixel", kinds });
+    expect(
+      ((await (await fetch(`${base}/push`)).json()) as { devices: unknown[] }).devices,
+    ).toEqual([device]);
+    expect((await post(`${base}/push/devices/${device.id}/test`, {})).status).toBe(200);
+    status = 403;
+    const failed = await post(`${base}/push/devices/${device.id}/test`, {});
+    expect(failed.status).toBe(502);
+    expect(((await failed.json()) as { error: string }).error).toBe(
+      "The push service answered 403",
+    );
+    const remove = () => fetch(`${base}/push/devices/${device.id}`, { method: "DELETE" });
+    expect((await remove()).status).toBe(200);
+    expect((await remove()).status).toBe(404);
+    expect((await post(`${base}/push/devices/${device.id}/test`, {})).status).toBe(404);
+    expect((await fetch(`${base}/push/other`)).status).toBe(404);
   });
 
   it("shows the AIs and saves a change only from this computer, with its own mistakes", async () => {
