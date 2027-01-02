@@ -21,6 +21,11 @@ if (import.meta.env.PROD && isSecureContext && "serviceWorker" in navigator) {
       console.warn("[crosswise] offline support is off:", error);
     });
   });
+  // A tapped notification, while the app is open, opens its task here.
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    const hash = (event.data as { open?: unknown } | null)?.open;
+    if (typeof hash === "string" && hash.startsWith("#/")) location.hash = hash;
+  });
 }
 
 const root = document.getElementById("root");
