@@ -1,5 +1,5 @@
 import type { State } from "./store";
-import type { ApprovalView, QueueItem, QueueStatus } from "./types";
+import type { ApprovalView, QueueItem, QueueStatus, QueueView } from "./types";
 
 /** The queue's task states, grouped the way the project page and Home show them. */
 export const QUEUE_RUNNING: ReadonlySet<QueueStatus> = new Set(["editing", "testing", "reviewing"]);
@@ -15,6 +15,10 @@ export const answered = (item: QueueItem): boolean =>
 /** Waits on the person: to merge, to look at a stop, or to clear what it waits on. */
 export const needsYou = (item: QueueItem): boolean =>
   QUEUE_NEEDS_YOU.has(item.status) && !answered(item);
+
+/** Tasks held up because the queue stopped at its spend limit, which takes the person's Resume. */
+export const heldBySpend = (queue: QueueView | undefined): number =>
+  queue?.pauseNote ? queue.items.filter((item) => item.status === "queued").length : 0;
 
 /** The one word for where a task is; an answered question reads "Answered". */
 export const statusWord = (item: QueueItem): string =>

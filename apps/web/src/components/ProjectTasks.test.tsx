@@ -493,6 +493,22 @@ describe("ProjectTasks", () => {
     expect(screen.getByText("Claude edits, GPT reviews")).toBeTruthy();
   });
 
+  it("offers more places on a waiting task, until there are as many as there can be", () => {
+    const waiting = item({
+      id: "w",
+      note: "Waiting: 3 tasks are running, in app. It starts when one finishes.",
+    });
+    const { view } = setup(queue({ items: [waiting] }), undefined, "w");
+    expect(screen.getByText(/3 run at once now/).textContent).toBe(
+      "3 run at once now. Run more at once in Settings, up to 5. More finish sooner but use your plan's limits faster.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Run more at once" }));
+    expect(location.hash).toBe("#/settings");
+    view.unmount();
+    setup(queue({ items: [waiting], atOnce: 5 }), undefined, "w");
+    expect(screen.queryByText(/run at once now/)).toBeNull();
+  });
+
   it("after adding a task, offers to open it to edit or add more", async () => {
     const added = item({ id: "new1", ask: "Add a toggle" });
     const { store, opened } = setup(queue(), () => added);

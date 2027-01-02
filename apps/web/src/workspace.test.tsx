@@ -7,6 +7,7 @@ import { createStore } from "./store";
 import type { ApprovalView, ProjectGit, ProjectInfo, QueueItem, QueueView } from "./types";
 import {
   answered,
+  heldBySpend,
   inbox,
   looksLikeQuestion,
   needsYou,
@@ -684,5 +685,14 @@ describe("inbox and project state", () => {
     const entries = inbox({ approvals: [approval], queue: queue(items), tasks: [] });
     expect(entries.map((e) => e.kind)).toEqual(["approval", "queue", "queue"]);
     expect(entries[0]?.kind === "approval" && entries[0].title).toBe("A chat");
+  });
+
+  it("counts tasks held by the spend limit, but not by a pause the person chose", () => {
+    const items = [item({}), item({ id: "q2" }), item({ id: "q3", status: "editing" })];
+    expect(
+      heldBySpend({ ...queue(items), paused: true, pauseNote: "The queue spent its limit." }),
+    ).toBe(2);
+    expect(heldBySpend({ ...queue(items), paused: true })).toBe(0);
+    expect(heldBySpend(undefined)).toBe(0);
   });
 });

@@ -29,10 +29,48 @@ test("a task waiting for a free place says why", async ({ page }) => {
     data: {
       id: "x1",
       ask: "Rename the checkout button",
-      note: "Waiting: 3 tasks are already running. It starts when one finishes.",
+      note: SLOTS,
     },
   });
-  await expect(
-    page.getByText("Waiting: 3 tasks are already running. It starts when one finishes."),
-  ).toBeVisible();
+  const reason = page.getByText(SLOTS);
+  await expect(reason).toBeVisible();
+  // The whole reason shows in the list, on a phone too, not cut off mid-sentence.
+  const cut = await reason.evaluate(
+    (el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1,
+  );
+  expect(cut).toBe(false);
+  // Opened, it offers the one setting that lets more run together.
+  await page.getByText("Rename the checkout button").click();
+  await page.getByRole("button", { name: "Run more at once" }).click();
+  await expect(page.getByRole("radiogroup", { name: "Tasks at once" })).toBeVisible();
 });
+
+const SLOTS = "Waiting: 3 tasks are running, in shop and blog. It starts when one finishes.";
+
+test("a queue stopped at its spend limit shows under Needs you, and Resume starts it", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const needs = page.getByRole("region", { name: "Needs you" });
+  const before = await needs.getByRole("heading").textContent();
+  await page.request.post("/__queue", {
+    data: { id: "p1", ask: "Rename the checkout button", note: PAUSED },
+  });
+  await page.request.post("/__paused", {
+    data: { pauseNote: "The queue spent its limit of 30,000,000 tokens." },
+  });
+  const row = needs.getByRole("status");
+  await expect(row).toHaveText(
+    /^PausedThe queue spent its limit of 30,000,000 tokens\. 1 task waits to start\. Resume goes on with a fresh count\.Resume$/,
+  );
+  // It counts as one more thing that needs you.
+  const count = (text: string | null) => Number(/· (\d+)/.exec(text ?? "")?.[1] ?? 0);
+  await expect(needs.getByRole("heading")).toHaveText(new RegExp(`· ${count(before) + 1}$`));
+  await row.getByRole("button", { name: "Resume" }).click();
+  await expect(row).toHaveCount(0);
+  const sent = (await calls(page)).filter((c) => c.path === "/api/queue/resume");
+  expect(sent.map((c) => c.method)).toEqual(["POST"]);
+});
+
+const PAUSED =
+  "Waiting: the queue spent its limit of 30,000,000 tokens. Press Resume to go on with a fresh count.";

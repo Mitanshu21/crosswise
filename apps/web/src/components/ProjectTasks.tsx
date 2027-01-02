@@ -1,6 +1,7 @@
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../hooks";
+import { navigate } from "../routes";
 import type {
   ProjectSettings as ProjectSettingsType,
   QueueView as Queue,
@@ -815,6 +816,8 @@ function ItemCard({ item }: { item: QueueItem }) {
         )
       )}
 
+      {item.status === "queued" && item.note?.startsWith("Waiting:") && <MorePlaces />}
+
       {item.status === "blocked" && item.wait?.kind === "uncommitted" && (
         <UncommittedFiles count={item.wait.count} files={item.wait.files} />
       )}
@@ -887,6 +890,25 @@ function DiscardButton({ onDiscard }: { onDiscard: () => void }) {
     <Button variant="danger" onClick={() => (armed ? onDiscard() : setArmed(true))}>
       {armed ? "Delete its folder and branch?" : "Discard"}
     </Button>
+  );
+}
+
+/** For a task waiting for a place: the one setting that lets more run together. */
+function MorePlaces() {
+  const queue = useStore((s) => s.queue);
+  if (!queue || queue.paused || queue.atOnce >= queue.maxAtOnce) return null;
+  return (
+    <p className="text-sm text-zinc-600 dark:text-zinc-300">
+      {queue.atOnce} run at once now.{" "}
+      <button
+        type="button"
+        onClick={() => navigate({ page: "settings" })}
+        className="font-medium underline underline-offset-2"
+      >
+        Run more at once
+      </button>{" "}
+      in Settings, up to {queue.maxAtOnce}. More finish sooner but use your plan's limits faster.
+    </p>
   );
 }
 

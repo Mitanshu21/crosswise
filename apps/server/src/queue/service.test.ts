@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { CodeRequest, CodeResult, CodingAgent, Vendor } from "@crosswise/core";
 import { EventBus, SAME_AI_REVIEW } from "@crosswise/core";
 import { ScriptedProvider } from "@crosswise/core/testing";
@@ -207,11 +207,68 @@ describe("tasks at once", () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(service.get(b.id)).toMatchObject({
       status: "queued",
-      note: "Waiting: a task is already running. It starts when one finishes.",
+      // It names the project holding the place.
+      note: `Waiting: a task is running, in ${basename(folder)}. It starts when one finishes.`,
     });
     held.open();
     await until(service, a.id, ["ready"]);
     expect((await until(service, b.id, ["ready", "parked"])).status).toBe("ready");
+  });
+
+  it("names the projects holding the places, and says a paused queue is why, until resumed", async () => {
+    const blog = join(top, "blog");
+    mkdirSync(blog);
+    sh(blog, "init", "-q", "-b", "main");
+    sh(
+      blog,
+      "-c",
+      "user.email=me@example.com",
+      "-c",
+      "user.name=Me",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "Start",
+    );
+    const held = gate();
+    const {
+      service,
+      project: folder,
+      processes,
+    } = await setup(
+      { anthropic: new FakeAgent("anthropic", held.script) },
+      [pass, pass, pass],
+      {},
+      [blog],
+    );
+    const other = processes.projects[1] as string;
+    service.setAtOnce(2);
+    service.add(folder, "First change");
+    service.add(other, "Blog change");
+    const c = service.add(folder, "Third change");
+    for (let i = 0; i < 200 && held.started.length < 2; i++)
+      await new Promise((r) => setTimeout(r, 25));
+    expect(service.get(c.id)?.note).toBe(
+      "Waiting: 2 tasks are running, in app and blog. It starts when one finishes.",
+    );
+    service.setAtOnce(5);
+    service.add(folder, "Fourth change");
+    service.add(other, "Another blog change");
+    for (let i = 0; i < 200 && held.started.length < 5; i++)
+      await new Promise((r) => setTimeout(r, 25));
+    const f = service.add(folder, "Sixth change");
+    const full = "Waiting: 5 tasks are running, in app and blog. It starts when one finishes.";
+    expect(service.get(f.id)?.note).toBe(full);
+    service.pause();
+    expect(service.get(f.id)).toMatchObject({
+      status: "queued",
+      note: "Waiting: the queue is paused. Press Resume to start it.",
+    });
+    // Resumed, it says again that it waits for a place, not that the queue is paused.
+    service.resume();
+    expect(service.get(f.id)?.note).toBe(full);
+    held.open();
   });
 
   it("starts waiting tasks at once when the limit goes up", async () => {
@@ -264,10 +321,14 @@ describe("tasks at once", () => {
       await new Promise((r) => setTimeout(r, 25));
     held.open();
     for (const id of [a.id, b.id]) {
-      for (let i = 0; i < 400 && !service.get(id)?.note?.includes("spend limit"); i++) {
+      for (let i = 0; i < 400 && !service.get(id)?.note?.includes("spent its limit"); i++) {
         await new Promise((r) => setTimeout(r, 25));
       }
-      expect(service.get(id)).toMatchObject({ status: "queued", attempts: [] });
+      expect(service.get(id)).toMatchObject({
+        status: "queued",
+        attempts: [],
+        note: "Waiting: the queue spent its limit of 100 tokens. Press Resume to go on with a fresh count.",
+      });
     }
     expect(service.view().paused).toBe(true);
   });
@@ -771,7 +832,7 @@ describe("QueueService", () => {
     const waiting = paused.service.get(a.id);
     expect(waiting).toMatchObject({
       status: "queued",
-      note: expect.stringContaining("spend limit"),
+      note: expect.stringContaining("spent its limit of 100 tokens"),
     });
     expect(paused.service.view()).toMatchObject({
       paused: true,
@@ -1060,7 +1121,8 @@ describe("QueueService", () => {
     expect(saved()).toEqual([id]);
     later.addProject(first.project);
     expect(later.get(id)?.status).toBe("queued");
-    expect(later.get(id)?.note).toBe("Started again after Crosswise restarted.");
+    // It was started again after the restart, and now says what holds it.
+    expect(later.get(id)?.note).toBe("Waiting: the queue is paused. Press Resume to start it.");
     expect(later.view().projects).toEqual([first.project]);
   });
 });
