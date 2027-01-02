@@ -493,6 +493,91 @@ describe("ProjectTasks", () => {
     expect(screen.getByText("Claude edits, GPT reviews")).toBeTruthy();
   });
 
+  it("after adding a task, offers to open it to edit or add more", async () => {
+    const added = item({ id: "new1", ask: "Add a toggle" });
+    const { store, opened } = setup(queue(), () => added);
+    fireEvent.change(screen.getByLabelText("Ask about app, or describe a change"), {
+      target: { value: "Add a toggle" },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    });
+    act(() => store.dispatch({ type: "queue", queue: queue({ items: [added] }) }));
+    expect(screen.getByRole("status").textContent).toContain(
+      "Added “Add a toggle”. Open it to edit it",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open it" }));
+    expect(opened).toEqual(["new1"]);
+  });
+
+  it("edits a task that hasn't started, and adds to one at any stage but merged", async () => {
+    const { calls, store } = setup(queue({ items: [item({})] }), () => item({}), "q1");
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const edit = screen.getByLabelText("The task");
+    fireEvent.change(edit, { target: { value: "Add a dark mode toggle to Settings" } });
+    await act(async () => {
+      fireEvent.keyDown(edit, { key: "Enter" });
+    });
+    expect(calls.at(-1)).toMatchObject({
+      url: "/api/queue/q1",
+      method: "PUT",
+      body: { ask: "Add a dark mode toggle to Settings" },
+    });
+    expect(screen.queryByLabelText("The task")).toBeNull();
+
+    const box = screen.getByLabelText("Add to this task");
+    screen.getByText("It starts with this added.");
+    fireEvent.change(box, { target: { value: "Use the system setting first" } });
+    await act(async () => {
+      fireEvent.keyDown(box, { key: "Enter" });
+    });
+    expect(calls.at(-1)).toMatchObject({
+      url: "/api/queue/q1/more",
+      method: "POST",
+      body: { text: "Use the system setting first" },
+    });
+    expect((box as HTMLTextAreaElement).value).toBe("");
+
+    const more = [{ text: "Use the system setting first", at: 1 }];
+    const at = (patch: Partial<QueueItem>) =>
+      act(() =>
+        store.dispatch({ type: "queue", queue: queue({ items: [item({ more, ...patch })] }) }),
+      );
+    at({ status: "editing", folder: "/w/q1" });
+    // Started: no more editing, and the box says what adding does now.
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    screen.getByText("You added");
+    screen.getByText(/Use the system setting first/);
+    screen.getByText(/It stops what it's doing and carries on with this/);
+    at({ status: "ready", folder: "/w/q1" });
+    screen.getByText(/the tests and review run again/);
+    at({ status: "merged" });
+    expect(screen.queryByLabelText("Add to this task")).toBeNull();
+  });
+
+  it("says why an edit or an addition didn't go through", async () => {
+    setup(
+      queue({ items: [item({})] }),
+      (url) =>
+        url.endsWith("/more")
+          ? json({ error: "A task takes at most 20 additions; give a new task instead" }, 400)
+          : json({ error: "It has started, so add what changed instead of editing it" }, 409),
+      "q1",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    expect(screen.getByRole("alert").textContent).toContain("add what changed instead");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.change(screen.getByLabelText("Add to this task"), { target: { value: "More" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    });
+    expect(screen.getByRole("alert").textContent).toContain("at most 20 additions");
+    expect((screen.getByLabelText("Add to this task") as HTMLTextAreaElement).value).toBe("More");
+  });
+
   it("says plainly when a task wasn't reviewed, as chosen", () => {
     const pass = { tests: { ok: true, output: "" }, refused: [], declined: [] };
     setup(

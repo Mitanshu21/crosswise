@@ -210,6 +210,18 @@ export const api = {
     /** Cancel, try again, merge, or move a waiting task up or down. */
     act: (id: string, action: "cancel" | "retry" | "merge" | "up" | "down" | "from-last-commit") =>
       request<unknown>(`/queue/${encodeURIComponent(id)}/${action}`, { method: "POST" }),
+    /** Rewrites a task that hasn't started. */
+    edit: (id: string, ask: string) =>
+      request<QueueItem>(`/queue/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        body: JSON.stringify({ ask }),
+      }),
+    /** Adds instructions to a task: a running one starts again with them, a finished one reopens. */
+    more: (id: string, text: string) =>
+      request<QueueItem>(`/queue/${encodeURIComponent(id)}/more`, {
+        method: "POST",
+        body: JSON.stringify({ text }),
+      }),
     discard: (id: string) =>
       request<{ ok: true }>(`/queue/${encodeURIComponent(id)}`, { method: "DELETE" }),
     diff: (id: string) =>

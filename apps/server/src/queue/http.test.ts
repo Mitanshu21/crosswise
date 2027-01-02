@@ -164,6 +164,27 @@ describe("/api/queue", () => {
     expect((await call("POST", "/at-once")).status).toBe(405);
   });
 
+  it("edits a waiting task and adds to it", async () => {
+    const { call, project } = await start();
+    await call("POST", "/pause");
+    const added = await call("POST", "", { project, ask: "Add a file" });
+    const id = added.body.id as string;
+    expect(await call("PUT", `/${id}`, { ask: "Add two files" })).toMatchObject({
+      status: 200,
+      body: { ask: "Add two files" },
+    });
+    expect((await call("PUT", `/${id}`, { ask: 3 })).status).toBe(400);
+    expect(await call("POST", `/${id}/more`, { text: "Name them a and b" })).toMatchObject({
+      status: 200,
+      body: { more: [{ text: "Name them a and b" }] },
+    });
+    expect(await call("POST", `/${id}/more`, { text: " " })).toMatchObject({
+      status: 400,
+      body: { error: "Say what to add" },
+    });
+    expect((await call("POST", "/nope/more", { text: "x" })).status).toBe(404);
+  });
+
   it("answers bad requests with the reason", async () => {
     const { call, project, base } = await start();
     expect(await call("POST", "", { project: "/etc", ask: "x" })).toMatchObject({
