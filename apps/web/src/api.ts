@@ -151,9 +151,18 @@ export interface PushDevice {
 export interface CommandRule {
   id: string;
   tool: string;
+  /** A project folder, or * for every project. */
   cwd: string;
   command: string;
+  /** Set when `command` ends in * and covers plain words after it. */
+  pattern?: true;
   createdAt: number;
+}
+
+/** How a standing yes covers commands: this one or its pattern, in this project or all. */
+export interface RememberHow {
+  pattern: boolean;
+  everywhere: boolean;
 }
 
 export const api = {
@@ -186,8 +195,8 @@ export const api = {
     request<{ ok: true }>(`/tasks/${encodeURIComponent(id)}/check`, { method: "POST" }),
   cancelTask: (id: string) =>
     request<{ ok: true }>(`/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
-  /** With `remember`, a yes also allows the same command in the same folder from now on. */
-  answer: (id: string, approved: boolean, remember = false) =>
+  /** With `remember`, a yes also allows the command, or its pattern, from now on. */
+  answer: (id: string, approved: boolean, remember: false | RememberHow = false) =>
     request<{ ok: true }>(`/approvals/${encodeURIComponent(id)}`, {
       method: "POST",
       body: JSON.stringify(remember ? { approved, remember } : { approved }),

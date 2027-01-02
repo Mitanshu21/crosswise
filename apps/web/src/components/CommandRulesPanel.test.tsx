@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CommandRulesPanel } from "./CommandRulesPanel";
 
@@ -22,8 +22,14 @@ describe("CommandRulesPanel", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     render(<CommandRulesPanel projects={["/app"]} />);
-    expect(await screen.findByText("pnpm test")).toBeTruthy();
+    expect(await screen.findByRole("list")).toBeTruthy();
+    expect(within(screen.getByRole("list")).getByText("pnpm test")).toBeTruthy();
     expect(screen.getByText("Runs to the end in /app")).toBeTruthy();
+    // It says which commands never ask, and which always do.
+    expect(
+      screen.getByText(/These never ask: ones that only read inside the project/),
+    ).toBeTruthy();
+    expect(screen.getByText(/always ask\./)).toBeTruthy();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Stop allowing pnpm test" }));
     });
@@ -31,15 +37,15 @@ describe("CommandRulesPanel", () => {
       "/api/command-rules/r1",
       expect.objectContaining({ method: "DELETE" }),
     );
-    expect(screen.queryByText("pnpm test")).toBeNull();
-    expect(screen.getByText("None yet. Every command asks.")).toBeTruthy();
+    expect(screen.queryByRole("list")).toBeNull();
+    expect(screen.getByText(/None allowed yet/)).toBeTruthy();
   });
 
   it("loads the list again each time the panel opens", async () => {
     const fetchMock = vi.fn(async () => json([]));
     vi.stubGlobal("fetch", fetchMock);
     const { rerender } = render(<CommandRulesPanel projects={["/app"]} active />);
-    await screen.findByText("None yet. Every command asks.");
+    await screen.findByText(/None allowed yet/);
     rerender(<CommandRulesPanel projects={["/app"]} active={false} />);
     rerender(<CommandRulesPanel projects={["/app"]} active />);
     await act(async () => {});
@@ -56,11 +62,11 @@ describe("CommandRulesPanel", () => {
       ),
     );
     render(<CommandRulesPanel projects={["/app"]} />);
-    await screen.findByText("pnpm test");
+    await screen.findByRole("list");
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Stop allowing pnpm test" }));
     });
     expect(screen.getByRole("alert").textContent).toBe("No such rule");
-    expect(screen.getByText("pnpm test")).toBeTruthy();
+    expect(within(screen.getByRole("list")).getByText("pnpm test")).toBeTruthy();
   });
 });

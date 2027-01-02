@@ -431,11 +431,10 @@ export function createHttpServer(options: HttpOptions): CrosswiseHttp {
         const body = await readJson(req);
         if (typeof body.approved !== "boolean")
           throw new HttpError(400, "approved must be a boolean");
-        if (body.remember !== undefined && typeof body.remember !== "boolean")
-          throw new HttpError(400, "remember must be a boolean");
+        const remember = rememberHow(body.remember);
         let answered: boolean;
         try {
-          answered = await tasks.answer(id, body.approved, body.remember === true);
+          answered = await tasks.answer(id, body.approved, remember);
         } catch (error) {
           throw new HttpError(400, error instanceof Error ? error.message : String(error));
         }
@@ -768,6 +767,23 @@ async function queueRoute(
     return json(res, 200, { ok: true });
   }
   throw new HttpError(405, "Method not allowed");
+}
+
+/** `remember` is true, or { pattern, everywhere } with booleans, to allow the command for good. */
+function rememberHow(value: unknown): boolean | { pattern?: boolean; everywhere?: boolean } {
+  if (value === undefined || typeof value === "boolean") return value === true;
+  const how = value as Record<string, unknown> | null;
+  const keys = how && typeof how === "object" ? Object.keys(how) : ["?"];
+  if (
+    keys.some((key) => key !== "pattern" && key !== "everywhere") ||
+    keys.some((key) => typeof how?.[key] !== "boolean")
+  ) {
+    throw new HttpError(
+      400,
+      "remember must be true, or { pattern, everywhere } with true or false",
+    );
+  }
+  return { pattern: how?.pattern === true, everywhere: how?.everywhere === true };
 }
 
 /** /api/push: the key a browser subscribes with, and the devices that get notifications. */

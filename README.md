@@ -157,10 +157,30 @@ also removes the commands you allowed there. Adding is on when Crosswise listens
 only; `CROSSWISE_ADD_PROJECTS=0` turns it off.
 
 **Commands.** In your project folders, agents can run commands, such as
-tests, a build or a dev server. **Always allow here** lets that exact command, with that tool,
-run in that folder without asking again. It is offered only for a short list of plain build and
-test commands, such as `pnpm test`, `npm run dev`, `cargo test`, `make` and `git status`;
-everything else always asks. You can see and remove these under **Settings**.
+tests, a build or a dev server. Some run without asking:
+
+- **Reading inside the project:** `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `rg`, `find`,
+  `tree`, and `git status`, `log`, `diff`, `show` and `blame`. Crosswise reads each one as `/bin/sh`
+  would, and asks instead when it has a pipe, `;`, a redirect, a variable or a glob, names a file
+  outside the project (also through a link), or uses a flag that writes, runs a program or follows
+  links, such as `find -exec` or `rg --pre`. git reads ask in a repository whose own settings make
+  git run a program, such as `core.fsmonitor`.
+- **The project's test and build commands:** `pnpm test`, `npm run build`, `yarn lint`,
+  `cargo test`, `go test ./...`, `make test` and the like, and the test and setup commands you set
+  in **Project settings**.
+
+Anything else asks, with **Allow once** first, then **Always allow…** and **Deny**. Always
+allow asks two things, and starts on the narrowest answer to each:
+
+- **What:** exactly this command, word for word, or a pattern of its first two words, such as
+  `pnpm test *`, which also covers plain words after them. A pattern still asks for anything with
+  shell syntax or a glob, anything that always asks, places outside the project, and flags that run
+  another program, such as `-exec`. `node *` or `python -c *` is never offered.
+- **Where:** in this project, or in all projects, including ones you add later.
+
+Always allow isn't offered for commands that delete files or data, install, push or fetch, use the
+network, run as another user, throw away uncommitted work, or reach outside the project; those ask
+every time. You can see and remove what you allowed under **Settings**.
 
 **The workspace.** **Home** lists what needs you, approvals and coding tasks to merge or look at,
 then your projects and recent chats. Each project's page shows its branch, files not committed and
@@ -241,9 +261,11 @@ For each task:
    without those files, and leaves them as they are; merging it later still needs them committed
    or stashed. Crosswise never commits your files for you.
 2. **The agent edits.** Claude Code gets only its file tools and Codex only its patch tool, both
-   held to that folder, with no shell and no web. Commands go through Crosswise, and only ones
-   you allowed for good in that project, or its test and setup commands, run; anything else is
-   refused. Each command shows in **Terminal**.
+   held to that folder, with no shell and no web. Commands go through Crosswise, and only the
+   ones that run without asking in a project (see **Commands** above: reads inside the task's
+   folder and the project's test and build commands), its test and setup commands, and ones you
+   allowed for good there run; anything else is refused, since nobody is asked during a task.
+   Each command shows in **Terminal**.
 3. **Crosswise checks.** It commits the change, runs the project's test command, and the other
    vendor's model reviews the real diff with the test output, when the review choice calls for one
    (see **Who does it, and who reviews** above).

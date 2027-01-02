@@ -330,6 +330,12 @@ describe("HTTP API", () => {
     expect((await post(`${base}/approvals/x`, { approved: "yes" })).status).toBe(400);
     expect((await post(`${base}/approvals/x`, { approved: true })).status).toBe(404);
     expect((await post(`${base}/approvals/x`, { approved: true, remember: "y" })).status).toBe(400);
+    for (const remember of [{ pattern: "yes" }, { everywhere: 1 }, { other: true }, null, [true]]) {
+      expect((await post(`${base}/approvals/x`, { approved: true, remember })).status).toBe(400);
+    }
+    expect(
+      (await post(`${base}/approvals/x`, { approved: true, remember: { pattern: true } })).status,
+    ).toBe(404);
     expect((await fetch(`${base}/nothing`)).status).toBe(404);
   });
 

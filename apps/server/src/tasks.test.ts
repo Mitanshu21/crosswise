@@ -505,9 +505,9 @@ describe("TaskService", () => {
       policy: {
         preApproved: async () => false,
         standing: async () => ({ folder: "/repo" }),
-        remember: async (tool, input) => {
+        remember: async (tool, input, _folder, how) => {
           if (refuse) throw new Error("This command always asks, because x");
-          remembered.push([tool, input]);
+          remembered.push([tool, input, how]);
         },
       },
     });
@@ -518,8 +518,12 @@ describe("TaskService", () => {
     await expect(tasks.answer(approval?.id ?? "", true, true)).rejects.toThrow(/always asks/);
     expect(tasks.approvals()).toHaveLength(1);
     refuse = false;
-    expect(await tasks.answer(approval?.id ?? "", true, true)).toBe(true);
-    expect(remembered).toEqual([["run_command", { command: "pnpm dev" }]]);
+    expect(await tasks.answer(approval?.id ?? "", true, { pattern: true, everywhere: false })).toBe(
+      true,
+    );
+    expect(remembered).toEqual([
+      ["run_command", { command: "pnpm dev" }, { pattern: true, everywhere: false }],
+    ]);
     await tasks.idle();
   });
 

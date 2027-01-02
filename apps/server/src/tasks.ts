@@ -14,7 +14,7 @@ import {
   type Vendor,
   type Verdict,
 } from "@crosswise/core";
-import type { ApprovalPolicy, StandingInfo } from "@crosswise/shell";
+import type { ApprovalPolicy, RememberHow, StandingInfo } from "@crosswise/shell";
 import { notesPrompt } from "./notes.js";
 
 export type TaskStatus = "working" | "needs_you" | "done" | "disputed" | "failed" | "cancelled";
@@ -345,9 +345,14 @@ export class TaskService {
 
   /**
    * Returns false when no such approval is waiting. With `remember`, a yes also allows the same
-   * command in the same folder from now on; that throws, and answers nothing, when it can't be.
+   * command, or its pattern, in its project or every project from now on; that throws, and
+   * answers nothing, when it can't be.
    */
-  async answer(approvalId: string, approved: boolean, remember = false): Promise<boolean> {
+  async answer(
+    approvalId: string,
+    approved: boolean,
+    remember: boolean | RememberHow = false,
+  ): Promise<boolean> {
     const pending = this.#approvals.get(approvalId);
     if (!pending) return false;
     if (pending.answering) throw new Error("This approval is already being answered");
@@ -357,7 +362,7 @@ export class TaskService {
       pending.answering = true;
       try {
         const { tool, input, standing } = pending.view;
-        await policy.remember(tool, input, standing?.folder);
+        await policy.remember(tool, input, standing?.folder, remember === true ? {} : remember);
       } finally {
         pending.answering = false;
       }

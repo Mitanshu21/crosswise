@@ -230,7 +230,17 @@ const tasks = new TaskService({
   notes: () => notes.get().text,
   projectTools: workspaceTools,
   sameAiFor: (folder) => queue?.reviewsItself(folder) ?? false,
-  ...(processes && rules ? { policy: commandPolicy(processes, rules) } : {}),
+  ...(processes && rules
+    ? {
+        policy: commandPolicy(processes, rules, {
+          // The test and setup commands the person set for a project run there without asking.
+          projectCommands: (project) => {
+            const settings = queue?.view().settings[project];
+            return [settings?.test, settings?.setup].filter((c): c is string => Boolean(c));
+          },
+        }),
+      }
+    : {}),
   ...(store ? { store } : {}),
 });
 try {

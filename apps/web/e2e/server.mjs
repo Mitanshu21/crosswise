@@ -77,6 +77,9 @@ const side = (id, route) => ({
 function fresh() {
   const state = {
     calls: [],
+    approvals: [],
+    /** Commands allowed for good, as the real server keeps them. */
+    rules: [],
     /** Until this time the server is down, as during a restart. */
     downUntil: 0,
     phoneShared: true,
@@ -272,7 +275,7 @@ function api(req, res, url, data) {
     res.write(
       `event: snapshot\ndata: ${JSON.stringify({
         tasks: state.tasks,
-        approvals: [],
+        approvals: state.approvals,
         processes: [],
         queue: state.queue,
         projects: state.projects,
@@ -473,7 +476,27 @@ function api(req, res, url, data) {
   }
   if (path.startsWith("/projects/changes")) return json(res, 200, { files: [], more: false });
   if (path === "/notes") return json(res, 200, { text: "", updatedAt: 0 });
-  if (path === "/command-rules" || path === "/processes" || path === "/projects/candidates") {
+  const approval = /^\/approvals\/([^/]+)$/.exec(path);
+  if (approval && method === "POST") {
+    const found = state.approvals.find((a) => a.id === approval[1]);
+    if (!found) return json(res, 404, { error: "No such approval" });
+    if (data.approved && data.remember) {
+      const how = data.remember === true ? {} : data.remember;
+      state.rules.push({
+        id: `r${state.rules.length + 1}`,
+        tool: found.tool,
+        cwd: how.everywhere ? "*" : found.standing.project,
+        command: how.pattern ? found.standing.pattern : found.input.command,
+        ...(how.pattern ? { pattern: true } : {}),
+        createdAt: Date.now(),
+      });
+    }
+    state.approvals = state.approvals.filter((a) => a !== found);
+    send("approvals", { kind: "approvals", approvals: state.approvals });
+    return json(res, 200, { ok: true });
+  }
+  if (path === "/command-rules") return json(res, 200, state.rules);
+  if (path === "/processes" || path === "/projects/candidates") {
     return json(res, 200, []);
   }
   if (path === "/projects") return json(res, 200, state.projects);
@@ -499,6 +522,13 @@ createServer(async (req, res) => {
   if (url.pathname === "/__ai") {
     const routes = await body(req);
     state.ai.sides = ["claude", "gpt"].map((id) => side(id, routes?.[id] ?? "subscription"));
+    return json(res, 200, { ok: true });
+  }
+  // Puts an approval on a chat task, as when its agent asks to run a command: { id, taskId, ... }.
+  if (url.pathname === "/__approval") {
+    const added = { verdict: null, createdAt: Date.now(), ...(await body(req)) };
+    state.approvals.push(added);
+    send("approvals", { kind: "approvals", approvals: state.approvals });
     return json(res, 200, { ok: true });
   }
   // Adds a queued coding task as the real queue would have it: { id, ask, status, note }.
