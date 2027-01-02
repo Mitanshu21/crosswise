@@ -8,21 +8,26 @@ import {
   type EventBus,
   type ModelProvider,
   reviewChange,
+  reviewOnce,
   type Tool,
   type ToolResult,
   type Vendor,
 } from "@crosswise/core";
 import {
+  type ApprovalMode,
   buildsOrTests,
   type CommandRules,
   defineTool,
+  neverSaved,
   outputTail,
   type ProcessManager,
+  purpose,
   readsOnly,
   workspaceTools,
 } from "@crosswise/shell";
 import { z } from "zod";
 import { notesPrompt } from "../notes.js";
+import { AUTO_CONFIDENCE } from "../tasks.js";
 import {
   changedFiles,
   commitAll,
@@ -124,6 +129,7 @@ const MAX_COMMAND = 500;
 const MAX_DIFF = 60_000;
 const EVIDENCE_LIMIT = 2000;
 const MAX_EVIDENCE = 30;
+
 /** Finished tasks kept in the list, oldest dropped first. */
 const MAX_FINISHED = 200;
 
@@ -277,6 +283,11 @@ export class QueueService {
   }
 
   /** True when the project is set to have the same AI review its own work. */
+  /** How the project's commands are approved, read at each command so a change applies at once. */
+  approvalsFor(project: string): ApprovalMode {
+    return this.#state.settings[project]?.approvals ?? "ask";
+  }
+
   reviewsItself(project: string): boolean {
     return this.#state.settings[project]?.reviewer === "same";
   }
@@ -391,9 +402,10 @@ export class QueueService {
   /** `review` is when changes are reviewed, auto by default; `reviewer` is who, the other AI by default. */
   setSettings(
     project: string,
-    settings: Omit<ProjectSettings, "review" | "reviewer"> & {
+    settings: Omit<ProjectSettings, "review" | "reviewer" | "approvals"> & {
       review?: "auto" | "always" | "none";
       reviewer?: "other" | "same";
+      approvals?: ApprovalMode;
     },
   ): ProjectSettings {
     if (!this.#projects.has(project))
@@ -407,6 +419,15 @@ export class QueueService {
     if (reviewer !== undefined && reviewer !== "other" && reviewer !== "same")
       throw new QueueError(400, "reviewer must be other or same");
     if (reviewer === "same") clean.reviewer = "same";
+    const approvals: unknown = settings.approvals;
+    if (
+      approvals !== undefined &&
+      approvals !== "ask" &&
+      approvals !== "auto" &&
+      approvals !== "trusted"
+    )
+      throw new QueueError(400, "approvals must be ask, auto or trusted");
+    if (approvals === "auto" || approvals === "trusted") clean.approvals = approvals;
     for (const key of ["setup", "test"] as const) {
       const value = settings[key];
       if (value !== undefined && typeof value !== "string")
@@ -908,7 +929,7 @@ export class QueueService {
     });
     const tools = [
       ...(agent.readsFiles ? [] : await workspaceTools(folder)),
-      this.#runCommandTool(item, attempt),
+      this.#runCommandTool(item, attempt, evidence, signal),
     ];
     const byName = new Map(tools.map((tool) => [tool.name, tool]));
     const result = await agent.code({
@@ -1083,7 +1104,12 @@ export class QueueService {
   }
 
   /** run_command for the queue: only commands the person allowed for this project run. */
-  #runCommandTool(item: QueueItem, attempt: QueueAttempt): Tool {
+  #runCommandTool(
+    item: QueueItem,
+    attempt: QueueAttempt,
+    evidence: readonly string[],
+    signal: AbortSignal,
+  ): Tool {
     const manager = this.#options.processes;
     return defineTool(
       {
@@ -1093,11 +1119,22 @@ export class QueueService {
         readOnly: false,
         schema: z.object({
           command: z.string().trim().min(1).max(4000),
+          purpose,
           timeout_seconds: z.number().int().min(1).max(900).default(300),
         }),
       },
-      async ({ command, timeout_seconds }, { signal }) => {
-        if (!(await this.#allowed(item, command))) {
+      async ({ command, purpose: why, timeout_seconds }, { signal: callSignal }) => {
+        const allowed = await this.#allowed(item, command);
+        const by = allowed
+          ? undefined
+          : await this.#byMode(item, command, why, evidence, callSignal ?? signal);
+        if (by) {
+          attempt.approved = [
+            ...(attempt.approved ?? []),
+            { command, by, ...(why ? { purpose: why } : {}) },
+          ];
+        }
+        if (!allowed && !by) {
           attempt.declined.push(command);
           throw new Error(
             `Not allowed here: ${JSON.stringify(command)} isn't a plain read inside the folder, one of the project's test or build commands, or one the person allowed for this project. Don't try another way; say in your summary that you needed it.`,
@@ -1105,7 +1142,7 @@ export class QueueService {
         }
         const started = manager.start(command, item.folder as string, item.id);
         const info = await manager
-          .wait(started.id, timeout_seconds * 1000, signal)
+          .wait(started.id, timeout_seconds * 1000, callSignal ?? signal)
           .finally(async () => {
             if (manager.get(started.id)?.status === "running") await manager.stop(started.id);
           });
@@ -1135,6 +1172,50 @@ export class QueueService {
       this.#options.rules.allows("run_command", item.project, text) ||
       (await readsOnly(text, item.folder as string).catch(() => false))
     );
+  }
+
+  /**
+   * In Auto or Trusted, a command the rules above refuse may still run: in Trusted when it's
+   * nothing that always asks, in Auto when the reviewer AI also finds it routine and safe. Says
+   * who let it run, or nothing when it's refused.
+   */
+  async #byMode(
+    item: QueueItem,
+    command: string,
+    why: string | undefined,
+    evidence: readonly string[],
+    signal: AbortSignal,
+  ): Promise<"reviewer" | "trusted" | undefined> {
+    const mode = this.approvalsFor(item.project);
+    if (mode === "ask" || neverSaved(command)) return undefined;
+    if (mode === "trusted") return "trusted";
+    const reviewer = this.#options.reviewers[item.reviewer];
+    if (!reviewer) return undefined;
+    try {
+      const { verdict, usage } = await reviewOnce({
+        doerVendor: item.doer,
+        reviewer,
+        sameAi: item.doer === item.reviewer,
+        input: {
+          taskId: item.id,
+          ask: withMore(item),
+          result: `Proposed action: run_command\nWhat it does: Runs a shell command in the task's own folder, a git worktree of the project, as the person's user.\nInput: ${JSON.stringify({ command, ...(why ? { purpose: why } : {}) })}`,
+          evidence,
+          ...(this.#options.notes?.() ? { notes: this.#options.notes() } : {}),
+        },
+        ...(this.#options.bus ? { bus: this.#options.bus } : {}),
+        signal,
+        agentIds: { reviewer: `${item.id}:reviewer` },
+      });
+      this.#charge(item, usage);
+      return verdict.verdict === "pass" && verdict.confidence >= AUTO_CONFIDENCE
+        ? "reviewer"
+        : undefined;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      // No second opinion, so nothing runs without one.
+      return undefined;
+    }
   }
 
   async #callTool(

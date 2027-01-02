@@ -26,6 +26,7 @@ import {
   Button,
   Chip,
   NoReviewBadge,
+  RanWithoutAsking,
   SameAiBadge,
   StatusBadge,
   taskTitle,
@@ -518,6 +519,7 @@ export function ProjectSettings({
         setup,
         ...(saved.review ? { review: saved.review } : {}),
         ...(saved.reviewer ? { reviewer: saved.reviewer } : {}),
+        ...(saved.approvals ? { approvals: saved.approvals } : {}),
       });
       setState("saved");
     } catch (error) {
@@ -609,6 +611,7 @@ function ReviewChoice({
       await api.queue.settings(project, {
         ...(saved.test ? { test: saved.test } : {}),
         ...(saved.setup ? { setup: saved.setup } : {}),
+        ...(saved.approvals ? { approvals: saved.approvals } : {}),
         ...next,
       });
     } catch (failure) {
@@ -819,7 +822,7 @@ function ItemCard({ item }: { item: QueueItem }) {
         <UncommittedFiles count={item.wait.count} files={item.wait.files} />
       )}
 
-      {last && <AttemptSummary attempt={last} />}
+      {last && <AttemptSummary attempt={last} reviewer={item.reviewer} />}
 
       {!isAnswer && item.status !== "merged" && item.status !== "pushed" && (
         <TellMore item={item} />
@@ -890,7 +893,13 @@ function DiscardButton({ onDiscard }: { onDiscard: () => void }) {
   );
 }
 
-function AttemptSummary({ attempt }: { attempt: QueueItem["attempts"][number] }) {
+function AttemptSummary({
+  attempt,
+  reviewer,
+}: {
+  attempt: QueueItem["attempts"][number];
+  reviewer: Vendor;
+}) {
   const issues =
     attempt.verdict && attempt.verdict.verdict !== "pass" ? attempt.verdict.issues : [];
   return (
@@ -917,6 +926,14 @@ function AttemptSummary({ attempt }: { attempt: QueueItem["attempts"][number] })
       </div>
       {attempt.reviewNote && (
         <p className="text-zinc-600 dark:text-zinc-400">{attempt.reviewNote}</p>
+      )}
+      <RanWithoutAsking list={attempt.approved ?? []} reviewer={reviewer} />
+      {attempt.declined.length > 0 && (
+        <p className="text-zinc-600 dark:text-zinc-400">
+          Refused: <code className="font-mono text-[13px]">{attempt.declined.join(", ")}</code>.
+          Allow a command for good from a chat's approval, or set Approvals to Auto or Trusted in
+          Project settings.
+        </p>
       )}
       {attempt.summary && (
         <div className="text-zinc-700 [overflow-wrap:anywhere] dark:text-zinc-300">

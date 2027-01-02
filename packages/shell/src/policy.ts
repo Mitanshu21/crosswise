@@ -20,6 +20,15 @@ export interface StandingInfo {
 }
 
 /** How a standing yes covers commands: this one or its pattern, in this project or all. */
+/**
+ * How a project's commands are approved. Ask: the person approves each one. Auto: the reviewer
+ * AI approves a command it finds routine and safe, and the person is asked only when it doesn't.
+ * Trusted: every command runs without asking. In all three, reads and the project's tests and
+ * builds never ask, and a command that always asks (deleting, installing, pushing, the network,
+ * another user, places outside the project) still asks.
+ */
+export type ApprovalMode = "ask" | "auto" | "trusted";
+
 export interface RememberHow {
   pattern?: boolean;
   everywhere?: boolean;

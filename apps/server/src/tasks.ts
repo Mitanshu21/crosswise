@@ -14,7 +14,7 @@ import {
   type Vendor,
   type Verdict,
 } from "@crosswise/core";
-import type { ApprovalPolicy, RememberHow, StandingInfo } from "@crosswise/shell";
+import type { ApprovalMode, ApprovalPolicy, RememberHow, StandingInfo } from "@crosswise/shell";
 import { notesPrompt } from "./notes.js";
 
 export type TaskStatus = "working" | "needs_you" | "done" | "disputed" | "failed" | "cancelled";
@@ -44,7 +44,22 @@ export interface TaskView {
   checking?: true;
   /** Why the last Double-check couldn't finish. */
   checkError?: string;
+  /** Commands that ran without asking because of the project's approvals, newest last. */
+  approved?: AutoApproved[];
 }
+
+/** A command that ran without asking: the reviewer AI let it (Auto), or the project is Trusted. */
+export interface AutoApproved {
+  tool: string;
+  command: string;
+  purpose?: string;
+  by: "reviewer" | "trusted";
+  at: number;
+}
+
+/** How sure the reviewer must be that a command is fine, in Auto, for it to run without asking. */
+export const AUTO_CONFIDENCE = 0.7;
+const MAX_APPROVED = 50;
 
 /**
  * Whether the answer is reviewed: "always" reviews it; "auto" and "none" leave it unreviewed,
@@ -106,6 +121,8 @@ export interface TaskServiceOptions {
   projectTools?: (folder: string) => Promise<readonly Tool[]>;
   /** True for a project whose work the same AI reviews, as the person chose for it. */
   sameAiFor?: (folder: string) => boolean;
+  /** How a project's commands are approved, read at each one, so a change applies at once. */
+  approvalsFor?: (project: string) => ApprovalMode;
 }
 
 export type TaskChange =
@@ -152,10 +169,12 @@ export class TaskService {
       | "policy"
       | "projectTools"
       | "sameAiFor"
+      | "approvalsFor"
     >
   > & {
     policy?: ApprovalPolicy;
     sameAiFor?: (folder: string) => boolean;
+    approvalsFor?: (project: string) => ApprovalMode;
     projectTools?: (folder: string) => Promise<readonly Tool[]>;
     saveRetryMs: readonly number[];
     notes: () => string;
@@ -398,6 +417,19 @@ export class TaskService {
     return vendor;
   }
 
+  /** Kept on the task, so the person can see what ran without them. */
+  #ranWithoutAsking(state: TaskState, tool: string, input: unknown, by: AutoApproved["by"]): void {
+    const { command, purpose } = (input ?? {}) as { command?: unknown; purpose?: unknown };
+    const entry: AutoApproved = {
+      tool,
+      command: typeof command === "string" ? command : JSON.stringify(input),
+      ...(typeof purpose === "string" && purpose ? { purpose } : {}),
+      by,
+      at: this.#options.now(),
+    };
+    this.#update(state, { approved: [...(state.view.approved ?? []), entry].slice(-MAX_APPROVED) });
+  }
+
   #update(state: TaskState, patch: Partial<TaskView>): void {
     Object.assign(state.view, patch, { updatedAt: this.#options.now() });
     this.#notifyTask(state.view);
@@ -585,6 +617,15 @@ export class TaskService {
     // are asked again. A policy that fails asks as usual.
     if (await policy?.preApproved(tool.name, call.input).catch(() => false)) return true;
     const standing = await policy?.standing(tool.name, call.input).catch(() => undefined);
+    // Only a command can skip asking, and only one that doesn't always ask.
+    const mode =
+      standing?.project && !standing.risk
+        ? (this.#options.approvalsFor?.(standing.project) ?? "ask")
+        : "ask";
+    if (mode === "trusted") {
+      this.#ranWithoutAsking(state, tool.name, call.input, "trusted");
+      return true;
+    }
     let verdict: Verdict | null = null;
     let reviewError: string | undefined;
     try {
@@ -615,6 +656,10 @@ export class TaskService {
     // A reviewer that ignored the abort must not bring a cancelled task back.
     signal?.throwIfAborted();
     if (!isRunning(view.status)) throw new Error("Task is no longer running");
+    if (mode === "auto" && verdict?.verdict === "pass" && verdict.confidence >= AUTO_CONFIDENCE) {
+      this.#ranWithoutAsking(state, tool.name, call.input, "reviewer");
+      return true;
+    }
     this.#update(state, { status: "needs_you" });
     let onAbort: (() => void) | undefined;
     try {

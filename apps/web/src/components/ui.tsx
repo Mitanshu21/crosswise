@@ -134,3 +134,37 @@ export function sendsOnEnter(e: KeyboardEvent<HTMLTextAreaElement>): boolean {
   if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return false;
   return e.metaKey || e.ctrlKey || !onTouchScreen();
 }
+
+/** Commands that ran without asking, by the project's approvals: who let each run, and why. */
+export function RanWithoutAsking({
+  list,
+  reviewer,
+}: {
+  list: ReadonlyArray<{ command: string; by: "reviewer" | "trusted"; purpose?: string }>;
+  reviewer: Vendor;
+}) {
+  if (list.length === 0) return null;
+  return (
+    <details className="text-sm">
+      <summary className="cursor-pointer text-zinc-600 dark:text-zinc-400">
+        {list.length === 1 ? "1 command" : `${list.length} commands`} ran without asking
+      </summary>
+      <ul className="mt-2 space-y-2">
+        {list.map((entry, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the same command can run twice.
+          <li key={i} className="space-y-0.5">
+            <code className="block font-mono text-[13px] [overflow-wrap:anywhere]">
+              {entry.command}
+            </code>
+            <span className="block text-xs text-zinc-500 dark:text-zinc-400">
+              {entry.by === "reviewer"
+                ? `${vendorName[reviewer]} found it safe (Auto)`
+                : "The project is Trusted"}
+              {entry.purpose ? ` · The AI said: ${entry.purpose.slice(0, 200)}` : ""}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}

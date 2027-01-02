@@ -215,6 +215,7 @@ const tasks = new TaskService({
   notes: () => notes.get().text,
   projectTools: workspaceTools,
   sameAiFor: (folder) => queue?.reviewsItself(folder) ?? false,
+  approvalsFor: (project) => queue?.approvalsFor(project) ?? "ask",
   ...(processes && rules
     ? {
         policy: commandPolicy(processes, rules, {

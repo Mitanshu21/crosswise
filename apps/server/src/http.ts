@@ -719,6 +719,7 @@ async function queueRoute(
       test: body.test,
       review: body.review,
       reviewer: body.reviewer,
+      approvals: body.approvals,
     } as Record<string, unknown>;
     return json(res, 200, queue.setSettings(text(body, "project"), settings as never));
   }

@@ -14,7 +14,7 @@ export function describeAction(
   tool: string,
   input: unknown,
   folder?: string,
-): { title: string; text?: string; code?: string } {
+): { title: string; text?: string; code?: string; purpose?: string } {
   const value = (typeof input === "object" && input !== null ? input : {}) as Record<
     string,
     unknown
@@ -30,7 +30,8 @@ export function describeAction(
   if ((tool === "run_command" || tool === "start_process") && typeof value.command === "string") {
     const where = folder ?? (typeof value.cwd === "string" ? value.cwd : "the project folder");
     const verb = tool === "run_command" ? "Run this command" : "Start this process";
-    return { title: `${verb} in ${where}?`, code: value.command };
+    const purpose = typeof value.purpose === "string" ? value.purpose.trim().slice(0, 200) : "";
+    return { title: `${verb} in ${where}?`, code: value.command, ...(purpose ? { purpose } : {}) };
   }
   return { title: `Approve ${tool}?` };
 }
@@ -65,6 +66,12 @@ export function ApprovalCard({ approval }: { approval: ApprovalView }) {
       className="rounded-2xl border border-amber-300/70 bg-amber-50 p-4 dark:border-amber-800/60 dark:bg-amber-950/30"
     >
       <h3 className="text-sm font-semibold">{action.title}</h3>
+      {action.purpose && (
+        <p className="mt-1 text-sm text-zinc-700 dark:text-zinc-300">
+          <span className="text-zinc-500 dark:text-zinc-400">What it's for, as the AI says: </span>
+          {action.purpose}
+        </p>
+      )}
       {action.code !== undefined ? (
         <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-zinc-950 p-3 font-mono text-[13px] whitespace-pre-wrap text-zinc-100 [overflow-wrap:anywhere]">
           <span aria-hidden className="text-zinc-500 select-none">

@@ -5,6 +5,7 @@ import { navigate, openChat, type ProjectTab } from "../routes";
 import { isActive } from "../store";
 import type { ProjectChanges as Changes, ProjectInfo, Vendor } from "../types";
 import { plural, within } from "../workspace";
+import { ApprovalChoice } from "./ApprovalChoice";
 import { PreviewView } from "./PreviewView";
 import { ProjectSettings, ProjectTasks, QueueControls } from "./ProjectTasks";
 import { TerminalView } from "./TerminalView";
@@ -244,7 +245,12 @@ function ProjectSettingsPanel({
       aria-label="Project settings"
       className="space-y-5 rounded-xl border border-zinc-200 p-4 dark:border-zinc-800"
     >
-      {queueOn && !project.missing && <ProjectSettings project={project.folder} models={models} />}
+      {queueOn && !project.missing && (
+        <>
+          <ApprovalChoice project={project.folder} models={models} />
+          <ProjectSettings project={project.folder} models={models} />
+        </>
+      )}
       {canRemove ? (
         <div className="space-y-2">
           <h2 className="text-sm font-medium">Remove from Crosswise</h2>

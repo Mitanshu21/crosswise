@@ -249,9 +249,10 @@ export const api = {
     /** `review: "other"` goes back to the other AI reviewing. */
     settings: (
       project: string,
-      settings: Omit<ProjectSettings, "review" | "reviewer"> & {
+      settings: Omit<ProjectSettings, "review" | "reviewer" | "approvals"> & {
         review?: "auto" | "always" | "none";
         reviewer?: "other" | "same";
+        approvals?: "ask" | "auto" | "trusted";
       },
     ) =>
       request<ProjectSettings>("/queue/settings", {

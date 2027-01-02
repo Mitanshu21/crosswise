@@ -154,6 +154,23 @@ Always allow isn't offered for commands that delete files or data, install, push
 network, run as another user, throw away uncommitted work, or reach outside the project; those ask
 every time. You can see and remove what you allowed under **Settings**.
 
+**Approvals.** Each project picks how its commands are approved, under **Project settings**,
+**Approvals**. A change applies at once, to running tasks too.
+
+- **Ask**, the default: you approve each command in chats, and coding tasks run only the commands
+  above and the ones you allowed.
+- **Auto:** the other AI checks each command with the ask and what led to it, and runs it when it
+  finds it routine and safe and is sure enough. When it has doubts, a chat asks you and a coding
+  task goes without the command. Each check costs a short review's tokens. With one AI, a fresh
+  session of it checks.
+- **Trusted:** commands run without asking and without a check. A script the AI writes then runs
+  as you and can do what you can, so use it only where you'd let it change things freely.
+
+In every mode, reads and tests never ask. Commands that always ask still do in chats, and are
+refused in coding tasks. Each chat and coding task lists the commands that ran without asking,
+and who let them. Approval cards show what a command is for, in the AI's own words, beside the
+command itself and the other AI's view of it.
+
 **The workspace.** **Home** lists what needs you, approvals and coding tasks to merge or look at,
 then your projects and recent chats. Each project's page shows its branch, files not committed and
 commits not pushed, with **Push**, and these tabs:
