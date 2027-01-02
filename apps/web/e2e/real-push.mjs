@@ -8,10 +8,13 @@ import { chromium } from "@playwright/test";
 import { Push } from "../../server/dist/push.js";
 
 const origin = "http://127.0.0.1:4173";
-const browser = await chromium.launch({ channel: "chrome", headless: false });
-const context = await browser.newContext();
-await context.grantPermissions(["notifications"], { origin });
-const page = await context.newPage();
+// A profile of its own: Chrome gives private windows no push.
+const context = await chromium.launchPersistentContext(await mkdtemp(join(tmpdir(), "chrome-")), {
+  channel: "chrome",
+  headless: false,
+  permissions: ["notifications"],
+});
+const page = context.pages()[0] ?? (await context.newPage());
 await page.goto(`${origin}/`);
 await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
 
@@ -65,4 +68,4 @@ push.observe({
 });
 console.log("REAL shown:", JSON.stringify(await waitFor("shop · Ready to merge")));
 console.log("REAL device after:", JSON.stringify(push.devices()));
-await browser.close();
+await context.close();

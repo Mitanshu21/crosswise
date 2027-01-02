@@ -1,4 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium, expect, type Page, test } from "@playwright/test";
 
 type Call = { method: string; path: string; body?: Record<string, unknown> };
 const calls = async (page: Page): Promise<Call[]> =>
@@ -44,11 +47,8 @@ async function fakePush(page: Page, permission: NotificationPermission = "defaul
       return (key ? subscription(key) : null) as unknown as PushSubscription;
     };
     PushManager.prototype.subscribe = async (options) => {
-      const bytes = new Uint8Array(options?.applicationServerKey as ArrayBuffer);
-      const key = btoa(String.fromCharCode(...bytes))
-        .replaceAll("+", "-")
-        .replaceAll("/", "_")
-        .replace(/=+$/, "");
+      // The app passes the key as base64url text, which browsers take as it is.
+      const key = String(options?.applicationServerKey ?? "");
       store.setItem("t.sub", key);
       return subscription(key) as unknown as PushSubscription;
     };
@@ -62,7 +62,18 @@ async function open(page: Page, hash: string) {
   await page.reload();
 }
 
+// TEMPORARY: what the page showed and logged when a test failed.
+const logs: string[] = [];
+test.afterEach(async ({ page }, info) => {
+  if (info.status !== info.expectedStatus) {
+    console.log("DEBUG page:", info.title, JSON.stringify(await page.locator("body").innerText()));
+    console.log("DEBUG logs:", JSON.stringify(logs));
+  }
+  logs.length = 0;
+});
+
 test.beforeEach(async ({ page }) => {
+  page.on("console", (m) => logs.push(`${m.type()}: ${m.text()}`));
   await page.request.post("/__reset");
   page.on("pageerror", (error) => {
     throw error;
@@ -174,44 +185,53 @@ test("blocked notifications say how to allow them, and Home doesn't offer them",
 });
 
 test("the real service worker shows a pushed test, and stays quiet while the app is in front", async ({
-  page,
-  context,
   baseURL,
 }) => {
-  await context.grantPermissions(["notifications"]);
-  await open(page, "#/");
-  const cdp = await context.newCDPSession(page);
-  const registration = new Promise<string>((resolve) => {
-    cdp.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => {
-      const live = registrations.find((r) => !r.isDeleted);
-      if (live) resolve(live.registrationId);
-    });
+  // A browser profile of its own: private windows, as tests use, get no push messages.
+  const profile = await mkdtemp(join(tmpdir(), "crosswise-push-"));
+  const context = await chromium.launchPersistentContext(profile, {
+    permissions: ["notifications"],
   });
-  await cdp.send("ServiceWorker.enable");
-  const registrationId = await registration;
-  const deliver = (message: object) =>
-    cdp.send("ServiceWorker.deliverPushMessage", {
-      origin: new URL(baseURL ?? "").origin,
-      registrationId,
-      data: JSON.stringify(message),
+  try {
+    const page = context.pages()[0] ?? (await context.newPage());
+    page.on("console", (m) => logs.push(`${m.type()}: ${m.text()}`));
+    await page.goto(`${baseURL}/`);
+    await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
+    const cdp = await context.newCDPSession(page);
+    const registration = new Promise<string>((resolve) => {
+      cdp.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => {
+        const live = registrations.find((r) => !r.isDeleted);
+        if (live) resolve(live.registrationId);
+      });
     });
-  const shown = () =>
-    page.evaluate(async () =>
-      (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => [
-        n.title,
-        n.body,
-        n.tag,
-        n.data,
-      ]),
-    );
-  await deliver({ title: "shop · Ready to merge", body: "Add dark mode", tag: "q1", url: "/#/" });
-  await deliver({
-    title: "Notifications work",
-    body: "Crosswise will tell you",
-    tag: "test",
-    url: "/#/settings",
-  });
-  await expect
-    .poll(shown)
-    .toEqual([["Notifications work", "Crosswise will tell you", "test", { url: "/#/settings" }]]);
+    await cdp.send("ServiceWorker.enable");
+    const registrationId = await registration;
+    const deliver = (message: object) =>
+      cdp.send("ServiceWorker.deliverPushMessage", {
+        origin: new URL(baseURL ?? "").origin,
+        registrationId,
+        data: JSON.stringify(message),
+      });
+    const shown = () =>
+      page.evaluate(async () =>
+        (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => [
+          n.title,
+          n.body,
+          n.tag,
+          n.data,
+        ]),
+      );
+    await deliver({ title: "shop · Ready to merge", body: "Add dark mode", tag: "q1", url: "/#/" });
+    await deliver({
+      title: "Notifications work",
+      body: "Crosswise will tell you",
+      tag: "test",
+      url: "/#/settings",
+    });
+    await expect
+      .poll(shown)
+      .toEqual([["Notifications work", "Crosswise will tell you", "test", { url: "/#/settings" }]]);
+  } finally {
+    await context.close();
+  }
 });
