@@ -27,7 +27,7 @@ test("a task just given can be opened, rewritten and added to", async ({ page },
   ).toBeVisible();
   await page.getByRole("button", { name: "Open it", exact: true }).click();
 
-  await page.getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
   const edit = page.getByLabel("The task");
   await edit.fill("Make the checkout button dark green");
   await send(edit, "Save");
@@ -56,7 +56,7 @@ test("a running task says what adding does, and can't be rewritten", async ({ pa
   });
   await page.goto(`${tasks}/r1`);
   await expect(page.getByText("It stops what it's doing and carries on with this.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Edit" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
   await page.getByLabel("Add to this task").fill("Show it in cm and inches");
   await page.getByRole("button", { name: "Add", exact: true }).click();
   await expect(page.getByText("Show it in cm and inches")).toBeVisible();
