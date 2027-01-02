@@ -324,6 +324,8 @@ you set up:
 - **GitHub,** only when `CROSSWISE_GITHUB_TOKEN` is set, and only to the repositories you list.
 - **Tailscale,** only through the `tailscale` program on this computer, for the phone guide and
   when you turn phone access on or off.
+- **Notifications,** only after you turn them on for a device: each one goes, encrypted for that
+  device, to its browser's push service, as [Notifications](#notifications) says.
 
 The Claude Code and Codex programs that Crosswise runs for your plans are separate apps. They send
 what their own settings say, so check those if that matters to you. `pnpm install` and the first
