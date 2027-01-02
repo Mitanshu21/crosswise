@@ -41,6 +41,9 @@ export function ApprovalCard({ approval }: { approval: ApprovalView }) {
   const { verdict } = approval;
   const { standing } = approval;
   const action = describeAction(approval.tool, approval.input, standing?.folder);
+  const projectName =
+    (standing?.project ?? standing?.folder ?? "").split("/").filter(Boolean).at(-1) ??
+    "this project";
 
   async function answer(approved: boolean, remember = false) {
     setBusy(true);
@@ -102,23 +105,23 @@ export function ApprovalCard({ approval }: { approval: ApprovalView }) {
           </ul>
         )}
       </div>
-      <div className="mt-4 flex gap-2">
+      <div className="mt-4 flex flex-wrap gap-2">
         <Button variant="primary" disabled={busy} onClick={() => void answer(true)}>
-          Approve
+          {standing ? "Allow once" : "Approve"}
         </Button>
         {standing && !standing.risk && (
           <Button disabled={busy} onClick={() => void answer(true, true)}>
-            Always allow here
+            Always allow in {projectName}
           </Button>
         )}
         <Button disabled={busy} onClick={() => void answer(false)}>
-          Decline
+          {standing ? "Deny" : "Decline"}
         </Button>
       </div>
       {standing && !standing.risk && (
         <p className="mt-2 text-xs text-zinc-600 dark:text-zinc-400">
-          Always allow here runs this command whenever an agent asks, doing whatever this folder's
-          scripts say at that time.
+          Always allow runs exactly this command again in {projectName} without asking, doing what
+          its files say at that time. Remove it in Settings.
         </p>
       )}
       {standing?.risk && (

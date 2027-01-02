@@ -13,10 +13,12 @@ import {
   type Vendor,
 } from "@crosswise/core";
 import {
+  buildsOrTests,
   type CommandRules,
   defineTool,
   outputTail,
   type ProcessManager,
+  readsOnly,
   workspaceTools,
 } from "@crosswise/shell";
 import { z } from "zod";
@@ -1087,7 +1089,7 @@ export class QueueService {
       {
         name: "run_command",
         description:
-          "Runs a command in the task folder and returns its exit code and output, such as the tests. Only commands the person allowed for this project run; anything else is refused.",
+          "Runs a command in the task folder and returns its exit code and output, such as the tests. These run: plain reads inside the folder (ls, cat, grep, find, git status, git diff and the like, with no pipes, redirects or globs), the project's own test and build commands (such as pnpm test), and commands the person allowed for this project. Anything else is refused.",
         readOnly: false,
         schema: z.object({
           command: z.string().trim().min(1).max(4000),
@@ -1095,10 +1097,10 @@ export class QueueService {
         }),
       },
       async ({ command, timeout_seconds }, { signal }) => {
-        if (!this.#allowed(item, command)) {
+        if (!(await this.#allowed(item, command))) {
           attempt.declined.push(command);
           throw new Error(
-            `Not allowed here: only commands the person allowed for this project run, and ${JSON.stringify(command)} isn't one. Don't try another way; say in your summary that you needed it.`,
+            `Not allowed here: ${JSON.stringify(command)} isn't a plain read inside the folder, one of the project's test or build commands, or one the person allowed for this project. Don't try another way; say in your summary that you needed it.`,
           );
         }
         const started = manager.start(command, item.folder as string, item.id);
@@ -1118,12 +1120,20 @@ export class QueueService {
     );
   }
 
-  #allowed(item: QueueItem, command: string): boolean {
+  /**
+   * Commands a task may run in its own folder: ones that only read there, the project's own test
+   * and build commands, the test and setup commands the person set, and ones they allowed for
+   * good in the project. Nothing asks here, so anything else is refused.
+   */
+  async #allowed(item: QueueItem, command: string): Promise<boolean> {
     const settings = this.#state.settings[item.project] ?? {};
+    const text = command.trim();
     return (
-      command === settings.test ||
-      command === settings.setup ||
-      this.#options.rules.allows("run_command", item.project, command)
+      text === settings.test ||
+      text === settings.setup ||
+      buildsOrTests(text) ||
+      this.#options.rules.allows("run_command", item.project, text) ||
+      (await readsOnly(text, item.folder as string).catch(() => false))
     );
   }
 

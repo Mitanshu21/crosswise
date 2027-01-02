@@ -38,7 +38,7 @@ async function setup() {
   const doer = (calls: number) =>
     new ScriptedToolProvider("anthropic", [
       ...Array.from({ length: calls }, (_, i) => ({
-        toolCalls: [{ id: `c${i}`, name: "run_command", input: { command: "pwd" } }],
+        toolCalls: [{ id: `c${i}`, name: "run_command", input: { command: "pwd -P" } }],
       })),
       { text: "Ran it" },
     ]);
@@ -71,14 +71,14 @@ describe("commands through a task", () => {
     );
   });
 
-  it("after Always allow here, the same command runs without asking", async () => {
+  it("after Always allow, the same command runs without asking", async () => {
     const { rules, service } = await setup();
     const first = service(1, [pass, pass]);
     first.tasks.create("Say hello", "anthropic");
     await until(() => first.tasks.approvals().length === 1);
     await first.tasks.answer(first.tasks.approvals()[0]?.id ?? "", true, true);
     await first.tasks.idle();
-    expect(rules.list().map((r) => r.command)).toEqual(["pwd"]);
+    expect(rules.list().map((r) => r.command)).toEqual(["pwd -P"]);
 
     const second = service(1, [pass]);
     const task = second.tasks.create("Say hello again", "anthropic");
@@ -111,7 +111,7 @@ const reply = (fields) => console.log(JSON.stringify({ is_error: false, stop_rea
 ${MCP_CALL}
 (async () => {
   const config = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.crosswise;
-  const out = await mcpCall(config.url, process.env.CROSSWISE_MCP_TOKEN, "run_command", { command: "pwd" });
+  const out = await mcpCall(config.url, process.env.CROSSWISE_MCP_TOKEN, "run_command", { command: "pwd -P" });
   reply({ result: out });
 })();`,
     );
@@ -127,7 +127,10 @@ ${MCP_CALL}
     });
     const task = tasks.create("Where am I?", "anthropic");
     await until(() => tasks.approvals().length === 1);
-    expect(tasks.approvals()[0]).toMatchObject({ tool: "run_command", input: { command: "pwd" } });
+    expect(tasks.approvals()[0]).toMatchObject({
+      tool: "run_command",
+      input: { command: "pwd -P" },
+    });
     await tasks.answer(tasks.approvals()[0]?.id ?? "", true);
     await tasks.idle();
     expect(tasks.get(task.id)).toMatchObject({

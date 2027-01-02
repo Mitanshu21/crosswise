@@ -1,4 +1,10 @@
-export { type ApprovalPolicy, commandPolicy, type StandingInfo } from "./policy.js";
+export { buildsOrTests, neverSaved, parseCommand, readsOnly } from "./commands.js";
+export {
+  type ApprovalPolicy,
+  type CommandPolicyOptions,
+  commandPolicy,
+  type StandingInfo,
+} from "./policy.js";
 export {
   keepTail,
   type ProcessEvent,

@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
+import { buildsOrTests, readsOnly } from "./commands.js";
 import type { ProcessManager } from "./processes.js";
 import { type CommandRules, riskOf } from "./rules.js";
 
@@ -10,6 +11,8 @@ const COMMAND_TOOLS = new Set(["run_command", "start_process"]);
 export interface StandingInfo {
   /** The real folder the command would run in. */
   folder: string;
+  /** The project that folder is in, where Always allow applies. */
+  project?: string;
   /** Why it can't be allowed for good, when it can't. */
   risk?: string;
 }
@@ -55,7 +58,26 @@ function folderRisk(folder: string, command: string): string | undefined {
   return `this folder has no ${files[0]}, so ${program} would use one from a folder above it`;
 }
 
-export function commandPolicy(manager: ProcessManager, rules: CommandRules): ApprovalPolicy {
+export interface CommandPolicyOptions {
+  /** The test and setup commands the person set for a project, which run without asking. */
+  projectCommands?: (project: string) => readonly string[];
+}
+
+/**
+ * Which commands run without asking: ones that only read inside the project, the project's own
+ * test and build commands and the ones the person set for it, and any the person allowed for
+ * good there. Everything else asks.
+ */
+export function commandPolicy(
+  manager: ProcessManager,
+  rules: CommandRules,
+  options: CommandPolicyOptions = {},
+): ApprovalPolicy {
+  /** The project a real folder is in: the deepest project folder that holds it. */
+  const projectOf = (folder: string) =>
+    manager.projects
+      .filter((root) => folder === root || folder.startsWith(root + sep))
+      .sort((a, b) => b.length - a.length)[0] ?? folder;
   const folderOf = async (cwd: string | undefined) => {
     try {
       return await manager.resolveCwd(cwd);
@@ -68,11 +90,16 @@ export function commandPolicy(manager: ProcessManager, rules: CommandRules): App
       const call = commandOf(tool, input);
       if (!call) return false;
       const folder = await folderOf(call.cwd);
-      return (
-        folder !== undefined &&
-        !folderRisk(folder, call.command) &&
-        rules.allows(tool, folder, call.command)
-      );
+      if (folder === undefined) return false;
+      const project = projectOf(folder);
+      if (tool === "run_command" && (await readsOnly(call.command, folder).catch(() => false))) {
+        return true;
+      }
+      if (options.projectCommands?.(project).includes(call.command)) return true;
+      if (folderRisk(folder, call.command)) return false;
+      if (tool === "run_command" && buildsOrTests(call.command)) return true;
+      // A rule saved for the folder itself, before rules were kept for the whole project, counts.
+      return rules.allows(tool, project, call.command) || rules.allows(tool, folder, call.command);
     },
     async standing(tool, input) {
       const call = commandOf(tool, input);
@@ -80,7 +107,7 @@ export function commandPolicy(manager: ProcessManager, rules: CommandRules): App
       const folder = await folderOf(call.cwd);
       if (!folder) return undefined;
       const risk = riskOf(call.command) ?? folderRisk(folder, call.command);
-      return { folder, ...(risk ? { risk } : {}) };
+      return { folder, project: projectOf(folder), ...(risk ? { risk } : {}) };
     },
     async remember(tool, input, seen) {
       const call = commandOf(tool, input);
@@ -93,7 +120,8 @@ export function commandPolicy(manager: ProcessManager, rules: CommandRules): App
       }
       const risk = folderRisk(folder, call.command);
       if (risk) throw new Error(`This command always asks here, because ${risk}`);
-      await rules.add(tool, folder, call.command);
+      // For the whole project, as the card says, wherever in it the command runs.
+      await rules.add(tool, projectOf(folder), call.command);
     },
   };
 }

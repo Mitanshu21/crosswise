@@ -303,7 +303,7 @@ describe("App", () => {
     expect(screen.getByText(/Second opinion unavailable: GPT timed out/)).toBeTruthy();
   });
 
-  it("shows a command with its folder, and Always allow here remembers it", async () => {
+  it("asks Allow once, Always allow in the project, or Deny for a command, and remembers it", async () => {
     const fetchMock = vi.fn(
       async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
     );
@@ -317,18 +317,22 @@ describe("App", () => {
           tool: "run_command",
           input: { command: "pnpm test", cwd: "web" },
           verdict: { verdict: "pass", issues: [], confidence: 0.8 },
-          standing: { folder: "/Users/mit/app/web" },
+          standing: { folder: "/Users/you/app/web", project: "/Users/you/app" },
           createdAt: 0,
         },
       ],
     );
     expect(
-      screen.getByRole("heading", { name: "Run this command in /Users/mit/app/web?" }),
+      screen.getByRole("heading", { name: "Run this command in /Users/you/app/web?" }),
     ).toBeTruthy();
     expect(screen.getByText("pnpm test")).toBeTruthy();
-    expect(screen.getByText(/doing whatever this folder's scripts say at that time/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+    expect(
+      screen.getByText(/Always allow runs exactly this command again in app without asking/),
+    ).toBeTruthy();
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Always allow here" }));
+      fireEvent.click(screen.getByRole("button", { name: "Always allow in app" }));
     });
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/approvals/ap3",
@@ -373,7 +377,8 @@ describe("App", () => {
     );
     expect(screen.getByRole("heading", { name: "Start this process in /app?" })).toBeTruthy();
     expect(screen.getByText("This command always asks, because it deletes files.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Always allow here" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Always allow/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeTruthy();
   });
 
   it("offers a brief when GitHub is on, starts one and opens it", async () => {

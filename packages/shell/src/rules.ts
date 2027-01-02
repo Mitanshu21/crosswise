@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { neverSaved } from "./commands.js";
 
 /** A command the person allowed to run in one folder without asking each time. */
 export interface CommandRule {
@@ -14,81 +15,14 @@ export interface CommandRule {
   createdAt: number;
 }
 
-/** Plain words only: no pipes, redirects, quotes, variables, globs or hidden characters. */
-const PLAIN = /^[A-Za-z0-9_\-./:=@,+% ]+$/;
-
-/** A name inside the folder: no flag, no absolute path, no way up. */
-const NAME = /^[A-Za-z0-9_][A-Za-z0-9_:.@+-]*$/;
-const isName = (word: string | undefined) =>
-  word !== undefined && NAME.test(word) && !word.includes("..");
-
-/** Package scripts the project defines, which a person usually runs again and again. */
-const PACKAGE_SCRIPTS = new Set([
-  "test",
-  "t",
-  "build",
-  "lint",
-  "typecheck",
-  "check",
-  "dev",
-  "start",
-]);
-
-function packageCommand(args: readonly string[]): boolean {
-  let rest = args;
-  if (rest[0] === "--filter" || rest[0] === "-F") {
-    if (!isName(rest[1])) return false;
-    rest = rest.slice(2);
-  }
-  const [sub, script, ...extra] = rest;
-  if (extra.length > 0) return false;
-  if (sub === "run") return isName(script);
-  return PACKAGE_SCRIPTS.has(sub ?? "") && script === undefined;
-}
-
-/** Exactly one of `forms`, word for word. */
-const oneOf =
-  (...forms: string[]) =>
-  (args: readonly string[]) =>
-    forms.includes(args.join(" "));
-
-/**
- * The commands that can be allowed for good. Each takes almost no arguments, so a saved rule
- * can't carry a flag that writes elsewhere, loads outside code or reads outside the folder.
- * What they do still depends on the folder's own scripts, which the card says.
- */
-const ALLOWED: Record<string, (args: readonly string[]) => boolean> = {
-  pwd: oneOf(""),
-  ls: (args) => args.every(isName),
-  // Only these git commands, with no arguments: diff and show can run programs a repository's
-  // settings name.
-  git: oneOf("status", "log", "log --oneline"),
-  npm: packageCommand,
-  pnpm: packageCommand,
-  yarn: packageCommand,
-  cargo: oneOf("test", "build", "check", "clippy"),
-  go: oneOf("test ./...", "build ./...", "vet ./..."),
-  make: (args) => args.every(isName),
-  tsc: oneOf("--noEmit"),
-  vitest: oneOf("", "run"),
-  pytest: oneOf(""),
-};
-
 /**
  * Why a command must always ask, or undefined when it may be allowed for good. A rule replays
- * the exact command, so only a short list of build and test commands qualifies, written plainly.
+ * the exact command, one plain command with no shell syntax, so it can't carry another; those
+ * that delete, install, use the network, run as another user or reach outside the project never
+ * qualify.
  */
 export function riskOf(command: string): string | undefined {
-  const text = command.trim();
-  if (!PLAIN.test(text)) {
-    return "it uses shell syntax such as pipes, redirects, quotes or variables";
-  }
-  const [program = "", ...args] = text.split(/ +/);
-  const check = Object.hasOwn(ALLOWED, program) ? ALLOWED[program] : undefined;
-  if (!check?.(args)) {
-    return "only a few plain build and test commands, with no extra flags, can be allowed for good";
-  }
-  return undefined;
+  return neverSaved(command);
 }
 
 export interface RuleStore {

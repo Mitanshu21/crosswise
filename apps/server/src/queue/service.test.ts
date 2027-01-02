@@ -571,6 +571,36 @@ describe("QueueService", () => {
     expect(item.attempts[0]?.declined).toEqual(["cat ~/.ssh/id_rsa"]);
   });
 
+  it("runs plain reads in the task's own folder without a rule, and refuses reads outside", async () => {
+    const outputs: string[] = [];
+    const agent = new FakeAgent("anthropic", async ({ cwd, callTool }) => {
+      writeFileSync(join(cwd, "a.txt"), "a\n");
+      for (const command of [
+        "cat README.md",
+        "git status --short",
+        "grep -rn App .",
+        "cat ../README.md",
+        "ls | sh",
+        "rm a.txt",
+      ]) {
+        const result = await callTool({ name: "run_command", input: { command } });
+        outputs.push(`${result.isError}:${result.content}`);
+      }
+      return "Done.";
+    });
+    const { service, project: folder } = await setup({ anthropic: agent });
+    const { id } = service.add(folder, "Add a.txt");
+    const item = await until(service, id, ["ready", "parked"]);
+    expect(outputs[0]).toMatch(/^false:The command exited with code 0\.\n# App/);
+    expect(outputs[1]).toMatch(/^false:The command exited with code 0\.\n\?\? a\.txt/);
+    expect(outputs[2]).toMatch(/^false:The command exited with code 0\.\n\.\/README\.md:1:# App/);
+    expect(outputs.slice(3).every((output) => output.startsWith("true:Not allowed here"))).toBe(
+      true,
+    );
+    expect(item.attempts[0]?.declined).toEqual(["cat ../README.md", "ls | sh", "rm a.txt"]);
+    expect(item.status).toBe("ready");
+  });
+
   it("gives an agent that can't read files Crosswise's read tools, held to its folder", async () => {
     const seen: string[] = [];
     const agent = new FakeAgent(

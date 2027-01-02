@@ -48,7 +48,11 @@ export function CommandRulesPanel({
           Commands that run without asking
         </h2>
         <p className="text-sm text-zinc-500 dark:text-zinc-400">
-          Commands run in {projects.join(", ")}. Add one with Always allow here on its approval.
+          Commands run in {projects.join(", ")}. These never ask: ones that only read inside the
+          project, such as <code>ls</code>, <code>cat</code>, <code>grep</code>,{" "}
+          <code>git status</code> and <code>git diff</code>, and its own test and build commands,
+          such as <code>pnpm test</code>. Anything else asks once, and Always allow adds it here.
+          Deleting, installing, pushing, the network and <code>sudo</code> always ask.
         </p>
       </header>
       {error && (
@@ -60,7 +64,9 @@ export function CommandRulesPanel({
         <p className="text-sm text-zinc-500 dark:text-zinc-400">Loading…</p>
       )}
       {rules?.length === 0 && (
-        <p className="text-sm text-zinc-500 dark:text-zinc-400">None yet. Every command asks.</p>
+        <p className="text-sm text-zinc-500 dark:text-zinc-400">
+          None allowed yet. Press Always allow on a command's approval to add one.
+        </p>
       )}
       {rules && rules.length > 0 && (
         <ul className="divide-y divide-zinc-200 rounded-2xl border border-zinc-200 bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900">
