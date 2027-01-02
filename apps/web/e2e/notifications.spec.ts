@@ -1,7 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { chromium, expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 type Call = { method: string; path: string; body?: Record<string, unknown> };
 const calls = async (page: Page): Promise<Call[]> =>
@@ -10,7 +7,8 @@ const all = { needsYou: true, ready: true, stopped: true };
 
 /**
  * The browser's permission prompt and its push service, which a test browser has neither of,
- * stand in here; everything else is the real app with its real service worker. The answer to
+ * stand in here; everything else is the real app with its real service worker. What the worker
+ * does with a push is tested in src/sw.test.ts. The answer to
  * the prompt and the subscription are kept in the page's storage, so they last across a reload.
  */
 async function fakePush(page: Page, permission: NotificationPermission = "default") {
@@ -62,18 +60,7 @@ async function open(page: Page, hash: string) {
   await page.reload();
 }
 
-// TEMPORARY: what the page showed and logged when a test failed.
-const logs: string[] = [];
-test.afterEach(async ({ page }, info) => {
-  if (info.status !== info.expectedStatus) {
-    console.log("DEBUG page:", info.title, JSON.stringify(await page.locator("body").innerText()));
-    console.log("DEBUG logs:", JSON.stringify(logs));
-  }
-  logs.length = 0;
-});
-
 test.beforeEach(async ({ page }) => {
-  page.on("console", (m) => logs.push(`${m.type()}: ${m.text()}`));
   await page.request.post("/__reset");
   page.on("pageerror", (error) => {
     throw error;
@@ -193,55 +180,4 @@ test("blocked notifications say how to allow them, and Home doesn't offer them",
   await page.goto("/#/");
   await expect(page.getByRole("region", { name: "Projects" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Notifications" })).toHaveCount(0);
-});
-
-test("the real service worker shows a pushed test, and stays quiet while the app is in front", async ({
-  baseURL,
-}) => {
-  // A browser profile of its own: private windows, as tests use, get no push messages.
-  const profile = await mkdtemp(join(tmpdir(), "crosswise-push-"));
-  const context = await chromium.launchPersistentContext(profile);
-  try {
-    await context.grantPermissions(["notifications"], { origin: new URL(baseURL ?? "").origin });
-    const page = context.pages()[0] ?? (await context.newPage());
-    page.on("console", (m) => logs.push(`${m.type()}: ${m.text()}`));
-    await page.goto(`${baseURL}/`);
-    await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
-    const cdp = await context.newCDPSession(page);
-    const registration = new Promise<string>((resolve) => {
-      cdp.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => {
-        const live = registrations.find((r) => !r.isDeleted);
-        if (live) resolve(live.registrationId);
-      });
-    });
-    await cdp.send("ServiceWorker.enable");
-    const registrationId = await registration;
-    const deliver = (message: object) =>
-      cdp.send("ServiceWorker.deliverPushMessage", {
-        origin: new URL(baseURL ?? "").origin,
-        registrationId,
-        data: JSON.stringify(message),
-      });
-    const shown = () =>
-      page.evaluate(async () =>
-        (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => [
-          n.title,
-          n.body,
-          n.tag,
-          n.data,
-        ]),
-      );
-    await deliver({ title: "shop · Ready to merge", body: "Add dark mode", tag: "q1", url: "/#/" });
-    await deliver({
-      title: "Notifications work",
-      body: "Crosswise will tell you",
-      tag: "test",
-      url: "/#/settings",
-    });
-    await expect
-      .poll(shown)
-      .toEqual([["Notifications work", "Crosswise will tell you", "test", { url: "/#/settings" }]]);
-  } finally {
-    await context.close();
-  }
 });

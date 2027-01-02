@@ -56,13 +56,6 @@ jobs:
       - run: pnpm --filter @crosswise/web build
       - run: pnpm --filter @crosswise/web exec playwright install --with-deps chromium
       - run: pnpm --filter @crosswise/web e2e
-      - name: Real push service check (temporary)
-        if: always()
-        working-directory: apps/web
-        run: |
-          node e2e/server.mjs &
-          sleep 2
-          xvfb-run -a node e2e/real-push.mjs
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
