@@ -39,7 +39,7 @@ test("a task, tested and reviewed, ready to merge", async ({ page }, info) => {
 
 test("the live office", async ({ page }, info) => {
   await page.goto("/#/live");
-  await expect(page.getByRole("heading", { name: "The office" })).toBeAttached();
+  await expect(page.getByRole("region", { name: "The office" })).toBeVisible();
   await agent(page, "d2:doer", "anthropic", "done", "Done");
   await agent(page, "d2:reviewer", "openai", "thinking", "Reading the change");
   await agent(page, "d3:doer", "openai", "tool", "Editing CHANGELOG.md");

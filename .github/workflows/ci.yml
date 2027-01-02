@@ -58,7 +58,8 @@ jobs:
       - run: pnpm --filter @crosswise/web e2e
       # TEMPORARY: prints the README pictures into the log, to copy into the repo.
       - run: pnpm --filter @crosswise/web shots
-      - run: for f in docs/screens/*.png; do echo "==SHOT $f"; base64 -w0 "$f"; echo; echo "==END"; done
+      - if: always()
+        run: for f in docs/screens/*.png; do echo "==SHOT $f"; base64 -w0 "$f"; echo; echo "==END"; done
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
