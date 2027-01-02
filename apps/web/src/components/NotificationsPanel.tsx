@@ -101,11 +101,12 @@ export function NotificationsPanel({ active = true }: { active?: boolean }) {
                   className="mt-1 size-4 accent-indigo-600"
                   checked={mine.kinds[kind]}
                   disabled={busy !== undefined}
-                  onChange={(e) =>
-                    act(kind, () =>
-                      turnOn(key ?? "", { ...mine.kinds, [kind]: e.currentTarget.checked }),
-                    )
-                  }
+                  onChange={(e) => {
+                    const kinds = { ...mine.kinds, [kind]: e.currentTarget.checked };
+                    // Shown at once; if saving fails, the reload shows what was kept.
+                    setState({ kind: "on", device: { ...mine, kinds } });
+                    act(kind, () => turnOn(key ?? "", kinds));
+                  }}
                 />
                 <span>
                   <span className="font-medium">{label}</span>

@@ -221,6 +221,18 @@ test("the real service worker shows a pushed test, and stays quiet while the app
           n.data,
         ]),
       );
+    console.log(
+      "DEBUG direct:",
+      await page.evaluate(async () => {
+        try {
+          const r = await navigator.serviceWorker.ready;
+          await r.showNotification("direct");
+          return [Notification.permission, (await r.getNotifications()).length];
+        } catch (e) {
+          return [Notification.permission, String(e)];
+        }
+      }),
+    );
     await deliver({ title: "shop · Ready to merge", body: "Add dark mode", tag: "q1", url: "/#/" });
     await deliver({
       title: "Notifications work",

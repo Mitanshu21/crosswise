@@ -18,7 +18,19 @@ const page = context.pages()[0] ?? (await context.newPage());
 await page.goto(`${origin}/`);
 await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
 
-const push = await Push.open({ file: join(await mkdtemp(join(tmpdir(), "real-push-")), "n.json") });
+const post = async (url, init) => {
+  const response = await fetch(url, init);
+  console.log(
+    "REAL push service answered",
+    response.status,
+    (await response.clone().text()).slice(0, 500),
+  );
+  return response;
+};
+const push = await Push.open({
+  file: join(await mkdtemp(join(tmpdir(), "real-push-")), "n.json"),
+  post,
+});
 const subscription = await page.evaluate(async (key) => {
   const registration = await navigator.serviceWorker.ready;
   const sub = await registration.pushManager.subscribe({
@@ -27,7 +39,11 @@ const subscription = await page.evaluate(async (key) => {
   });
   return sub.toJSON();
 }, push.publicKey);
-console.log("REAL subscribed at", new URL(subscription.endpoint).host);
+console.log(
+  "REAL subscribed at",
+  new URL(subscription.endpoint).host,
+  new URL(subscription.endpoint).pathname.split("/").slice(0, 3).join("/"),
+);
 const device = await push.add(subscription, "CI Chrome", {
   needsYou: true,
   ready: true,
