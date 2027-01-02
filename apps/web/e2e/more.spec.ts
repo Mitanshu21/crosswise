@@ -40,7 +40,7 @@ test("a task just given can be opened, rewritten and added to", async ({ page },
   await more.fill("Keep the text white");
   await send(more, "Add");
   await expect(page.getByText("You added")).toBeVisible();
-  await expect(page.getByText("Keep the text white")).toBeVisible();
+  await expect(page.getByRole("listitem").filter({ hasText: "Keep the text white" })).toBeVisible();
   await expect(more).toHaveValue("");
 
   const sent = (await calls(page)).filter((c) => /^\/api\/queue\/[^/]+(\/more)?$/.test(c.path));
@@ -57,8 +57,13 @@ test("a running task says what adding does, and can't be rewritten", async ({ pa
   await page.goto(`${tasks}/r1`);
   await expect(page.getByText("It stops what it's doing and carries on with this.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
-  await page.getByLabel("Add to this task").fill("Show it in cm and inches");
+  const more = page.getByLabel("Add to this task");
+  await more.fill("Show it in cm and inches");
   await page.getByRole("button", { name: "Add", exact: true }).click();
-  await expect(page.getByText("Show it in cm and inches")).toBeVisible();
+  // The list can show it a moment before the box empties, so look for it in the list.
+  await expect(
+    page.getByRole("listitem").filter({ hasText: "Show it in cm and inches" }),
+  ).toBeVisible();
+  await expect(more).toHaveValue("");
   await page.screenshot({ path: `test-results/screens/${info.project.name}-add-to-task.png` });
 });
