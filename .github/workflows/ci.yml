@@ -62,3 +62,11 @@ jobs:
           name: playwright-report
           path: apps/web/playwright-report
           retention-days: 7
+      # Pictures of screens the tests save on purpose, such as the live office, to look at.
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens
+          path: apps/web/test-results/screens
+          retention-days: 7
+          if-no-files-found: ignore

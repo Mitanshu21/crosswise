@@ -25,7 +25,11 @@ reach it all from your phone over Tailscale.
 - **A workspace for your projects.** Home shows what needs you across every project; each project
   has one box to ask about it or give it a change, with its tasks, answers, changes, terminal and
   preview.
-- **Live view.** A 3D view of the agents that are running and what each is doing.
+- **Live view.** A small 3D office: each running task gets a desk, and the AIs are little people at
+  work. The one checking stands beside the desk, a note shows what it found to fix, and the desk
+  light shows the tests (green passing, amber running, red failing). Finished work rests on the
+  couch for a while. Click anyone for a short summary, with Open task and Stop. On a phone the desks
+  are numbered, with the list under them.
 - **Notes and a morning brief.** Tell it how you like things done, and get a daily brief from GitHub.
 
 ## How I use it

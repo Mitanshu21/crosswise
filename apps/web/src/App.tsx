@@ -13,7 +13,6 @@ import { api, type Features, onTailnetAddress, RESTARTED, saveToken } from "./ap
 import { AddProject } from "./components/AddProject";
 import { ChatsPage } from "./components/ChatsPage";
 import { Home, NeedsYouPage } from "./components/Home";
-import { LiveView } from "./components/LiveView";
 import { Sidebar } from "./components/Sidebar";
 import { TailnetHint } from "./components/TailnetHint";
 import { Button } from "./components/ui";
@@ -37,6 +36,12 @@ const PhonePage = lazy(() =>
   import("./components/PhonePage").then(
     (m) => ({ default: m.PhonePage }),
     () => ({ default: failed("the phone guide") }),
+  ),
+);
+const LiveView = lazy(() =>
+  import("./components/LiveView").then(
+    (m) => ({ default: m.LiveView }),
+    () => ({ default: failed("the office") }),
   ),
 );
 const SettingsPage = lazy(() =>
@@ -170,7 +175,7 @@ export function App() {
   } else if (route.page === "live") {
     page = (
       <div className="h-full px-4 py-4 md:px-8">
-        <LiveView onOpenTask={openTask} />
+        <LiveView onOpenTask={openTask} models={features?.models} />
       </div>
     );
   } else if (route.page === "chats") {
