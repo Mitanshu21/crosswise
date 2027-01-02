@@ -197,9 +197,10 @@ export function LiveView({
         </p>
       )}
       <Legend />
+      {/* On a phone the room is wider than tall, so the box keeps its shape with no empty band. */}
       <section
         aria-label="The office"
-        className="relative min-h-[300px] flex-1 overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-50 sm:min-h-[420px] dark:border-zinc-800 dark:bg-zinc-950"
+        className="relative aspect-[4/3] min-h-[300px] flex-none overflow-hidden rounded-2xl border border-zinc-200 bg-zinc-50 sm:aspect-auto sm:min-h-[420px] sm:flex-1 dark:border-zinc-800 dark:bg-zinc-950"
       >
         {webgl ? (
           <SceneBoundary

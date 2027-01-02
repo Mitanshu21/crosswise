@@ -34,6 +34,9 @@ test("a task, tested and reviewed, ready to merge", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop");
   await page.goto(`/#/p/${encodeURIComponent(shop)}/tasks/d1`);
   await expect(page.getByRole("button", { name: "Merge into main" })).toBeVisible();
+  // The other task in this project is being reviewed, so the side shows who's at work.
+  await agent(page, "d2:reviewer", "openai", "thinking", "Reading the change");
+  await expect(page.getByText(/Reading the change|checking/).first()).toBeVisible();
   await save(page, "task");
 });
 
@@ -53,7 +56,17 @@ test("Settings, with the AIs you use", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop");
   await page.goto("/#/settings");
   await expect(page.getByText("Codex is signed in.")).toBeVisible();
-  await save(page, "settings");
+  // Down to Check again, under the two AIs, so the picture ends where that part does.
+  const end = await page.getByRole("button", { name: "Check again" }).boundingBox();
+  await page.screenshot({
+    path: "../../docs/screens/settings.png",
+    clip: {
+      x: 0,
+      y: 0,
+      width: 1280,
+      height: Math.ceil((end?.y ?? 660) + (end?.height ?? 36) + 28),
+    },
+  });
 });
 
 test("a project on a phone", async ({ page }, info) => {
