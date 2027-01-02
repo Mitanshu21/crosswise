@@ -85,6 +85,10 @@ const SERVICES = [
 const CONTACT = "https://github.com/Mitanshu21/crosswise";
 /** A push service keeps a message this long for a device that's off, then drops it. */
 const TTL_SECONDS = 12 * 60 * 60;
+/** The app says it's in use every 30 seconds; after this long without word, nobody is there. */
+const PRESENT_MS = 45_000;
+/** How long a finished task's notice waits while the person is at Crosswise, in case they see it. */
+export const HOLD_MS = 2 * 60_000;
 
 const b64 = (buffer: Buffer) => buffer.toString("base64url");
 const unb64 = (text: string) => Buffer.from(text, "base64url");
@@ -265,16 +269,21 @@ export class Push {
   readonly #key: KeyObject;
   readonly #devices: Device[];
   readonly #vapid: JsonWebKey;
-  readonly #post: typeof fetch;
+  readonly #fetch: typeof fetch;
   readonly #now: () => number;
   readonly #log: (message: string) => void;
   /** The last status seen of each chat and coding task, so only a change is told. */
   readonly #seen = new Map<string, TaskStatus | QueueStatus>();
+  /** When the app last said it was in use, and the task it had open. */
+  #presentAt = Number.NEGATIVE_INFINITY;
+  #looking: string | undefined;
+  /** Finished tasks' notices waiting while the person is at Crosswise, by task. */
+  readonly #held = new Map<string, ReturnType<typeof setTimeout>>();
   #saving: Promise<void> = Promise.resolve();
 
   private constructor(options: PushOptions, saved: Saved) {
     this.#file = options.file;
-    this.#post = options.post ?? fetch;
+    this.#fetch = options.post ?? fetch;
     this.#now = options.now ?? Date.now;
     this.#log = options.log ?? ((message) => console.warn(`[crosswise] ${message}`));
     this.#vapid = saved.vapid;
@@ -350,7 +359,7 @@ export class Push {
   async test(id: string): Promise<DeviceView> {
     const device = this.#devices.find((d) => d.id === id);
     if (!device) throw new PushError(404, "That device no longer gets notifications");
-    await this.#send(device, {
+    await this.#post(device, {
       title: "Notifications work",
       body: "Crosswise will tell you here when a task needs you, is ready, or stopped.",
       tag: "test",
@@ -365,6 +374,8 @@ export class Push {
     if (change.kind === "task") {
       const { task } = change;
       if (!this.#changed(`t:${task.id}`, task.status)) return;
+      // Whatever was waiting about this task is out of date now.
+      this.#drop(task.id);
       const said = forTask(task);
       if (!said) return;
       const where = task.project ? `${folderName(task.project)} · ` : "";
@@ -382,6 +393,7 @@ export class Push {
       for (const item of change.queue.items) {
         here.add(`q:${item.id}`);
         if (!this.#changed(`q:${item.id}`, item.status)) continue;
+        this.#drop(item.id);
         const said = forItem(item);
         if (!said) continue;
         this.#tell(said[0], {
@@ -396,6 +408,25 @@ export class Push {
     }
   }
 
+  /**
+   * The app, open and in front on some device, says so, with the task it shows. While it does, a
+   * finished task waits a little before it's told, and isn't told once it's been opened.
+   */
+  present(looking?: string): void {
+    this.#presentAt = this.#now();
+    this.#looking = looking;
+    if (looking) this.#drop(looking);
+  }
+
+  #here(): boolean {
+    return this.#now() - this.#presentAt < PRESENT_MS;
+  }
+
+  #drop(tag: string): void {
+    clearTimeout(this.#held.get(tag));
+    this.#held.delete(tag);
+  }
+
   /** True when the status moved from another one seen before, not on the first sight. */
   #changed(key: string, status: TaskStatus | QueueStatus): boolean {
     const before = this.#seen.get(key);
@@ -406,22 +437,37 @@ export class Push {
   }
 
   #tell(kind: Kind, message: Message): void {
+    // A finished task can wait while the person is here; a question or a failure can't.
+    if (kind === "ready" && this.#here()) {
+      if (this.#looking === message.tag) return;
+      const timer = setTimeout(() => {
+        this.#held.delete(message.tag);
+        if (!(this.#here() && this.#looking === message.tag)) this.#send(kind, message);
+      }, HOLD_MS);
+      timer.unref?.();
+      this.#held.set(message.tag, timer);
+      return;
+    }
+    this.#send(kind, message);
+  }
+
+  #send(kind: Kind, message: Message): void {
     const to = this.#devices.filter((d) => d.kinds[kind]);
     if (to.length === 0) return;
-    void Promise.all(to.map((d) => this.#send(d, message, kind === "needsYou")))
+    void Promise.all(to.map((d) => this.#post(d, message, kind === "needsYou")))
       .then(() => this.#save())
       .catch((error) => this.#log(`could not save the notification devices: ${error}`));
   }
 
   /** Posts to one device's push service; forgets the device when the service says it's gone. */
-  async #send(device: Device, message: Message, urgent = false): Promise<void> {
+  async #post(device: Device, message: Message, urgent = false): Promise<void> {
     const body = encrypt(Buffer.from(JSON.stringify(message)), {
       p256dh: unb64(device.p256dh),
       auth: unb64(device.auth),
     });
     let problem: string | undefined;
     try {
-      const response = await this.#post(device.endpoint, {
+      const response = await this.#fetch(device.endpoint, {
         method: "POST",
         headers: {
           authorization: vapid(device.endpoint, this.#key, this.publicKey, this.#now()),

@@ -212,6 +212,12 @@ export const api = {
       request<{ ok: true }>(`/push/devices/${encodeURIComponent(id)}`, { method: "DELETE" }),
     test: (id: string) =>
       request<PushDevice>(`/push/devices/${encodeURIComponent(id)}/test`, { method: "POST" }),
+    /** Says the app is in front, showing this task if any. */
+    present: (looking?: string) =>
+      request<{ ok: true }>("/push/presence", {
+        method: "POST",
+        body: JSON.stringify(looking ? { looking } : {}),
+      }),
   },
   projects: {
     list: () => request<ProjectInfo[]>("/projects"),

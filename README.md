@@ -275,7 +275,10 @@ with the app closed. Turn it on under **Settings**, **Notifications**, on each d
 - **Stopped:** a task stopped, or an answer couldn't be finished.
 
 Tap a notification to open its task. Nothing shows while Crosswise is open in front of you, and a
-newer notification about the same task replaces the last one. **Send a test** checks the whole
+newer notification about the same task replaces the last one. While you're using Crosswise on any
+device, a **Ready** notification waits 2 minutes before it goes to your other devices, and isn't
+sent at all if you open the task in that time or already have it open. **Needs you** and
+**Stopped** go at once. **Send a test** checks the whole
 way, from this computer through your browser's push service to the device. Settings also lists
 the other devices that get them, so you can remove one.
 

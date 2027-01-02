@@ -781,6 +781,14 @@ async function pushRoute(
   if (method === "GET" && !what) {
     return json(res, 200, { key: push.publicKey, devices: push.devices() });
   }
+  if (method === "POST" && what === "presence" && !id) {
+    const { looking } = await readJson(req);
+    if (looking !== undefined && (typeof looking !== "string" || looking.length > 200)) {
+      throw new HttpError(400, "looking must be the id of the task the app shows");
+    }
+    push.present(looking);
+    return json(res, 200, { ok: true });
+  }
   if (what === "devices" && !rest.length) {
     if (method === "PUT" && !id) {
       const body = await readJson(req);

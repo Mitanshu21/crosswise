@@ -360,6 +360,7 @@ function api(req, res, url, data) {
   if (path === "/push" && method === "GET") {
     return json(res, 200, { key: pushKey, devices: state.pushDevices });
   }
+  if (path === "/push/presence" && method === "POST") return json(res, 200, { ok: true });
   if (path === "/push/devices" && method === "PUT") {
     const id = createHash("sha256").update(data.subscription.endpoint).digest("hex").slice(0, 16);
     const found = state.pushDevices.find((d) => d.id === id);

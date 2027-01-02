@@ -2,8 +2,16 @@ import { createDecipheriv, createECDH, createPublicKey, verify } from "node:cryp
 import { mkdtemp, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { checkSubscription, contentKeys, encrypt, type Message, Push, vapid } from "./push.js";
+import { describe, expect, it, vi } from "vitest";
+import {
+  checkSubscription,
+  contentKeys,
+  encrypt,
+  HOLD_MS,
+  type Message,
+  Push,
+  vapid,
+} from "./push.js";
 import type { QueueItem } from "./queue/types.js";
 import type { TaskView } from "./tasks.js";
 
@@ -163,7 +171,10 @@ interface Sent {
   body: Buffer;
 }
 
-async function setup(answer: (endpoint: string) => number = () => 201) {
+async function setup(
+  answer: (endpoint: string) => number = () => 201,
+  now: () => number = () => 1_000,
+) {
   const file = join(await mkdtemp(join(tmpdir(), "push-")), "push.json");
   const sent: Sent[] = [];
   const logged: string[] = [];
@@ -176,7 +187,7 @@ async function setup(answer: (endpoint: string) => number = () => 201) {
     const status = answer(url);
     return new Response(status === 201 ? null : "nope", { status });
   }) as unknown as typeof fetch;
-  const push = await Push.open({ file, post, now: () => 1_000, log: (m) => logged.push(m) });
+  const push = await Push.open({ file, post, now, log: (m) => logged.push(m) });
   return { file, push, sent, logged };
 }
 const all = { needsYou: true, ready: true, stopped: true };
@@ -370,5 +381,70 @@ describe("Push", () => {
     expect(push.devices().map((d) => d.name)).toEqual(
       Array.from({ length: 20 }, (_, i) => `D${i + 2}`),
     );
+  });
+
+  it("holds a finished task's notice while the person is at Crosswise, and drops it once opened", async () => {
+    vi.useFakeTimers();
+    try {
+      const { push, sent } = await setup(undefined, () => Date.now());
+      const phone = browser();
+      await push.add(phone.subscription, "Phone", all);
+      const titles = () =>
+        sent.map((s) => `${phone.decrypt(s.body).tag} ${phone.decrypt(s.body).title}`);
+      const items = new Map<string, QueueItem["status"]>();
+      const move = (id: string, status: QueueItem["status"]) => {
+        items.set(id, status);
+        push.observe({ kind: "queue", queue: { items: [...items].map(([i, st]) => item(i, st)) } });
+      };
+      for (const id of ["q1", "q2", "q3", "q4", "q5"]) move(id, "editing");
+      const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+      push.present();
+      move("q1", "ready");
+      move("q2", "ready");
+      await wait(30_000);
+      push.present("q2"); // They opened q2: its notice is dropped.
+      push.present("q3");
+      move("q3", "ready"); // Ready while they look at it: never told.
+      move("q4", "blocked"); // Needing them is told at once.
+      await wait(10);
+      expect(titles()).toEqual(["q4 shop · Task waiting for you"]);
+      await wait(HOLD_MS);
+      // Still here, looking elsewhere, so q1's wait ran out and it's told.
+      expect(titles()).toEqual(["q4 shop · Task waiting for you", "q1 shop · Ready to merge"]);
+
+      // Away from Crosswise, a finished task is told at once.
+      await wait(60_000);
+      move("q5", "ready");
+      await wait(10);
+      expect(titles().at(-1)).toBe("q5 shop · Ready to merge");
+      expect(titles()).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a held notice when the task moves on, and doesn't hold a failure", async () => {
+    vi.useFakeTimers();
+    try {
+      const { push, sent } = await setup(undefined, () => Date.now());
+      const phone = browser();
+      await push.add(phone.subscription, "Phone", all);
+      const at = (status: QueueItem["status"]) =>
+        push.observe({ kind: "queue", queue: { items: [item("q1", status)] } });
+      at("editing");
+      push.present();
+      at("ready");
+      at("merged"); // Merged from the computer before the wait ran out.
+      await vi.advanceTimersByTimeAsync(HOLD_MS + 10);
+      expect(sent).toEqual([]);
+      push.present();
+      at("editing");
+      at("parked");
+      await vi.advanceTimersByTimeAsync(10);
+      expect(sent.map((s) => phone.decrypt(s.body).title)).toEqual(["shop · Task stopped"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

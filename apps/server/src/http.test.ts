@@ -403,6 +403,9 @@ describe("HTTP API", () => {
     expect((await remove()).status).toBe(404);
     expect((await post(`${base}/push/devices/${device.id}/test`, {})).status).toBe(404);
     expect((await fetch(`${base}/push/other`)).status).toBe(404);
+    expect((await post(`${base}/push/presence`, { looking: "q1" })).status).toBe(200);
+    expect((await post(`${base}/push/presence`, {})).status).toBe(200);
+    expect((await post(`${base}/push/presence`, { looking: 5 })).status).toBe(400);
   });
 
   it("shows the AIs and saves a change only from this computer, with its own mistakes", async () => {

@@ -71,7 +71,8 @@ export function NotificationsPanel({ active = true }: { active?: boolean }) {
         </h2>
         <p className={muted}>
           Get told on this device when a task needs you, is ready, or stopped, even with Crosswise
-          closed. Nothing shows while you're looking at Crosswise.
+          closed. Nothing shows while you're looking at Crosswise. While you use it on any device, a
+          ready task's notification waits 2 minutes, and isn't sent if you open the task.
         </p>
       </header>
       {error && (

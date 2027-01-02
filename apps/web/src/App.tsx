@@ -53,6 +53,8 @@ const SettingsPage = lazy(() =>
 
 /** How often each project's git status is read while the page is in view. */
 const GIT_EVERY_MS = 10_000;
+/** How often the app, while in front, tells Crosswise so; it counts as away after 45 seconds. */
+const PRESENT_EVERY_MS = 30_000;
 /** How long the server may be out of reach before the page says so, so a normal start doesn't flash it. */
 export const OFFLINE_AFTER_MS = 4000;
 
@@ -130,6 +132,32 @@ export function App() {
   useEffect(() => {
     document.title = waiting > 0 ? `(${waiting}) Crosswise` : "Crosswise";
   }, [waiting]);
+
+  // While the app is in front, it says so, with the task it shows: a finished task's
+  // notification then waits a little, and isn't sent once the task has been opened.
+  const looking =
+    route.page === "project"
+      ? (route.task ?? route.answer)
+      : route.page === "chats"
+        ? route.id
+        : undefined;
+  useEffect(() => {
+    if (!connected || !features?.push) return;
+    const say = () => {
+      if (document.visibilityState === "visible" && document.hasFocus()) {
+        api.push.present(looking).catch(() => {});
+      }
+    };
+    say();
+    const timer = setInterval(say, PRESENT_EVERY_MS);
+    window.addEventListener("focus", say);
+    document.addEventListener("visibilitychange", say);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", say);
+      document.removeEventListener("visibilitychange", say);
+    };
+  }, [connected, features?.push, looking]);
 
   useEffect(() => {
     if (route.page === "settings") setSettingsOpened(true);

@@ -169,6 +169,17 @@ test("Settings picks what this device hears, tests it, removes another and turns
   await expect(panel.getByRole("button", { name: "Turn on for this device" })).toBeVisible();
 });
 
+test("the app says which task it shows while in front, so a finished one isn't told twice", async ({
+  page,
+}) => {
+  const said = async () =>
+    (await calls(page)).filter((c) => c.path === "/api/push/presence").map((c) => c.body);
+  await page.goto("/#/chats/t1");
+  await expect.poll(said).toContainEqual({ looking: "t1" });
+  await page.goto("/#/settings");
+  await expect.poll(said).toContainEqual({});
+});
+
 test("blocked notifications say how to allow them, and Home doesn't offer them", async ({
   page,
 }) => {
@@ -189,10 +200,9 @@ test("the real service worker shows a pushed test, and stays quiet while the app
 }) => {
   // A browser profile of its own: private windows, as tests use, get no push messages.
   const profile = await mkdtemp(join(tmpdir(), "crosswise-push-"));
-  const context = await chromium.launchPersistentContext(profile, {
-    permissions: ["notifications"],
-  });
+  const context = await chromium.launchPersistentContext(profile);
   try {
+    await context.grantPermissions(["notifications"], { origin: new URL(baseURL ?? "").origin });
     const page = context.pages()[0] ?? (await context.newPage());
     page.on("console", (m) => logs.push(`${m.type()}: ${m.text()}`));
     await page.goto(`${baseURL}/`);
@@ -221,18 +231,6 @@ test("the real service worker shows a pushed test, and stays quiet while the app
           n.data,
         ]),
       );
-    console.log(
-      "DEBUG direct:",
-      await page.evaluate(async () => {
-        try {
-          const r = await navigator.serviceWorker.ready;
-          await r.showNotification("direct");
-          return [Notification.permission, (await r.getNotifications()).length];
-        } catch (e) {
-          return [Notification.permission, String(e)];
-        }
-      }),
-    );
     await deliver({ title: "shop · Ready to merge", body: "Add dark mode", tag: "q1", url: "/#/" });
     await deliver({
       title: "Notifications work",
